@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **DFlash2 drafts faster on Alchemist (A770):** the drafter's attention no longer overflows its registers. Qwen4
+  UD-IQ2_XXS on an A770 (Linux): 107-113 to 116 tok/s on long text, 100 to 104 on code, the same answers.
 - **A model split by layers over several GPUs no longer counts its own memory twice.** Each part's expert cache was too
   small, the more so the longer the context. Qwen4 over a B580 and an A770 (Linux): the prompt at 32K 1,114 to about
   1,420 tok/s, generation 50 to 54; at 262K about 690 to 1,420 and 40 to 54; at 1M 334 to about 730 and 9 to 33-42. The

@@ -81,6 +81,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-25, the DFlash2 drafter's attention in four work-groups a KV head on Alchemist, bit for bit**
+  (`dfl_attn_t -DDFT_P=4`, `zero/kernels/ops_dflash.cl`; `GpuDefaults::dfl_attn_p`; `ARC_DFL_ATTN_P=1`: as before). One
+  group held the queries and sums of a KV head's 8 query heads, more than its registers: 7,392 bytes a thread spilled
+  at 128 registers and 2,880 at 256. Four groups of two heads spill none at 128. An A770 (Linux, xe), Qwen4
+  UD-IQ2_XXS with DFlash2, 300 tokens, both runs of each form, the same text in every run:
+
+  | Text | Drafting ms, before | after | Generation tok/s, before | after |
+  |---|---|---|---|---|
+  | long | 515, 433 | 325, 324 | 107.2, 112.5 | 116.5, 116.4 |
+  | code | 400, 396 | 300, 300 | 100.6, 100.3 | 103.8, 104.4 |
+
+  Two groups took 434 and 456 ms on the long text, 316 and 406 on code. Drafters with 8 query heads a KV head only;
+  the other GPU kinds as before.
 - **2026-12-25, a layer split's stage reads its GPU's free memory before it allocates** (`init_sysman_cap` in
   `zero/engine_slots.h`). Read at the first use, after the weights and the context were on the GPU, it left them out, and
   the expert cache's size took them off a second time. Linux, xe, a B580 and an A770, `--gpus 2 --split layer`, Qwen4

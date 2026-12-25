@@ -596,6 +596,10 @@ struct GpuDefaults {
   // bit 2 fast hc_up1 (-DHC_UP_OPT); bit for bit; 0 everywhere until measured on each kind)
   int hc_dec = 0;
 
+  // the DFlash2 drafter's attention: work-groups a KV head of 8 query heads (dfl_attn_t -DDFT_P, ARC_DFL_ATTN_P; set in
+  // defaults_for)
+  int dfl_attn_p = 1;
+
   // the one-token gemv of Q4_K / Q5_K with 64 values a lane (-DGEMV_PAIR64, ARC_GEMV_PAIR64); no kind yet
   bool gemv_pair64 = false;
 };
@@ -787,6 +791,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
   d.w8dec_grf256 = k == Kind::XeHPG || k == Kind::XeLPGPlus;
   d.chunk_grf256 = k == Kind::XeHPG;
+
+  // (2026-12-25, an A770, Qwen4 IQ2_XXS with DFlash2, the same text: one group a KV head spills 7,392 bytes a thread
+  //  at 128 registers and 2,880 at 256; four spill none at 128. Drafting 300 tokens 433-515 -> 324-325 ms on long
+  //  text, 396-400 -> 300 on code. The other kinds as before until measured)
+  d.dfl_attn_p = k == Kind::XeHPG ? 4 : 1;
 
   d.moe_small256 = k == Kind::XeHPG;
   d.moe_small256_chunks = k == Kind::XeLPGPlus;

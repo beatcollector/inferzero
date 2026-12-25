@@ -813,6 +813,13 @@
     static const bool on = !getenv("ARC_DFL_ATTN") || atoi(getenv("ARC_DFL_ATTN")) != 0;
     return on;
   }
+  // (dfl_attn_t's work-groups a KV head, its G query heads shared between them: ARC_DFL_ATTN_P, else the GPU kind's
+  //  for 8 heads, gemm::GpuDefaults::dfl_attn_p, and one for fewer. Bit for bit)
+  int dfl_attn_groups(int G) const {
+    static const int e = getenv("ARC_DFL_ATTN_P") ? atoi(getenv("ARC_DFL_ATTN_P")) : 0;
+    const int p = e > 0 ? e : G == 8 ? gemm_defaults().dfl_attn_p : 1;
+    return p > 1 && G % p == 0 ? p : 1;
+  }
   void dfl_linear(const GpuWeight& w, cl_mem C, int ldc, int c_off, int B) {
     if (B <= 8 || w.wq || !dfl_gemv_split()) {
       linear("dfl_mm", w, 16, C, ldc, c_off, 0, true);
@@ -880,11 +887,13 @@
       // (both kernels: the window within the context ring, win + 64 <= R, and dfl_attn's 4160 scores, win - 1 + B,
       //  checked once at load, dfl_check_config: a drafter outside them is dropped there with one line)
       if (dfl_attn_tiled() && dfl_nh_ % dfl_nkv_ == 0 && dfl_nh_ / dfl_nkv_ <= 8) {  // (ops_dflash.cl dfl_attn_t)
-        cl_kernel k = kernel("ops", "-DDFT_G=" + std::to_string(dfl_nh_ / dfl_nkv_), "dfl_attn_t");
+        const int G = dfl_nh_ / dfl_nkv_, P = dfl_attn_groups(G);
+        cl_kernel k = kernel("ops", "-DDFT_G=" + std::to_string(G) + (P > 1 ? " -DDFT_P=" + std::to_string(P) : ""),
+                             "dfl_attn_t");
         int R = dfl_R_, st = start, rows = B, win = dfl_win_, nh = dfl_nh_, nkv = dfl_nkv_;
         int causal = dfl_causal_ ? 1 : 0;
         set_args(k, 0, dfl_q_, dfl_k_, dfl_v_, D.rk, D.rv, R, st, rows, win, nh, nkv, dfl_o_, causal);
-        size_t gws[2] = {128, (size_t)B * nkv}, lws[2] = {128, 1};  // (a work-group a block row and KV head)
+        size_t gws[2] = {128, (size_t)B * nkv * P}, lws[2] = {128, 1};  // (P work-groups a block row and KV head)
         run("dfl_attn", k, 2, gws, lws);
       } else {
         cl_kernel k = kernel("ops", "", "dfl_attn");
