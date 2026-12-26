@@ -24,8 +24,9 @@
 // bit-identical);
 // dsg, dsmax, dgrf, kw8 (the decode split's target
 // sub-groups, keys a split at most, register file 128 / 256, 8-word K reads); qsl (QSA's decode split: 0 the earlier one,
-// 1 over the seen tiles, 2 that with a check), qsh (a tensor shard's own target for that split, 0 off); ds, dslen, dsfrom (attn_dsplit: -1 the
-// rules / 0 never / 1 every Qwen model, its keys a split, the position it starts at for fewer than 8 q heads a kv head).
+// 1 over the seen tiles, 2 that with a check), qsh (a tensor shard's own target for that split, 0 off),
+// rk (the f16 ring's keys a split, 0 one split); ds, dslen, dsfrom (attn_dsplit: -1 the rules /
+// 0 never / 1 every Qwen model, its keys a split, the position it starts at for fewer than 8 q heads a kv head).
 // qfx: the sparse masks' prompt chunks (Qwen4 / Flash Next's fast mode) through attn_fxq, attn_fx with QSA's mask, on
 // 16-lane XMX (0 / 1; the default 1 for Qwen4 on the B-series, else 0; KL, not bit-identical), with attn_fx's nt, nh,
 // pf, grf.
@@ -234,6 +235,9 @@ struct AttnPlan {
   //  A770s at 4K, 128 splits of 2 tiles against the earlier split's 32 of 8 (#151, 2026-12-10). Opt-in until an owner's run
   //  shows the cost; one GPU never reads it)
   int qsh = 0;
+  // (qsl with the int8 KV cache's f16 ring, attn_decode: the ring's keys a split, 16, 32, 64 or 128 (-DRING_KEYS,
+  //  2026-12-26); 0: one split reads the whole ring, one value a lane at a time)
+  int rk = 32;
 };
 
 // (the q heads a sub-group of attn_decode and the QSA decode: the largest of 3, 2, 1 dividing hpg with a power-of-two
@@ -282,7 +286,8 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     bool set = false;
     int v = 0;
   };
-  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, fz, fcomb, fgate, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
+  Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, fz, fcomb, fgate, dsg, dsmax;
+  Kv dgrf, kw8, ds, dslen, dsfrom, qsl, qsh, rk;
   Kv qfx;
   Kv rows, tile;  // (Inkling's)
   {
@@ -290,7 +295,7 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
         {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"fz", &fz},     {"fcomb", &fcomb}, {"fgate", &fgate}, {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
-        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh},
+        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh}, {"rk", &rk},
         {"rows", &rows}, {"tile", &tile}, {"qfx", &qfx}};
     size_t i = 0;
     const std::string& s = env.plan;
@@ -546,6 +551,7 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   if (p.ds_from < 0) p.ds_from = -1;
   p.qsl = qsl.set ? std::clamp(qsl.v, 0, 2) : 1;
   p.qsh = qsh.set ? std::clamp(qsh.v, 0, 512) : 0;
+  if (rk.set) p.rk = rk.v <= 0 ? 0 : rk.v <= 16 ? 16 : rk.v <= 32 ? 32 : rk.v <= 64 ? 64 : 128;
   return p;
 }
 
@@ -579,8 +585,8 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
       snprintf(b, sizeof b, "nt %d nh %d pf %d grf %d", p.fx_nt, p.fx_nh, p.fx_pf ? 1 : 0, p.fx_grf128 ? 128 : 256);
       break;
     case AttnRoute::Fa:
-      snprintf(b, sizeof b, "gq %d vb %d u1 %d fz %d fcomb %d fgate %d qsl %d qsh %d", p.fa_gq, p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0,
-               p.fa_fz, p.fa_fcomb ? 1 : 0, p.fa_fgate ? 1 : 0, p.qsl, p.qsh);
+      snprintf(b, sizeof b, "gq %d vb %d u1 %d fz %d fcomb %d fgate %d qsl %d qsh %d rk %d", p.fa_gq,
+               p.fa_vb ? 1 : 0, p.fa_u1 ? 1 : 0, p.fa_fz, p.fa_fcomb ? 1 : 0, p.fa_fgate ? 1 : 0, p.qsl, p.qsh, p.rk);
       break;
     case AttnRoute::Dec:
       snprintf(b, sizeof b, "split sg %d smax %d grf %d kw8 %d | dsplit %s from %d q heads, len %d, else from position %d",

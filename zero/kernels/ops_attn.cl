@@ -1557,6 +1557,9 @@ __kernel void attn_split(__global const char* qi, __global const float* qsc, __g
 // ones (the users' ocloc 26.40, dg2-g10, the 27B's form: 64 loads of 64 bytes a tile for K, 16 for V). The same
 // words to the same DP4a in the same order, the two chains as QK_TILE's SB 1 form: bit for bit. Only there (SB 1,
 // HS <= 3: the Qwen 27B / 9B / 4B shapes); elsewhere QK_TILE as before
+#ifdef RING_KEYS  // (32 f16 values of one row, 2 a lane, as floats)
+#define RING_READ2(p) convert_float2(as_half2(intel_sub_group_block_read_us2((__global const ushort*)(p))))
+#endif
 #if defined(DEC_KW8) && SB == 1 && HS < 4
 #define QK_TILE_DEC(KBASE, sob)                                                         \
   {                                                                                     \
@@ -1607,7 +1610,77 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
   }
   const int nbc = cap / 16;
   const size_t blk0 = (size_t)g * nbc;
-#ifdef KV8_RING
+#if defined(KV8_RING) && defined(RING_KEYS)
+  // (-DRING_KEYS=n with -DQLIST, 2026-12-26: the f16 ring's keys, up to 128 from wstart on, n a split, splits wsplit
+  //  and up; one split read them all, one value a lane at a time. Here a key's row is one block read of 32 dims a
+  //  load and its score the sum over the sub-group; wstart is a multiple of 256 and so is the ring, so no tile wraps)
+  if (split >= wsplit) {
+    const int r0 = wstart + (split - wsplit) * RING_KEYS, r1 = min(pos + 1, r0 + RING_KEYS);
+    if (r0 < r1) {
+      float qf[HS][DPL];
+#pragma unroll
+      for (int r = 0; r < HS; ++r) {
+        __global const uint* qr = (__global const uint*)(q32 + ((size_t)qrow * nh + h0 + r) * HD);
+#pragma unroll
+        for (int i = 0; i < DPL; ++i) qf[r][i] = as_float(qr[16 * i + lane]);
+      }
+      for (int t0 = r0; t0 < r1; t0 += 16) {
+        const int key = t0 + lane;
+        const bool valid = key < r1 && QSA_KEEP(qrow, pos, key);
+        const size_t row0 = ((size_t)g * ring + t0 % ring) * HD;
+        float s[HS];
+#pragma unroll
+        for (int r = 0; r < HS; ++r) s[r] = 0.0f;
+        for (int j = 0; j < 16; ++j) {
+          if (t0 + j >= r1) break;
+          float a[HS];
+#pragma unroll
+          for (int r = 0; r < HS; ++r) a[r] = 0.0f;
+#pragma unroll
+          for (int i = 0; i < DPL; i += 2) {
+            const float2 kv = RING_READ2(kc + row0 + j * HD + 16 * i);
+#pragma unroll
+            for (int r = 0; r < HS; ++r) a[r] = fma(qf[r][i + 1], kv.s1, fma(qf[r][i], kv.s0, a[r]));
+          }
+#pragma unroll
+          for (int r = 0; r < HS; ++r) {
+            const float t = sub_group_reduce_add(a[r]);
+            if (lane == j) s[r] = t * M_LOG2E_F;
+          }
+        }
+#pragma unroll
+        for (int r = 0; r < HS; ++r) {
+          const float sv = valid ? s[r] : -INFINITY;
+          TILE_SM_STEP(mx[r], lp[r], o[r], DPL, pk[r], pb[r], sv, valid)
+        }
+        for (int j = 0; j < 16; ++j) {
+          if (t0 + j >= r1) break;
+          float pj[HS];
+#pragma unroll
+          for (int r = 0; r < HS; ++r) pj[r] = sub_group_broadcast(pk[r], j);
+#pragma unroll
+          for (int i = 0; i < DPL; i += 2) {
+            const float2 v = RING_READ2(vc + row0 + j * HD + 16 * i);
+#pragma unroll
+            for (int r = 0; r < HS; ++r) {
+              o[r][i] = fma(pj[r], v.s0, o[r][i]);
+              o[r][i + 1] = fma(pj[r], v.s1, o[r][i + 1]);
+            }
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < HS; ++r) {
+      __global float* dst = part + ((size_t)split * nh + h0 + r) * (HD + 2);
+      const float L = sub_group_reduce_add(lp[r]);
+      if (lane == 0) { dst[0] = mx[r]; dst[1] = L; }
+#pragma unroll
+      for (int i = 0; i < DPL; ++i) dst[2 + 16 * i + lane] = o[r][i];
+    }
+    return;
+  }
+#elif defined(KV8_RING)
   if (wsplit >= 0 && split == wsplit) {
     __global const half* kb = kc + (size_t)g * ring * HD;
     __global const half* vb = vc + (size_t)g * ring * HD;
@@ -1672,7 +1745,14 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
   const int k1 = pos + 1;
 #endif
   __global const int* trow = tl + (size_t)qrow * tls;
-  const int ntl = trow[0], chunk = (ntl + nsplit - 1) / nsplit, i0 = split * chunk, i1 = min(ntl, i0 + chunk);
+#ifdef KV8_RING
+  // (the ring's tiles, at most 8, end the ascending list: not counted, or the round up leaves splits without a tile)
+  const int nall = trow[0], il = nall - lane;
+  const int ntl = nall - sub_group_reduce_add(lane < 8 && il > 0 && trow[max(il, 0)] * 16 >= wstart ? 1 : 0);
+#else
+  const int ntl = trow[0];
+#endif
+  const int chunk = (ntl + nsplit - 1) / nsplit, i0 = split * chunk, i1 = min(ntl, i0 + chunk);
 #else
   const int k0 = max(kstart + split * slen, lo & ~15), k1 = min(pos + 1, kstart + (split + 1) * slen);
 #endif
@@ -1689,9 +1769,6 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
 #ifdef QLIST
   for (int ii = i0; ii < i1; ++ii) {
     const int t0 = trow[1 + ii] * 16;
-#ifdef KV8_RING
-    if (wsplit >= 0 && t0 >= wstart) break;  // (qsa_select lists tiles in ascending order)
-#endif
 #else
   for (int t0 = k0; t0 < k1; t0 += 16) {
 #endif
