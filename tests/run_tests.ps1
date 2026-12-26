@@ -260,6 +260,9 @@ Unit "the float attention's plan against Qwen3's own choices" .\bin\test_float_a
 Unit "the MoE layer's plan per kind, and ARC_MOE_PLAN's keys against their alias (ARC_MOE_DN_QIN)" .\bin\test_moe_plan.exe @() "ALL OK"
 if (Test-Path .\bin\test_json.exe) { Unit "JSON parser and schema checks (numbers, escapes, repeated keys, string bounds, patterns)" .\bin\test_json.exe @() "test_json: all passed" }
 if (Test-Path .\bin\test_cpu_kquants.exe) { Unit "CPU experts' K-quant dot products (ARC_XCPU) against dequant_row" .\bin\test_cpu_kquants.exe @() "test_cpu_kquants: all passed" }
+if (Test-Path .\bin\test_engram_table.exe) {
+  Unit "DeepSeek-V4.1's Engram table in a file of its own" .\bin\test_engram_table.exe @() "ALL OK"
+}
 if (Test-Path .\bin\test_word_split.exe) { Unit "transcript words" .\bin\test_word_split.exe @() "ALL OK" }
 if (Test-Path .\bin\test_sampler.exe) { Unit "sampler" .\bin\test_sampler.exe @() "ALL OK" }
 if (Test-Path .\bin\test_logits_scan.exe) { Unit "logits rows in AVX2" .\bin\test_logits_scan.exe @() "ALL OK" }

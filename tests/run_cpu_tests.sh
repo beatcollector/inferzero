@@ -17,12 +17,13 @@ FLAGS=(-std=c++20 -O2 "${ARCH[@]}" -fopenmp -rdynamic -include src/cpu_check.h -
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-for test in json http api_compat live_chats; do
+for test in json http api_compat live_chats engram_table; do
   echo "run_cpu_tests.sh: build test_$test"
   "$CXX" "${FLAGS[@]}" "tests/test_$test.cpp" -o "$TMP_DIR/test_$test" -ldl
 done
 
 "$TMP_DIR/test_json"
 "$TMP_DIR/test_api_compat"
+"$TMP_DIR/test_engram_table"
 "$TMP_DIR/test_http" "$((20000 + $$ % 40000))"
 "$TMP_DIR/test_live_chats" "$((20001 + $$ % 40000))"
