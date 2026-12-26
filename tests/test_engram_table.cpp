@@ -45,7 +45,8 @@ static void model(const fs::path& p, bool whole, const char* base = "M-V2", uint
   if (whole) o.tensor(GgufFile::kTable, 8, 12, 500.0f);
   o.write(p);
 }
-static void table(const fs::path& p, const char* name, uint64_t cols, uint64_t rows, uint32_t all, float first, size_t cut = 0) {
+static void table(const fs::path& p, const char* name, uint64_t cols, uint64_t rows, uint32_t all, float first,
+                  size_t cut = 0) {
   Out o;
   o.str("general.name", name), o.u32("split.no", 5), o.u32("split.count", 6), o.u32("split.tensors.count", all);
   o.tensor(GgufFile::kTable, cols, rows, first);
@@ -66,7 +67,8 @@ int main() try {
   model(m, false);
   {
     const GgufFile g(m);
-    check(!g.find(GgufFile::kTable) && has(g.table_missing, "M-V2-Engram-*.gguf"), "none: the file to download is named");
+    check(!g.find(GgufFile::kTable) && has(g.table_missing, "M-V2-Engram-*.gguf"),
+          "none: the file to download is named");
     std::string e;
     try { g.get(GgufFile::kTable); } catch (const std::exception& x) { e = x.what(); }
     check(e == g.table_missing, "none: get() gives the same line");
