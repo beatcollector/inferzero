@@ -1440,7 +1440,14 @@
     if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
     if (sl) {
-      const int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
+      int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
+      // (more of an expert's rows a work-group, so more of them share the tables' copy and the barrier, within 512
+      //  work-items and 40 KiB of local memory: ARC_W8_ROWS=16 / 32 / 64, else the GPU kind's w8_sl_rows; bit for bit)
+      static const int rows_env = getenv("ARC_W8_ROWS") ? atoi(getenv("ARC_W8_ROWS")) : 0;
+      const int rows = rows_env > 0 ? rows_env : gemm_defaults().w8_sl_rows;
+      if (!sl_rq && (rows == 32 || rows == 64))
+        for (int g = rows / 16; g > 1 && sl_ng == 1; g /= 2)
+          if (N % (16 * g) == 0 && 16 * g * nsb <= 512 && 16 * g * nsb * sb_b <= 40960) sl_ng = g;
       cl_kernel k = kernel("decode", w8dec_grf() + "-DXCACHE -DQT=" + std::to_string(type) + " -DSL_NSB=" +
                                          std::to_string(nsb) +
                                          (sl_ng > 1 ? " -DSL_NG=" + std::to_string(sl_ng) : std::string()) +

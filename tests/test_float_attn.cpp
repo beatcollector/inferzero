@@ -2,9 +2,10 @@
 // one with a sliding window and heads of up to 512, and Qwen3 dense's (engine_qwen.h layer_qwen3_attn), their choices
 // copied below as they were (main 05ed98d): the kernel, its build options, its grid and its splits, for real shapes and
 // others, 1 to 4,096 rows, shallow and deep positions, f16 and f32 K rows, and each ARC_FA_* switch.
-// No GPU needed.
+// And the form over two key sets (float_attn_sets.h) against DeepSeek-V4.1's 16-head kernel: the same grid for heads of
+// 512, and no form where the kernel has none. No GPU needed.
 //   .\build.ps1 tests\test_float_attn.cpp; .\bin\test_float_attn.exe   (ALL OK)
-#include "../zero/gemm/float_attn.h"
+#include "../zero/gemm/float_attn_sets.h"
 #include <cstdio>
 #include <vector>
 
@@ -140,6 +141,36 @@ int main() {
           const gemm::FloatAttn a{q.nh, q.nkv, q.hd, 262144, 0, f16};
           same("Qwen3", a, n, p0, qwen3(a, n, p0), gemm::plan_float_attn(a, n, p0, {}));
         }
+  }
+  // (DeepSeek-V4.1: 64 heads, its test models 8 and 16; one kv head)
+  for (int nh : {8, 16, 32, 48, 64, 128})
+    for (int n : rows)
+      for (bool f16 : {true, false}) {
+        const gemm::FloatLaunch l = gemm::plan_float_attn_sets({nh, 1, 512, 128, 128, f16}, n, {});
+        const int heads = std::min(nh, 16);
+        const size_t g[3] = {128, (size_t)nh / heads, (size_t)n}, w[3] = {128, 1, 1};
+        ++cases;
+        bool ok = l.form == gemm::FloatForm::Shared && (l.defs.find(" -DK_F16") != std::string::npos) == f16 &&
+                  (l.defs.find(" -DHL=16") != std::string::npos) == (nh > 16);
+        for (int i = 0; i < 3; ++i) ok = ok && l.gws[i] == g[i] && l.lws[i] == w[i];
+        if (!ok && ++fails <= 10) printf("FAIL two key sets: %d heads, %d rows [%s]\n", nh, n, l.defs.c_str());
+      }
+  // (up to 8 rows: every key block of the longest list in a split, at most kSetSplits of them)
+  for (int nh : {8, 16, 64})
+    for (int n : {1, 3, 8})
+      for (int most : {1, 16, 128, 136, 640, 5000}) {
+        const gemm::FloatLaunch l = gemm::plan_float_attn_sets({nh, 1, 512, 128, 128, true}, n, {}, {most, most > 200});
+        const int nb = (most + 15) / 16, per = (nb + l.splits - 1) / std::max(1, l.splits);
+        ++cases;
+        const bool ok = l.form == gemm::FloatForm::Split && l.splits >= 1 && l.splits <= gemm::kSetSplits &&
+                        per * l.splits >= nb && l.gws[1] == (size_t)nh / 2 && l.gws[2] == (size_t)n * l.splits &&
+                        (l.defs.find(" -DK_I8") != std::string::npos) == (most > 200);
+        if (!ok && ++fails <= 10) printf("FAIL two key sets, split: %d heads, %d rows, %d keys\n", nh, n, most);
+      }
+  ++cases;
+  if (gemm::plan_float_attn_sets({8, 1, 96, 128, 128, true}, 16, {}).form == gemm::FloatForm::Shared) {
+    ++fails;
+    printf("FAIL two key sets: a form for heads of 96\n");
   }
   printf("%d cases, %d failed: %s\n", cases, fails, fails ? "FAILED" : "ALL OK");
   return fails ? 1 : 0;

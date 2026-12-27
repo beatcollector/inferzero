@@ -9,6 +9,8 @@
 #   NONE     a row whose destination no family rule gave (**none** in the table): add a rule
 #   STALE    a row whose kernel is gone from the code, unless its status says the old kernel was deleted; for a row
 #            "HEADER.h (CPU)" / "(NPU)" (a product computed off the GPU), a function no longer in that header
+#   GONE     a kernel asked for by name in zero/**/*.h, kernel("FILE", ..., "NAME"), that no kernel file defines: the
+#            call fails when it runs (gemm_check at its start, 2026-12-27, a kernel removed with Gemma 4's code)
 # Windows PowerShell 5.1 and PowerShell 7.
 param([string]$Routes = "")
 $ErrorActionPreference = "Stop"
@@ -16,16 +18,17 @@ $root = Split-Path $PSScriptRoot -Parent
 if (-not $Routes) { $Routes = Join-Path $root "docs\routes.md" }
 if (-not (Test-Path $Routes)) { Write-Host "route_table: no $Routes"; exit 1 }
 
-# the kernels in the code: "file|kernel"
+# the kernels in the code: "file|kernel" (attributes may stand between __kernel and void, and void on the next line)
+$kdef = '__kernel\s+(?:__attribute__\(\(.*?\)\)\s+)*void\s+(\w+)'
 $code = @{}
 foreach ($f in Get-ChildItem (Join-Path $root "zero\kernels") -Filter *.cl) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '^\s*__kernel\s+void\s+(\w+)' -Encoding UTF8) {
-    $code["$($f.Name)|$($m.Matches[0].Groups[1].Value)"] = $true
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), ('(?m)^[ \t]*' + $kdef))) {
+    $code["$($f.Name)|$($m.Groups[1].Value)"] = $true
   }
 }
 foreach ($f in Get-ChildItem (Join-Path $root "zero") -Recurse -Filter *.h) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '__kernel\s+void\s+(\w+)' -Encoding UTF8) {
-    $code["$($f.Name) (inline)|$($m.Matches[0].Groups[1].Value)"] = $true
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $kdef)) {
+    $code["$($f.Name) (inline)|$($m.Groups[1].Value)"] = $true
   }
 }
 
@@ -61,6 +64,35 @@ foreach ($k in ($rows.Keys | Sort-Object)) {
     Write-Host "STALE    $($k -replace '\|', ' | '): a row whose kernel is not in the code (status: $($rows[$k]))"; $bad++
   }
 }
-Write-Host "route_table: $($code.Count) kernels, $($rows.Count) rows, $bad problem(s)"
+# the kernels asked for by name: the last argument's string literals of each kernel("FILE", options, "NAME") call (both
+# names of a "a ? x : y"); a name kept in a variable is not seen
+$names = @{}
+foreach ($k in $code.Keys) { $names[($k -split '\|')[1]] = $true }
+$asked = 0
+foreach ($f in Get-ChildItem (Join-Path $root "zero") -Recurse -Filter *.h) {
+  $src = [IO.File]::ReadAllText($f.FullName)
+  foreach ($m in [regex]::Matches($src, '\bkernel\(\s*"\w+"\s*,')) {
+    $i = $m.Index + $m.Length; $depth = 1; $last = $i; $str = $false
+    for (; $i -lt $src.Length -and $depth -gt 0; $i++) {
+      $c = $src[$i]
+      if ($str) { if ($c -eq '\') { $i++ } elseif ($c -eq '"') { $str = $false }; continue }
+      if ($c -eq '"') { $str = $true }
+      elseif ($c -eq '(' -or $c -eq '{') { $depth++ }
+      elseif ($c -eq ')' -or $c -eq '}') { $depth-- }
+      elseif ($c -eq ',' -and $depth -eq 1) { $last = $i + 1 }
+    }
+    $arg = $src.Substring($last, $i - 1 - $last)
+    if ($arg -match '\+') { continue }  # (a name put together)
+    foreach ($n in [regex]::Matches(($arg -replace '==\s*"\w*"', ''), '"(\w+)"')) {
+      $asked++
+      $name = $n.Groups[1].Value
+      if (-not $names.ContainsKey($name)) {
+        $line = $src.Substring(0, $m.Index).Split("`n").Count
+        Write-Host "GONE     $($f.Name):${line}: kernel $name is in no kernel file"; $bad++
+      }
+    }
+  }
+}
+Write-Host "route_table: $($code.Count) kernels, $($rows.Count) rows, $asked asked for by name, $bad problem(s)"
 if ($bad) { exit 1 }
 exit 0

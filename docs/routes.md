@@ -40,6 +40,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `engine_npu.h (inline)` | `npu_put` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_npu.h (inline)` | `npu_rowq` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_npu.h (inline)` | `npu_to16` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
+| `engine_npu.h (inline)` | `npu_w8rows` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `gdn_ahead.cl` | `gdn_abt` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
 | `gdn_ahead.cl` | `gdn_kq` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
 | `gdn_ahead.cl` | `gdn_state` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
@@ -86,12 +87,17 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `gdn_conv` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gdn_gates` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gdn_recur` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
+| `ops.cl` | `lg_compact` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
+| `ops.cl` | `lg_hist` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
+| `ops.cl` | `lg_max` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
 | `ops.cl` | `outch_add` | Phase 2 | opt-in (`ARC_OUTCH=1`, accuracy only): a product's missing part, the residual's outlier channel times the weight's column; a GEMM epilogue, or deleted, after the owners' coding task tests | KL against f32 (prompt and decode); the logits bit for bit with it off | old default |
 | `ops.cl` | `post_norm_add` | Muse Glimmer (2026-12-20) | an output norm at its own eps added to the residual (`Hparams::post_norms`, `block_out`); a GEMM epilogue with the next pre-norm later ((1b) of the Glimmer row) | KL against f32 (Glimmer, prompt and decode), golden | new default for models with post_norms |
 | `ops.cl` | `rmsnorm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `rmsnorm_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
-| `ops.cl` | `stream_read` | NemoChonk | the linear residual streams' read: its own kernel, also the norm and quantization in front of the next GEMM | tiny NemoChonk against ref_forward | new default |
-| `ops.cl` | `stream_write` | NemoChonk | the linear residual streams' write: its own kernel | tiny NemoChonk against ref_forward | new default |
+| `ops.cl` | `quant_groups` | Phase 3: DeepSeek-V4.1 | its 8 output groups' int8 rows in one launch (`swiglu_quant`'s fused form, the same bytes; before: 8 launches) | tiny DeepSeek model (make_tiny_deepseek41) | new default |
+| `ops.cl` | `stream_mix` | Phase 3: DeepSeek-V4.1 | `ARC_DS_MIXF=1`: a prompt chunk's stream weights from the shared f32 strategy's products, for `ds_mix_part` / `ds_mix_fin`; KL-checked | tiny DeepSeek model (make_tiny_deepseek41) | opt-in |
+| `ops.cl` | `stream_read` | NemoChonk, DeepSeek-V4.1 (`-DSTREAM_W`) | the linear residual streams' read: its own kernel, also the norm and quantization in front of the next GEMM | tiny NemoChonk against ref_forward | new default |
+| `ops.cl` | `stream_write` | NemoChonk, DeepSeek-V4.1 (`-DSTREAM_W`) | the linear residual streams' write: its own kernel | tiny NemoChonk against ref_forward | new default |
 | `ops.cl` | `swiglu_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `wcopy_w` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `wh_gelu_quant` | Phase 3: encoders | stays Whisper's; moves to the encoder's file (names table) | contributor with Whisper | old default |
@@ -114,31 +120,34 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_attn_g.cl` | `attn_fa_g` | done (zero/gemm/strategies/attn_float.h) | the shared float attention's kernels (Glimmer, Qwen3 dense, Nemotron-H); norms as prologue / epilogue | golden of those models | old default |
 | `ops_attn_g.cl` | `attn_fa_gc` | done (zero/gemm/strategies/attn_float.h) | the shared float attention's kernels (Glimmer, Qwen3 dense, Nemotron-H); norms as prologue / epilogue | golden of those models | old default |
 | `ops_attn_g.cl` | `attn_fa_gh` | done (zero/gemm/strategies/attn_float.h) | the shared float attention's kernels (Glimmer, Qwen3 dense, Nemotron-H); norms as prologue / epilogue | golden of those models | old default |
+| `ops_attn_g.cl` | `fa_ring_store` | Phase 3: DeepSeek-V4.1 | `-DFA_RING_STORE`: the recent keys' ring of a float attention over two key sets (`attn_fa_gh -DFA_SETS`), for `ds_ring_store`; bit for bit | tiny DeepSeek model (make_tiny_deepseek41) | new default |
 | `ops_attn_g.cl` | `attn_prep_g` | done (zero/gemm/strategies/attn_float.h) | the shared float attention's kernels (Glimmer, Qwen3 dense, Nemotron-H); norms as prologue / epilogue | golden of those models | old default |
 | `ops_attn_g.cl` | `rope_table` | Phase 2 (shared by every model) | a prologue / epilogue (RoPE table, the head's softcap) | golden | old default |
 | `ops_dflash.cl` | `dfl_add` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_attn` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
+| `ops_dflash.cl` | `dfl_attn_t` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_conv` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_kv_store` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_norm_rope` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_ds41.cl` | `ds_attn` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_attn_comb` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
-| `ops_ds41.cl` | `ds_attn_gh` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
+| `ops_ds41.cl` | `ds_attn_gh` | Phase 3: DeepSeek-V4.1 | `attn_fa_gh -DFA_SETS` in its place (the same bits) | tiny DeepSeek model (make_tiny_deepseek41) | old deleted |
 | `ops_ds41.cl` | `ds_attn_split` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_block_max` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_cand_map` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
-| `ops_ds41.cl` | `ds_collapse` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
+| `ops_ds41.cl` | `ds_collapse` | Phase 3: DeepSeek-V4.1 | `stream_read -DSTREAM_W=4` in its place (the same bits) | tiny DeepSeek model (make_tiny_deepseek41) | old deleted |
 | `ops_ds41.cl` | `ds_compress` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_engram` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
-| `ops_ds41.cl` | `ds_expand` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
+| `ops_ds41.cl` | `ds_expand` | Phase 3: DeepSeek-V4.1 | `stream_write -DSTREAM_W=4` in its place (the same bits) | tiny DeepSeek model (make_tiny_deepseek41) | old deleted |
 | `ops_ds41.cl` | `ds_ix_scores` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_ix_scores16` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
-| `ops_ds41.cl` | `ds_mix` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
+| `ops_ds41.cl` | `ds_mix` | Phase 3: DeepSeek-V4.1 | `ds_mix_part` and `ds_mix_fin` / `stream_write -DSTREAM_MIXP` in its place | tiny DeepSeek model (make_tiny_deepseek41), contributor | old deleted |
 | `ops_ds41.cl` | `ds_mix_fin` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_mix_part` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_norm_rope` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_ds41.cl` | `ds_pend_store` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
-| `ops_ds41.cl` | `ds_ring_store` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
+| `ops_ds41.cl` | `ds_ring_store` | Phase 3: DeepSeek-V4.1 | `fa_ring_store` in its place (the same bits) | tiny DeepSeek model (make_tiny_deepseek41) | old deleted |
+| `ops_ds41.cl` | `ds_rope_qk` | Phase 3: DeepSeek-V4.1 | `ds_norm_rope` for the key rows and the queries in one launch (before: two) | tiny DeepSeek model (make_tiny_deepseek41) | new default |
 | `ops_ds41.cl` | `ds_topk` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
 | `ops_flashnext.cl` | `asc_transpose` | Phase 2 (the Qwen4 pilot, its blocks: design-qwen4.md section 2 items 5-6) | its own kernels (`hc_*` mixers, QSA, PLE) or prologue / epilogue; `hc_down1` / `hc_up1` as `f32_small` | golden Qwen4; contributor with Flash Next, tiny Flash Next model | old default |
 | `ops_flashnext.cl` | `gemv_bf16` | Phase 2 (the Qwen4 pilot; the MoE routers of every model use them; Inkling's sinks and router in prompt chunks on the B-series, Alchemist and Meteor Lake, `ARC_INK_F32SG=2`) | `f32_small` strategy; file renamed (names table) | golden Qwen4 / 35B / Inkling | old default |
