@@ -696,7 +696,7 @@ The structure makes few launches, few passes over the activations and small kern
 
 | Budget | What it counts | How it's checked |
 |---|---|---|
-| Launches a token | kernel launches per generated token and per prompt chunk, by model | `ARC_GEMM_PLAN` / `--prof-gen` counts. `tests/test_launch_budget.ps1` runs each model's short run and fails when a count exceeds its row in `tests/launch_budget.txt`. Each row holds today's count and the model's floor (3.7). The count is lowered toward the floor as fusions land, and the test prints the gap. Runs on the laptop and on contributors' cards |
+| Launches a token | kernel launches per generated token and per prompt chunk, by model | `ARC_GEMM_PLAN` / `--prof-gen` counts. `tests/test_launch_budget.ps1` (`.sh` on Linux) runs each model's short run, and one run for each feature (its `@run` lines: encoders, drafters, splits, several chats, expert misses, modes), and fails when a count exceeds its row in `tests/launch_budget.txt`. Each row holds today's count and the model's floor (3.7). The count is lowered toward the floor as fusions land, and the test prints the gap. Runs on the laptop and on contributors' cards |
 | Host work a token | the CPU's µs per token in the engine: argument setting, plan lookups, list appends | the plan is cached per weight; arguments that don't change are set once at plan time, and only the changing ones (row count, offsets) per launch. `--prof-gen` reports host µs a token next to GPU µs, with a budget row per model |
 | Activation bytes | the bytes of intermediates written and read between kernels (a norm's output, quantized activations, gate / up's output, the attention's output, the MoE's gathered rows and combine), per prompt chunk and per token, by model | `ARC_GEMM_PLAN=1` computes it from the plan, and `launch_budget.txt` gets a column for it. Its floor is the bytes left when every legal fusion is taken (3.14). For prompts this matters more than launches: a 4K chunk of the 27B spends ~1.9 ms on launches but moves ~110 GB of intermediates that fusion can remove |
 | Kernel size | each kernel form's instruction count, spills and private memory, per GPU family | `gemm_check --offline`: compiles every strategy's forms with ocloc for mtl, arl-h, dg2, bmg-g21, bmg-g31, and fails on a spill (unless the plan has a measured exception, as for the 125H prompt tiles) or on an instruction count above its budget (oneDNN's 812 KB kernel was larger than the instruction cache). Needs no GPU, so it can run on GitHub's Linux runners for every pull request |
@@ -1150,7 +1150,7 @@ bench/gemm_fit.cpp   fits each catalog entry's model from gemm_bench runs (3.0, 
 - The encoders (`audio_*`, `vision_*`) call `linear`.
 - Whisper drops its own split-K and grid and calls the shared layer through a thin adapter for its weights.
 - `zero/mgpu/` shrinks to the shard threads and the device-sum forms (3.15). The sharding itself is a field of `GemmOp`, and the stages of a layer split come from the planner, so shards and stages get every new kernel and fusion too.
-- `zero/xe2/` shrinks to the XMX strategies' host code; each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
+- `zero/xe2/` is gone since 2026-12-26: `zero/gemm/switches.h` (the switches), `strategies/h8_wide.h` and `strategies/expert_x.h` (the XMX host code). Each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
 
 ## 6. Migration, step by step
 
@@ -1381,7 +1381,7 @@ code goes by GPU kind:
 
 | Today | What it holds | After |
 |---|---|---|
-| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | one catalog per GPU kind; `zero/xe2/` only XMX code, or the XMX code under a name for XMX |
+| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | moved 2026-12-26, the folder is gone: `zero/gemm/switches.h`, `strategies/h8_wide.h`, `strategies/expert_x.h`; the defaults are in `kind_defaults.h` |
 | `zero/kernels/decode.cl` | the one-token GEMVs (`gemv`, `gemv_v`, `gemv_mt`, `gemv_mt_v`) and the W8 decodes (`decode_w8_*`, `h8r_decode`) | the GEMVs as the layer's GEMV strategies, the decodes as the weight loaders: each in a file named for it |
 | `zero/kernels/ops.cl` | the norms and their quantization, Whisper's layer norm and GELU (`wh_*`), DeltaNet's conv, gates and recurrence | prologues / epilogues (the norms), the encoder's file (Whisper's), the DeltaNet chain's file |
 | `docs/xe2-tuning.md` | every GPU kind's switches, measurements and defaults | one page per GPU kind's catalog, or a name for all of them |

@@ -1,7 +1,7 @@
 // The expert GEMMs of prompt chunks on XMX straight from the raw expert rows (the 2026-11-17 Arc plan, item X1: docs/arc-plan-2026-11-17.md at commit 6994503):
 // moe_rg (zero/kernels/decode_moe.cl), the int8 GEMM that decodes each expert row in registers instead of a decode_w8
 // pass, with its 64-value chunks' dot products as int8 DPAS (-DRG_XMX) for the types with one scale per 32 values.
-// A part of class Engine (zero/engine.h), included inside the class body like zero/xe2/engine_xe2.h: not a header of
+// A part of class Engine (zero/engine.h), included inside the class body like zero/gemm/switches.h: not a header of
 // its own.
 //
 // Why: a Pro B70's Flash Next spent 45 % of its 4K prompt in the per-tile gate / up kernel (DP4a), and a B60's 35B
@@ -9,8 +9,8 @@
 //
 // ARC_MOE_RG_XMX=1 (opt-in until a card measures it): where decode + GEMM ran (unpadded MoE models such as the 35B:
 // chunks of 1,152+ tokens), moe_rg on XMX instead, from rg_min (320) tokens a chunk, when all three of a layer's expert
-// types have one scale per 32 values; and every moe_rg that already ran (Flash Next's down projection, Gemma 4 26B,
-// split models) takes the XMX form for those types. Flash Next's gate / up stay per tile (moe_rg there is not the
+// types have one scale per 32 values; and every moe_rg that already ran (Flash Next's down projection, split
+// models) takes the XMX form for those types. Flash Next's gate / up stay per tile (moe_rg there is not the
 // per-tile kernel's results: KL 0.0181). Where XMX is on (16 lanes, its start-time checks passed). The results are
 // moe_rg's bit for bit, and moe_rg's are decode + GEMM's: checked once per expert type at its first use, on the chunk
 // itself (both kernels write the layer's output, one after the other, compared byte for byte in RAM; any difference, or

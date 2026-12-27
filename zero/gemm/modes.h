@@ -30,7 +30,7 @@ inline ModeKind mode_kind(const ModeModel& m) {
 }
 
 enum class KvForm : int {
-  Own,         // the model's own rows: int8 with one scale a row, Gemma 4's rings, or a float attention's
+  Own,         // the model's own rows: int8 with one scale a row, or a float attention's
   Int8Blocks,  // int8, four scale blocks a row (one where the rows are rotated, Engine::kv8r), and the last 128
                // tokens in f16 as well
   F16,         // f16 rows and float scores
@@ -62,11 +62,9 @@ inline ModeForm mode_form(ModeKind k, int mode) {
     default: return kOther;
   }
 }
-// The mode a model runs when none is asked for: 2, but on Flash Next, whose int8 cache's KL has not been measured on
-// the real model: 1, and 2 with ARC_FN_QWEN4=1 (qwen4_forms)
-inline int mode_default(ModeKind k, bool qwen4_forms) {
-  return k == ModeKind::FlashNext && !qwen4_forms ? 1 : 2;
-}
+// The mode every model runs when none is asked for (Flash Next too since 2026-12-27, its int8 cache's KL measured on
+// prose and code, #308)
+constexpr int kModeDefault = 2;
 
 // ARC_KV_FORM (KL-checked): another K/V cache in place of a mode's, to try: k<bits>v<bits> of 8 or 4, with r the rows
 // rotated per head before they are rounded (q and K after RoPE, V's undone after the attention). k8v8 is one scale a
