@@ -203,7 +203,7 @@
         // (ARC_GDN_CHUNK=1, QUEUE F33.1: the chunked rule, 4 work-items per state row; a prompt only, a verification
         //  pass keeps gdn_recur, whose S_next / replay it was made with)
         // (3: on XMX, gdn_chunk_x (16-lane DPAS, Xe2 / Xe3) or gdn_chunk_x8 (8 lanes, the Arc 140T), else gdn_recur;
-        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/xe2/engine_xe2.h)
+        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/gemm/switches.h)
         const bool xmx = gdnx_;
         const std::string defs = std::string("-cl-intel-256-GRF-per-thread") + (gdn_chunk_mode() == 2 ? " -DGDN_VEC" : "") +
                                  (fuse ? " -DFUSE_GATES" : "");
@@ -386,7 +386,7 @@
     const bool dense = b1 <= ntop && !qsa_always;  // every row sees at most ntop blocks
     // (sparse, without the 27B's QSA_PRE: the tail and the indexer queries in one launch, qsa_tq, the same values; the
     //  plan's qsl=0 keeps the two launches. Step 2 of the decode attention, 2026-12-09)
-    const bool tq = !dense && !L.ix_kp && QR > 1 && attn_plan().qsl;
+    const bool tq = !dense && !kv_only_ && !L.ix_kp && QR > 1 && attn_plan().qsl;
     if (!tq && QR > 1) {  // (a key a block: no tail)
       cl_kernel k = kernel("ops", defs, "qsa_tail");
       int tt = T;
@@ -394,7 +394,7 @@
       size_t g1 = D, l1 = D;
       run("qsa", k, 1, &g1, &l1);
     }
-    if (dense) return false;
+    if (dense || kv_only_) return false;  // (kv_only_: no attention follows, so no queries, scores or mask)
     if (tq) {
       cl_kernel k = kernel("ops", defs, "qsa_tq");
       int tt = T;
@@ -557,38 +557,35 @@
   FloatAttnLayer qwen3_attn() const {
     FloatAttnLayer d;
     d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, ctx, 0, kf16_};
-    d.v_mode = 2;
     d.plain = hp.attn_plain;
     d.rope_base = d.plain ? 0.0f : hp.rope_base;
     d.q_scale = 1.0f / std::sqrt((float)hp.head_dim);
     return d;
   }
-  // An attention layer in float (Gemma 4, Qwen3 dense): the input's norm, q, k and v into big_'s rows [q | k | v], the
-  // attention (zero/gemm/strategies/attn_float.h), its output product; no output gate
+  // An attention layer in float (Qwen3 dense, Nemotron-H): the input's norm, q, k and v into big_'s rows [q | k | v],
+  // the attention (zero/gemm/strategies/attn_float.h), its output product; no output gate
   void layer_float_attn(Layer& L, int T, int Mp) {
-    const FloatAttnLayer d = hp.gemma ? gemma_attn(L) : qwen3_attn();
+    const FloatAttnLayer d = qwen3_attn();
     const int E = hp.n_embd, nq = d.a.nh * d.a.hd, nk = d.a.nkv * d.a.hd, ldq = nq + 2 * nk;
     const int a_in = act32_for(false);
-    const bool ready = attn_in_ready_;  // (the layer before made this input with its residual add: post_norm_add)
-    attn_in_ready_ = false;
-    if (d.writes_kv && !L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
-      if (!ready) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
+    if (!L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
+      rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
-      if (!ready) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
+      rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
       std::optional<zrt::LaunchGroup> lg;  // (#135: q, k and v, their columns of big_'s rows, dense_group_ok)
-      if (d.writes_kv && d.v_mode && dense_group_ok(T, {&L.wq, &L.wk, &L.wv})) dense_group(lg);
+      if (dense_group_ok(T, {&L.wq, &L.wk, &L.wv})) dense_group(lg);
       linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
-      if (d.writes_kv) linear("gemm_k", L.wk, Mp, big_, ldq, nq, false, a_in);
-      if (d.writes_kv && d.v_mode) linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
+      linear("gemm_k", L.wk, Mp, big_, ldq, nq, false, a_in);
+      linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
     }
     float_attention(L, d, T);
-    const int a_out = act32_for(true), fused = 1, gelu = 0;  // (o_'s rows quantized as they are)
-    set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused, gelu);
+    const int a_out = act32_for(true), fused = 1;  // (o_'s rows quantized as they are)
+    set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused);
     run_rows_quant("attn_gate_quant", nq, T, Mp);
     h8_last_K_ = -1;  // (new rows in aq_: an H8Share scope's rotation is no longer theirs)
-    block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T, L.post_norm, &ffn_in_ready_);
+    block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
   }
 
   // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the B-series measure
@@ -830,7 +827,7 @@
   }
   void layer_attn(Layer& L, int T, int Mp) {
     qsa_ix_for_ = nullptr;  // (no indexer rows carried in from another layer, qsa_prepare)
-    if (float_attn_model() || hp.gemma) return layer_float_attn(L, T, Mp);
+    if (float_attn_model()) return layer_float_attn(L, T, Mp);
     // (the attention plan's sized prep, AttnPrep::Sized: attn_prep built at the model's head size, zero/engine_load.h;
     //  a layer's window, ring and RoPE from Layer::att: lwin keys a query sees (0: all), K / V in lcap rows (a ring,
     //  att_cap, or the context's), n_rot 0 without RoPE. Every model but Muse Glimmer: 0, ctx and its n_rot, as before)
@@ -914,6 +911,7 @@
       if (L.att.ring) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
     }
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
+    if (kv_only_) return;  // (the MTP block's upkeep, zero/engine_drafters.h: nothing reads its output)
     // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
     //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
     gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
@@ -956,7 +954,7 @@
       launch_bytes(attn_bytes(nkv, hd, keys(pos, T), T, nh, 0), attn_ops(nh, hd, pos, T, lwin));
       run("attention", kp, 2, gws, lws);
     } else if (ar == gemm::AttnRoute::Fx) {
-      // (plain causal prompts as flash attention on XMX: zero/xe2/engine_xe2.h)
+      // (plain causal prompts as flash attention on XMX: zero/gemm/switches.h)
       attn_note(ar, T, "built and checked");
       int p0 = pos, cx = lcap;
       int win = 0, nlo = -1, nhi = -1;  // (attn_fx has no window: the plan keeps it off a model with one)
@@ -990,7 +988,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());  // (ARC_KV_V4R: V's rotation undone)
+      // (ARC_KV_V4R, ARC_KV_V8R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt() + kv8r_gate_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
@@ -1010,25 +1009,15 @@
   }
 
   // An attention or FFN output into the residual stream: x_ += act * W^T (tp_out). With the output norms
-  // (Hparams::post_norms, Muse Glimmer, Gemma 4) the product goes to big_ first, a split's sum whole there, then
+  // (Hparams::post_norms, Muse Glimmer) the product goes to big_ first, a split's sum whole there, then
   // post_norm_add
-  void block_out(const char* name, const GpuWeight& wt, int Mp, int act32, cl_mem w, int T, cl_mem next = nullptr,
-                 bool* ready = nullptr) {
+  void block_out(const char* name, const GpuWeight& wt, int Mp, int act32, cl_mem w, int T) {
     if (!hp.post_norms) return tp_out(name, wt, Mp, act32);
     tp_out_to(name, wt, Mp, act32, big_, false);
-    post_norm_add(w, T, Mp, 1.0f, next, ready);
+    post_norm_add(w, T);
   }
-  // x_ = (x_ + rmsnorm(big_) * w) * s at post_eps, T rows (block_out, and a split's shard without attention heads).
-  // Gemma 4, up to 8 rows: the next block's input (x_ normed with next, quantized) from the same launch, *ready set.
-  // (Gemma's kernels stay add_rmsnorm / add_norm_quant: the same sum in post_norm_add's sub-group size gives other
-  //  last bits, and the 26B's KL moves with those: #125)
-  void post_norm_add(cl_mem w, int T, int Mp = 0, float s = 1.0f, cl_mem next = nullptr, bool* ready = nullptr) {
-    if (hp.gemma) {
-      if (T > 8 || !next) return add_rmsnorm(w, T, s);
-      add_norm_quant(w, T, Mp, s, next, true, act32_for(false));
-      *ready = true;
-      return;
-    }
+  // x_ += rmsnorm(big_) * w at post_eps, T rows (block_out, and a split's shard without attention heads)
+  void post_norm_add(cl_mem w, int T) {
     if (!k_post_norm_) k_post_norm_ = kernel("ops", "", "post_norm_add");
     int E = hp.n_embd;
     float eps = hp.post_eps;
@@ -1036,18 +1025,6 @@
     size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
     run("post_norm_add", k_post_norm_, 2, gws, lws);
   }
-  // the next layer's attention norm (the last layer: none; a layer split's cut: the next stage's first, pp_enter)
-  cl_mem next_attn_norm(const Layer& L) const {
-    const size_t i = (size_t)(L.il + 1 - pp_lo());
-    return i < layers_.size() ? layers_[i].attn_norm : pp_next_norm_;
-  }
-  // The FFN's product into the residual stream, with what a model has between the two
-  void ffn_out(Layer& L, int T, int Mp) {
-    if (hp.moe) gemma_experts(L, T, Mp);  // (the only experts beside a dense FFN: run_layer)
-    if (hp.n_ple) return gemma_ple_out(L, T, Mp);
-    post_norm_add(L.ffn_out_norm, T, Mp, L.out_scale, next_attn_norm(L), &attn_in_ready_);
-  }
-
   void layer_ffn(Layer& L, int T, int Mp) {
     // (ARC_NPU=1: a share of gate / up on the NPU, zero/npu/engine_npu.h; its output added as tp_out's, so not with
     //  the output norms)
@@ -1055,17 +1032,15 @@
     const int E = hp.n_embd, F = hp.n_ff;
     const int a_in = act32_for(false);
     // prompt chunks: the up GEMM applies silu(gate) * up in its epilogue (no split-K for K = n_embd <= 8192)
-    // (two passes, ARC_OUTCH's column, or gelu: no fused epilogue)
-    const int fused = cur_T_ > 8 && E <= 8192 && !q2mm_ && !h8_q2() && outch_ < 0 && L.up.N && !hp.geglu ? 1 : 0;
-    if (!fused && !ffn_in_ready_) rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
-    ffn_in_ready_ = false;  // (the attention's residual add made it: post_norm_add)
-    if (npu_gemma_ffn(L, T, Mp, a_in)) return ffn_out(L, T, Mp);  // (--npu: Gemma's matmuls shared with the NPU)
+    // (two passes, or ARC_OUTCH's column: no fused epilogue)
+    const int fused = cur_T_ > 8 && E <= 8192 && !q2mm_ && !h8_q2() && outch_ < 0 && L.up.N ? 1 : 0;
+    if (!fused) rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
     if (!L.up.N) {  // (gate and up stacked, rows [gate | up] as below: one matmul; Qwen3 dense, see load_weights)
       linear("gemm_gateup", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
     } else if (fused) {
       H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
       rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate);
-      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/xe2/engine_xw.h)
+      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/gemm/strategies/h8_wide.h)
       if (!linear_gu(L.gate, L.up, Mp, big_, F, a_in, true)) {
         linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
         linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
@@ -1087,13 +1062,12 @@
       return;
     }
     {
-      int gelu = hp.geglu ? 1 : 0;
-      set_args(k_swiglu_, 0, big_, F, Mp, T, aq_, asc_, absum_, a_dn, fused, gelu);
+      set_args(k_swiglu_, 0, big_, F, Mp, T, aq_, asc_, absum_, a_dn, fused);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
       if (wide_rows(T)) run_rows_wide("swiglu_quant", k_swiglu_, F, T);
       else run("swiglu_quant", k_swiglu_, 2, gws, lws);
     }
     if (!hp.post_norms) return tp_out("gemm_down", L.down, Mp, a_dn);
     tp_out_to("gemm_down", L.down, Mp, a_dn, big_, false);
-    ffn_out(L, T, Mp);
+    post_norm_add(L.ffn_out_norm, T);
   }

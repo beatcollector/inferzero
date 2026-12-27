@@ -102,7 +102,11 @@ inline int8 x8_mad(int8 a, int8 b, int8 c) {
   }
 #endif
 #if defined(X8_DPASW) && !defined(X8_EMU)
+#ifdef cl_intel_subgroup_split_matrix_multiply_accumulate
 #pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#else  // (the Arc 140T: the driver does not list it, ocloc 26.40 builds it for arl-h once declared, 2026-12-26)
+int8 __attribute__((overloadable)) intel_sub_group_i8_i8_split_matrix_mad_k32(int4 a, int8 b, int8 acc);
+#endif
 #define X8_SPLIT 1
 #define X8_AMAD(a, b, c) intel_sub_group_i8_i8_split_matrix_mad_k32((a), (b), (c))
 #else
@@ -143,7 +147,17 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
                       int use_map, __global const float* restrict rowscale, int use_scale X8_SITU_ARG) {
   const int nsb = K / 256, s_begin = 0, s_end = nsb, lane = get_sub_group_local_id();
   const int gc = get_global_id(0) / LS, hg = ((int)get_local_id(0) / SG) & 1, t_end = tstart[e1];
+#ifdef X8_SPLIT
+  // (the tiles this work-group takes, through work_group_broadcast: a loop around the split DPAS bounded by the group's
+  //  own id makes the compiler turn the fused pair off, require_disable_eufusion, and a sub-group then gets its own
+  //  four rows twice; tools/kernel_isa.sh prints it)
+  const int t0 = tstart[e0] + (int)get_global_id(1), ts = get_global_size(1);
+  const int rounds = work_group_broadcast((max(t_end - t0, 0) + ts - 1) / ts, 0, 0);
+  for (int rd = 0; rd < rounds; ++rd) {
+  const int t = t0 + rd * ts;
+#else
   for (int t = tstart[e0] + get_global_id(1); t < t_end; t += get_global_size(1)) {
+#endif
   const int e = tiles[1 + 3 * t], r0 = tiles[2 + 3 * t], nr = tiles[3 + 3 * t];
   const int g = (e - e0) * (N / LS) + gc;  // (column group in the stacked decoded experts)
   int rl[TMV], tokl[TMV];  // (slots lane and lane + 8)
