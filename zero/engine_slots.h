@@ -687,8 +687,8 @@
   // too), with a drafter loaded or not; every slot's drafts settled; up to 1 + max(drafts, slots - 1) rows.
   // The bound slot stays bound.
   // (every attention form runs per sequence in the pass, the float ones too: layer_attn's batch_ branch. A gate here
-  //  kept Qwen4's precise mode out until #151 and NemoChonk's until 2026-12-27: their chats took turns. Checked for every
-  //  model with runz --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
+  //  kept Qwen4's precise mode out until #151 and NemoChonk's until 2026-12-27: their chats took turns. Checked for
+  //  every model with runz --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
   bool batch_ok() const {
     return slot_ptrs_.size() > 1;
   }
