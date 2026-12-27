@@ -1423,6 +1423,14 @@ inline float q8ssb_dot_c4_reg(float s, uint4 q, const float* xv) {
   acc = fma(s * (float)c3.z, xv[14], acc); acc = fma(s * (float)c3.w, xv[15], acc);
   return acc;
 }
+// (Q4S, -DHC_UP_OPT: q4ssb_dot_v's products and order, the lane's scale and min in sm and its 16 steps in q)
+inline float q4ssb_dot_c4_reg(float2 sm, uint2 q, const float* xv) {
+  const uint w[2] = {q.x, q.y};
+  float acc = 0.0f;
+#pragma unroll
+  for (int j = 0; j < 16; ++j) acc = fma(sm.x * (float)((w[j / 8] >> (4 * (j % 8))) & 0xF) - sm.y, xv[j], acc);
+  return acc;
+}
 // Partial sums of lo[n] = W_down[n] . xn over K slice ks (HCK / KS values; n < N: the low-rank and the inject rows),
 // xn = per-stream RMS norm of res row r0 times w; part [KS][N]; the streams' 1 / rms to rinv. grid (256 * ceil(N / 16),
 // KS), local (256, 1): a sub-group per (row, slice), so enough threads run (one row per sub-group over all of K: 21
@@ -1849,17 +1857,45 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
 #define HC_SGS 16
 #endif
 #ifdef HC_UP_OPT
-#if !defined(HC_SHAPE) || defined(HC_F32) || defined(HC_BF16) || defined(HC_Q4S) || HC_SKP != 256 || HC_SLR != 256
-#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S weights, KP==256, LR==256"
+#if !defined(HC_SHAPE) || defined(HC_F32) || defined(HC_BF16) || HC_SKP != 256 || HC_SLR != 256 || \
+    (defined(HC_Q4S) && (HC_RT != 1 || !defined(HC_UPQ)))
+#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S/Q6S weights (one token quantized here: Q4S too), KP==256, LR==256"
 #endif
   E = HC_SE, HC = HC_SHC, N = HC_SN, KP = HC_SKP, LR = HC_SLR;
   const int li = get_local_id(0), lane = get_sub_group_local_id(), sg = get_sub_group_id();
-#ifdef HC_Q8S
+#define HC_UP_ST float  // (a row's scale, its values: the lane's part)
+#define HC_UP_QT uint4
+#ifdef HC_Q4S
+#undef HC_UP_ST
+#undef HC_UP_QT
+#define HC_UP_ST float2
+#define HC_UP_QT uint2
+#define HC_UP_SBB 192
+#define HC_UP_LD(p, s, q)                                                                                \
+  do {                                                                                                   \
+    (s) = (float2)(((__global const float*)(p))[lane / 2], ((__global const float*)(p))[8 + lane / 2]);  \
+    (q) = vload2(0, (__global const uint*)((p) + 64 + 8 * lane));                                        \
+  } while (0)
+#define HC_UP_DR(s, q, xv) q4ssb_dot_c4_reg((s), (q), (xv))
+#elif defined(HC_Q8S)
 #define HC_UP_SBB 320
 #define HC_UP_LD(p, s, q)                                                                                \
   do {                                                                                                   \
     (s) = ((__global const float*)(p))[lane];                                                            \
     (q) = vload4(0, (__global const uint*)((p) + 64 + 16 * lane));                                       \
+  } while (0)
+#define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
+#define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
+#elif defined(HC_Q6S)
+#define HC_UP_SBB 224
+#define HC_UP_LD(p, s, q)                                                                                \
+  do {                                                                                                   \
+    __global const uchar* _p = (p);                                                                      \
+    const float _d = *(__global const float*)_p;                                                         \
+    (s) = _d * (float)((__global const char*)_p)[16 + lane];                                             \
+    const uint3 _q3 = vload3(0, (__global const uint*)(_p + 32 + 12 * lane));                            \
+    const uint _p3[3] = {_q3.x, _q3.y, _q3.z};                                                           \
+    (q) = (uint4)(hc_q6(_p3, 0), hc_q6(_p3, 1), hc_q6(_p3, 2), hc_q6(_p3, 3));                           \
   } while (0)
 #define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
 #define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
@@ -1880,9 +1916,10 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   __local float xs[256];
   __local float lmul[4][32];
   __local float qv[32];
+  // (the host: E a multiple of 32, so every sub-group of a group has a row and writes its qv)
   const int i0_wg = get_group_id(0) * 32, i = i0_wg + sg;
-  float s0 = 0.0f;
-  uint4 q0 = (uint4)0;
+  HC_UP_ST s0 = (HC_UP_ST)(0);
+  HC_UP_QT q0 = (HC_UP_QT)(0);
   if (i < E && HC_DSB(1) > 0) HC_UP_LD(wu + (size_t)i * HC_UP_SBB, s0, q0);
   if (li < max(KP, N)) {
     const int k = li;
@@ -1919,8 +1956,8 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
       m += lmul[0][sg] / (1.0f + exp(-g0));
 #pragma unroll 1
       for (int c = 1; c < 4; ++c) {
-        float sc;
-        uint4 qc;
+        HC_UP_ST sc;
+        HC_UP_QT qc;
         HC_UP_LD(wu + (size_t)(c * E + i) * HC_UP_SBB, sc, qc);
         const float g = sub_group_reduce_add(HC_UP_DR(sc, qc, xv));
         m += lmul[c][sg] / (1.0f + exp(-g));
@@ -1997,7 +2034,7 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   float m[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) m[r] = 0.0f;
-#if HC_RT > 4
+#if HC_RT > 4 || (defined(HC_Q6S) && HC_RT > 1)
 #pragma unroll 1
 #else
   HC_UNROLL

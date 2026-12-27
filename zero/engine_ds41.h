@@ -112,6 +112,7 @@
       if (!v) throw std::runtime_error("missing hparam " + k);
       return *v;
     };
+    if (!f_.table_missing.empty()) throw std::runtime_error(f_.table_missing);  // (before anything is loaded)
     hp.ds41 = hp.moe = hp.moe_std = true;
     hp.full_attn_interval = 1;  // (no recurrent layers)
     hp.n_layer = I("block_count");
@@ -289,7 +290,9 @@
       load_moe(L, p);
       clFinish(cl_.queue);
     }
-    ple_table_ = &f_.get("per_layer_token_embd.weight");
+    ple_table_ = &f_.get(GgufFile::kTable);
+    if (!f_.table_path().empty() && !opt.dry) LOG_INF("Engram table: %s\n", f_.table_path().c_str());
+    if (!f_.table_doubt.empty() && !opt.dry) LOG_WRN("%s\n", f_.table_doubt.c_str());
     plat::mapped_rows_at_random(ple_table_->data, ple_table_->nbytes);
     if ((int)ple_table_->dims[0] != d.PD) throw std::runtime_error("unexpected Engram table shape");
     for (size_t e = 0; e < d.ple_layers.size(); ++e)

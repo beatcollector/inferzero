@@ -20,6 +20,7 @@
 #include "gemm/expert_types.h"
 #include "gemm/modes.h"  // (the three modes: a model and a mode -> the form that runs)
 #include "gemm/accuracy.h"  // (the int8 passes a model needs, and the routes refused below them)
+#include "gemm/h8_dense.h"  // (which dense products of a MoE model take the wide H8 tile)
 #include "gemm/catalog.h"  // (the shared GEMM layer's types and per-GPU-kind catalogs, zero/gemm/: Phase 1)
 #include "hc_rows.h"  // (the HC mixer rows' form on the GPU: engine_load.h hc_mixer_weight)
 #include "mtp_vocab_tier.h"  // (ARC_MTP_VOCAB_TIER's non-ASCII fallback state: engine_sessions.h, engine_drafters.h)
@@ -78,6 +79,7 @@ struct GpuWeight {
   mutable int g1rows = 0, gurows = 0;
   mutable int g1srows = 0, g1split = 1;  // (g1k[0]'s rows per sub-group and ARC_GEMV_SPLITK's sub-groups per row group)
   mutable bool g1vk = false, guvk = false;
+  int stack_n = 0;  // (a view of a stack one token's GEMV runs over whole, Layer::qz: the stack's rows; else 0)
   cl_mem outch = nullptr;  // (ARC_OUTCH=1: the column of the residual's outlier channel, zero/engine_outch.h)
   // the same matrix without the GEMV kernels kept above: a copy used in another role (the output head for a drafter,
   // without the model's softcap) must choose its own
@@ -937,10 +939,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         LOG_WRN("inferzero: this model runs in precise mode only (the fast mode is too coarse for it): "
                 "--mode fast ignored\n");
     }
-    if (mode_kind() == gemm::ModeKind::Other && mode_asked() >= 0 && mode_asked() != mode_form().runs && !opt.dry &&
-        first_for_device("one-form"))
-      LOG_WRN("inferzero: this model has one form for all modes so far: --mode %s runs its default\n",
-              mode_name(mode_asked()));
+    const bool one_form = mode_kind() == gemm::ModeKind::Other;
+    if ((one_form || mode_kind() == gemm::ModeKind::Qwen35Moe) && mode_asked() >= 0 &&
+        mode_asked() != mode_form().runs && !opt.dry && first_for_device("one-form"))
+      LOG_WRN("inferzero: this model has %s so far: --mode %s runs its default\n",
+              one_form ? "one form for all modes" : "no faster form of its own", mode_name(mode_asked()));
+    // (its precise mode is the form of before 2026-12-26, short of that mode's 98 % the same top token: gemm/modes.h)
+    if (mode_kind() == gemm::ModeKind::Qwen35Moe && mode_asked() == 1 && !opt.dry &&
+        first_for_device("moe35-precise"))
+      LOG_WRN("inferzero: --mode precise: this model has no more exact form yet. It runs without the faster "
+              "dense products and is about as accurate as balanced.\n");
     if (getenv("ARC_KV8_PRECISE") && !opt.dry) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))

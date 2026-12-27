@@ -126,6 +126,7 @@ struct GemvMtParams {
   bool fused = false;   // the two-pass form (-DQ2F, the residuals as TB further rows)
   bool grf256 = false;  // the large register file (gemv_mt_grf_opt)
   bool head = false;    // the output head: its softcap in the epilogue (-DSOFTCAP)
+  bool pair64 = false;  // one token's step of 64 values a lane for each row (-DMT_PAIR64), where one token has it
   bool stack = false;   // ARC_MT_STACK / GpuDefaults::mt_stack: stacked T=2..8 projections in one launch (-DMT_SPLIT)
 };
 // (ARC_MT_STACK=1, 2026-12-18, opt-in, off by default: a 2-8 row pass's stacked projections in one gemv_mt launch,

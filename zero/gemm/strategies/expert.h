@@ -1095,19 +1095,24 @@ void decode_w8_one(Layer& L, int i, int e0, int G, int N, int K, cl_mem wq, cl_m
   const uint32_t t = L.ex_type[i];
   int NN = G * N, KK = K, nsb = K / 256;
   const bool res = moe_one_res(i);
+  // (ARC_W8_FAST bit 2: no decode of an expert that no token of the chunk chose; never into a kept slot of the W8
+  //  cache, whose experts other chunks read)
+  const bool skip_e = (w8_fast_mode() & 2) != 0 && mtstart_ != nullptr && wq == moe_wq_;
   size_t lx = 512 / nsb;  // (whole rows a work-group: 512 superblocks, or fewer)
-  while (lx > 1 && NN % lx) lx /= 2;
+  while (lx > 1 && (skip_e ? N : NN) % lx) lx /= 2;
   // (ocloc 26.40 bmg-g21: the codebook types spill nothing at 128 registers, those with mins 173 there, 47 at 256)
   const bool cb = !w8_requant(t) && w8_variant(t) < 2;
   const std::string grf = std::string(cb ? "" : kGrf256) + (moe_one_8() ? "-DONE_GL=8 " : "");
   cl_kernel k = kernel("decode", grf + "-DW8_ONE -DQT=" + std::to_string(t) + " -DTOPS_N=" + std::to_string(lx * nsb) +
-                                     (xc_ ? " -DXCACHE" : "") +
+                                     (xc_ ? " -DXCACHE" : "") + (skip_e ? " -DW8_TSTART" : "") +
                                      (res ? cl_.xmx ? " -DWRES" : " -DWRES -DWRES_DP4A" : ""), "decode_w8_one");
   if (xc_) {
     cl_mem tab = xc_->xtab[L.il];
     set_args(k, 0, tab, NN, KK, tabs_, wq, wh, wr, tab, e0, N, xoff(L, i));
+    if (skip_e) set_args(k, 11, mtstart_);
   } else {
     set_args(k, 0, L.ex_sub[i][e0 / G], NN, KK, tabs_, wq, wh, wr);
+    if (skip_e) set_args(k, 7, mtstart_, e0, N);
   }
   size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, (size_t)nsb};
   launch_tag(t, i == 2 ? "down" : i == 1 ? "up" : "gate");
@@ -1128,10 +1133,16 @@ void moe_one(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     while (N % cols) cols /= 2;
     const int nc = cols / sg;
     moe_ex_sub(L, i);
+    // (8-lane XMX: 16 sub-groups share TM activation rows staged 8 K-steps at a time in SLM, bit-identical:
+    //  A770 Qwen4 UD-IQ4_XS balanced pp4096 1,697 -> 1,929 tok/s (+13.6 %), 0 spills on dg2-g10 / arl-h.
+    //  Guarded on (two || res): 1-pass fast mode (nc == 4, ARC_MOE_ONE=1) was -5.2 % slower on A770, so it keeps 1)
+    const size_t ncg = (size_t)N / nc;
+    const int wg_sg = (moe_one_8() && (two || res) && (ncg % ((size_t)sg * 16)) == 0 && (K / 64) % 8 == 0) ? 16 : 1;
     // (the register file: 64 columns spill at 128, a B580's kit 0.61 against 1.28 ms; 16 and 32 are faster there)
     const std::string grf = sg == 8 || cols == 64 || ((two || res) && (cols == 32 || !cl_.xmx)) ? kGrf256 : "";
+    const std::string wgd = wg_sg > 1 ? " -DWG_SG=" + std::to_string(wg_sg) : "";
     cl_kernel k = kernel("one", grf + "-DKMAX=" + std::to_string(K) + " -DNC=" + std::to_string(nc) +
-                                    (two ? " -DQ2" : "") + (res ? " -DWRES" : "") + moe_one_form(), "moe_one");
+                                    (two ? " -DQ2" : "") + (res ? " -DWRES" : "") + wgd + moe_one_form(), "moe_one");
     const size_t ny = std::max<size_t>(64, (size_t)cur_T_ * hp.n_expert_used / 16 / (NE / G) + G);
     cl_ulong or2 = moe1_r2_;
     for (int e0 = 0; e0 < NE; e0 += G) {
@@ -1145,7 +1156,7 @@ void moe_one(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
       const ProfX p = prof_x(x.tm, e0, e1);
       if (p.known) launch_bytes(prof_x_bytes(p, N, K, (uint64_t)K, acc), prof_x_ops(p, N, K) * (1 + two + res), true);
       launch_tag(L.ex_type[i], dn ? "down" : i == 1 ? "up" : "gate");
-      size_t gws[2] = {(size_t)N / nc, ny}, lws[2] = {(size_t)sg, 1};
+      size_t gws[2] = {ncg, ny}, lws[2] = {(size_t)(sg * wg_sg), 1};
       run(dn ? "moe_down" : "moe_gateup", k, 2, gws, lws);
     }
   }
@@ -1714,6 +1725,11 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
   const std::string grf =
       xg > 0 ? std::string(kGrf256)
              : moe_gemm_grf(qtype, (xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8, gu || situ, lean != 0, situ);
+  // (ARC_MOE_FOUR_SEQ=1 / 0, else the kind's (GpuDefaults::moe_four_seq): the DP4a tile of the types with four scales a
+  //  64 values, 16 tokens at a time instead of 8, bit for bit)
+  static const int four_env = getenv("ARC_MOE_FOUR_SEQ") ? atoi(getenv("ARC_MOE_FOUR_SEQ")) : -1;
+  const bool four = qtype == 100 && !(xmx < 0 ? xmx_ && !cl_.sg8 : xmx != 0 && !cl_.sg8) && !two && !situ && xg == 0 &&
+                    lean == 0 && (four_env >= 0 ? four_env != 0 : gemm_defaults().moe_four_seq);
   // (two: both passes of a two-pass model, -DTILE_TWO: 256 registers, 128 spill)
   return kernel("gemm", (two ? std::string(kGrf256) + "-DTILE_TWO " : grf) +
                             "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
@@ -1721,7 +1737,7 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
                             ((xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8 && moe_xemu() ? " -DTILE_EMU" : "") +
                             (situ ? ink_situ_defs() : std::string()) + (lean & 1 ? " -DTILE_RD64" : "") +
                             (lean & 2 ? " -DTILE_FSC" : "") + (lean & 4 ? " -DTILE_2D" : "") +
-                            (lean & 8 ? " -DTILE_AHEAD" : "") + grp,
+                            (lean & 8 ? " -DTILE_AHEAD" : "") + (four ? " -DFOUR_SEQ" : "") + grp,
                 "gemm");
 }
 // ARC_MOE_TILE_TWO=1 (opt-in): a two-pass model's prompt chunks through decode + GEMM (q2gemm) run the lean XMX expert

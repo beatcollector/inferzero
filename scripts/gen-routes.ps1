@@ -10,11 +10,17 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $rows = New-Object System.Collections.ArrayList
 $seen = @{}
 function Add-Row([string]$file, [string]$k) { if (-not $seen.ContainsKey("$file|$k")) { $seen["$file|$k"] = $true; [void]$rows.Add(@($file, $k)) } }
+# (attributes may stand between __kernel and void, and void on the next line)
+$kdef = '__kernel\s+(?:__attribute__\(\(.*?\)\)\s+)*void\s+(\w+)'
 foreach ($f in Get-ChildItem zero\kernels\*.cl) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '^\s*__kernel\s+void\s+(\w+)' -Encoding UTF8) { Add-Row $f.Name $m.Matches[0].Groups[1].Value }
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), ('(?m)^[ \t]*' + $kdef))) {
+    Add-Row $f.Name $m.Groups[1].Value
+  }
 }
 foreach ($f in Get-ChildItem zero -Recurse -Filter *.h) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '__kernel\s+void\s+(\w+)' -Encoding UTF8) { Add-Row ($f.Name + " (inline)") $m.Matches[0].Groups[1].Value }
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $kdef)) {
+    Add-Row ($f.Name + " (inline)") $m.Groups[1].Value
+  }
 }
 # destination rules: (file regex, kernel regex) -> turn | destination | checked by
 $rules = @(
@@ -36,6 +42,8 @@ $rules = @(
     'ExpertTiles strategy, the experts with one scale a column and a token', 'KL against f32 (prompt), the B580'),
   @('^moe\.cl$', '^moe_(gateup|down)$', 'item 7', 'deleted once no supported model uses GSQ legacy (owner: the 35B 2-bit GSQ file)', 'golden with a GSQ file'),
   @('^moe\.cl$', '.', 'item 7', 'ExpertTiles prologue / epilogue: routing, scan, scatter, combine (every MoE model and the TP shards use them)', 'golden 35B / Inkling, test_route'),
+  @('^ops\.cl$', '^lg_', 'Phase 2', 'stays: a sampled token''s logits compacted on the GPU (`engine_compact.h`)',
+    '`runz --sample-check`'),
   @('^ops\.cl$', '^wh_', 'Phase 3: encoders', 'stays Whisper''s; moves to the encoder''s file (names table)', 'contributor with Whisper'),
   @('^ops\.cl$', '^(gdn_|conv_state)', 'Phase 2', 'the DeltaNet chain (its own kernels, prologue / epilogue around them)', 'golden'),
   @('^ops\.cl$', '.', 'Phase 2', 'GEMM prologue / epilogue (norm, quantization, rotation)', 'golden, gemm_check fused forms'),

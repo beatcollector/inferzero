@@ -68,14 +68,13 @@ int main() {
       only([](const D& g) { return g.hc_upmix_x8; }, like_a770) &&
           only([](const D& g) { return g.hc_q6s; }, like_a770) &&
           only([](const D& g) { return g.dfl_attn_p == 4; }, like_a770) &&
-          only([](const D& g) { return g.gemv_mt_q2f; }, like_a770) &&
-          only([](const D& g) { return g.gemv_pair64 == 4; }, like_a770) &&
-          only([](const D& g) { return g.gemv_pair64 == 1; }, [](K k) { return k == K::XeLPG; }) &&
+          only([](const D& g) { return g.gemv_mt_q2f; }, [&](K k) { return like_a770(k) || k == K::XeLPG; }) &&
           only([](const D& g) { return g.gv_sgnpop; }, sgnpop) &&
           only([](const D& g) { return g.p140_q8; }, like_a770) &&
           only([](const D& g) { return g.ink_o_conv; }, like_a770) &&
           only([](const D& g) { return g.ink_dec_kb == 3; }, like_a770) &&
           only([](const D& g) { return g.hc_dec == 2; }, like_a770) &&
+          only([](const D& g) { return g.moe_four_seq; }, like_a770) &&
           only([](const D& g) { return g.hc_upmix_tm == 8; }, like_a770));
   def("the B-series' forms on Lunar and Panther Lake too, no other kind (2026-12-26)",
       only([](const D& g) { return g.hc_upmix_2d; }, like_b) && only([](const D& g) { return g.f32_xmx; }, like_b) &&
@@ -132,6 +131,14 @@ int main() {
           d(K::Xe3LPG, 0).moe_rg_fold && d(K::Xe3LPG, 0).moe_rg_kq && d(K::Xe3LPG, 0).hc_upmix &&
           d(K::Xe2LPG, 0).moe_rg_xmx && d(K::Xe2LPG, 0).moe_rg_fold && !d(K::XeLPG, 896).moe_rg_xmx &&
           !d(K::XeLPG, 896).moe_rg_fold && !d(K::XeHPG, 4096).moe_rg_xmx);
+  def("a prompt's DeltaNet gates in a launch of their own on Xe-LPG, Alchemist and the iGPUs with XMX",
+      d(K::XeLPG, 896).gdn_gates_apart && d(K::XeHPG, 4096).gdn_gates_apart && !d(K::Xe2HPG, 1280).gdn_gates_apart &&
+          d(K::XeLPGPlus, 1024).gdn_gates_apart && d(K::Xe2LPG, 0).gdn_gates_apart &&
+          d(K::Xe3LPG, 0).gdn_gates_apart && !d(K::XeLP, 0).gdn_gates_apart && !d(K::XeHPC, 0).gdn_gates_apart);
+  def("the outputs rotated where they are made on every GPU with XMX but a Data Center Max",
+      d(K::XeHPG, 4096).h8_out && d(K::Xe2HPG, 1280).h8_out && d(K::Xe2HPG, 2048).h8_out && !d(K::XeLPG, 896).h8_out &&
+          d(K::XeLPGPlus, 1024).h8_out && d(K::Xe2LPG, 0).h8_out && d(K::Xe3LPG, 0).h8_out &&
+          !d(K::XeHPC, 0).h8_out);
   def("the DeltaNet's products made ahead on the B-series only, in pieces of 2,048",
       d(K::Xe2HPG, 1280).gdn_ahead == 2048 && d(K::Xe2HPG, 2048).gdn_ahead == 2048 &&
           !d(K::Xe3LPG, 0).gdn_ahead && !d(K::Xe2LPG, 0).gdn_ahead && !d(K::XeHPG, 4096).gdn_ahead &&
@@ -172,12 +179,13 @@ int main() {
           !gemm::defaults_for(K::XeHPG, false, 1024, false).precise_one);
   bool one_dn = false;
   for (int k = 0; k < (int)K::Count; ++k)
-    if (!like_a770((K)k)) one_dn = one_dn || d((K)k, 4096).hc_w8_one || d((K)k, 1280).hc_w8_one;
+    if (!like_a770((K)k) && (K)k != K::XeLPG) one_dn = one_dn || d((K)k, 4096).hc_w8_one || d((K)k, 1280).hc_w8_one;
   bool one_alch = true;
   for (int th : {0, 1024, 1280, 3584, 4096}) one_alch = one_alch && d(K::XeHPG, th).hc_w8_one;
   def("Qwen4's fast mode: the mixers' down projection in one pass on every Alchemist card with DPAS (2026-12-25) "
-      "and the 140T (2026-12-26)",
-      d(K::XeLPGPlus, 1024).hc_w8_one && one_alch && !one_dn &&
+      "and the 140T (2026-12-26), on Xe-LPG without DPAS too (2026-12-27)",
+      d(K::XeLPGPlus, 1024).hc_w8_one && gemm::defaults_for(K::XeLPG, false, 1024, true).hc_w8_one &&
+          one_alch && !one_dn &&
           !gemm::defaults_for(K::XeHPG, false, 4096, true).hc_w8_one &&
           !gemm::defaults_for(K::XeHPG, false, 1024, false).hc_w8_one);
   bool others = false;
@@ -359,11 +367,9 @@ int main() {
   {
     bool other_p64 = false;
     for (int k = 0; k < (int)K::Count; ++k)
-      if (!like_a770((K)k) && (K)k != K::XeLPG) other_p64 = other_p64 || d((K)k, 4096).gemv_pair64 != 0;
-    def("gemv_pair64 at 4+ rows a sub-group on Alchemist and the 140T, at any on Xe-LPG (2026-12-26), no other kind",
-        d(K::XeLPG, 512).gemv_pair64 == 1 && d(K::XeHPG, 4096).gemv_pair64 == 4 &&
-            gemm::defaults_for(K::XeHPG, false, 4096, false).gemv_pair64 == 4 &&
-            !other_p64);
+      if ((K)k != K::XeLPG) other_p64 = other_p64 || d((K)k, 4096).gemv_pair64 != 0;
+    def("gemv_pair64 on Xe-LPG at any rows a sub-group (2026-12-26), no other kind (Alchemist off again, 2026-12-27)",
+        d(K::XeLPG, 512).gemv_pair64 == 1 && !other_p64);
   }
   def("same_tp_die accepts identical PCI device IDs",
       gemm::same_tp_die(0xE212, 0xE212) && gemm::same_tp_die(0x56A0, 0x56A0) && gemm::same_tp_die(0, 0));
@@ -376,6 +382,14 @@ int main() {
   def("same_tp_die rejects cross-architecture and zero/non-matching pairs",
       !gemm::same_tp_die(0xE211, 0x56A0) && !gemm::same_tp_die(0xE212, 0x7D55) &&
           !gemm::same_tp_die(0xE211, 0));
+  def("Inkling's f32 rows read ahead on 16-lane XMX only (2026-12-27)",
+      d(K::Xe2HPG, 2048).ink_f32_ahead && d(K::Xe2LPG, 0).ink_f32_ahead && d(K::Xe3LPG, 0).ink_f32_ahead &&
+          !d(K::XeHPG, 4096).ink_f32_ahead && !d(K::XeLPGPlus, 1024).ink_f32_ahead &&
+          !d(K::XeLPG, 896).ink_f32_ahead && !d(K::XeLP, 0).ink_f32_ahead);
+  def("decode_w8_sl with 64 rows a work-group on Alchemist and the 140T, 16 elsewhere (2026-12-27)",
+      d(K::XeHPG, 4096).w8_sl_rows == 64 && d(K::XeLPGPlus, 1024).w8_sl_rows == 64 &&
+          d(K::XeLPG, 896).w8_sl_rows == 16 && d(K::Xe2HPG, 2048).w8_sl_rows == 16 &&
+          d(K::Xe2LPG, 0).w8_sl_rows == 16 && d(K::Xe3LPG, 0).w8_sl_rows == 16);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails ? 1 : 0;
 }
