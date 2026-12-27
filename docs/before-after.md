@@ -81,6 +81,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-27, three or more chats with a drafter loaded: one plain pass for all** (`kDraftChats`, tools/server.cpp;
+  `Engine::forward_batch` with a drafter loaded, on Qwen4 and Flash Next too, with the float attention, and with weights
+  the CPU computes; after catduckgnaf's PRs #324 and #268). Before, chats that draft shared passes of two (8 rows) or
+  took turns. Core Ultra 5 125H, Windows, Qwen3.5 4B UD-Q4_K_XL `--mtp`, serverz `--slots 4 --ctx 4096`, 192 tokens a
+  chat, temperature 0, no thinking, two rounds a start; tokens/s of all chats together:
+
+  | Text (drafts accepted alone) | Chats | Main | Only a lone chat drafts | Up to two draft (taken) |
+  |---|---:|---:|---:|---:|
+  | Code (75-92 %) | 1 | 38.3-38.6 | 37.8-38.6 | 39.6 |
+  | | 2 | 42.0-42.1 | 34.2-34.4 | 43.3-43.4 |
+  | | 4 | 39.2-39.5 | 54.5-55.3 | 55.3 |
+  | Prose (48-60 %) | 1 | 26.8-26.9 | 26.8 | 27.4-27.5 |
+  | | 2 | 28.5-28.8 | 33.6 | 29.3 |
+  | | 4 | 28.6-28.9 | 54.2 | 55.2-55.3 |
+
+  - The first start of each. The second starts, in reverse order, ran about 10 % slower as a whole, main too: two code
+    chats 38.5-38.9 on main and 31.1-31.2 with only a lone chat drafting; four 36.6 and 50.3.
+  - Every answer equals the same start's answer alone, also for three chats that join one in the middle of its drafts.
+    `runz --bench-batch 4` on the same GPU: logits bit-identical to each slot alone, plain, with `--mtp`,
+    `--attn-f32`, 1 GiB of weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs; the drafts before and
+    after the shared passes the same.
+  - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
 - **2026-12-27, Alchemist: four changes by lact-lab** (PRs #326, #327, #330, #331; the expert tile and `hc_up1` for the
   140T / 130T too, not timed there; the choice's loop for every GPU). Bit for bit: the logits of 2,048 tokens and 16
   more equal main's on an A770, a B580 and a Core Ultra 5 245K's iGPU (Qwen4 balanced and fast, Qwen3.6 35B), the text

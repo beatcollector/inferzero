@@ -279,8 +279,8 @@
   states; requests in different slots take turns step by step (by GPU time), so two clients answer at the same
   time. When several are generating, their next tokens run in one engine pass that reads the weights once (Qwen dense
   and MoE, Qwen4 and Flash Next; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). With a
-  drafter loaded, a conversation drafts only while no other is generating, and again once it is alone. A step
-  waits up to `ARC_BATCH_WAIT_MS` (20 by default) for the other conversations' steps; 0 pairs the first two only. Each
+  drafter loaded, conversations draft only while at most two are generating, and again once no more than two are. A
+  step waits up to `ARC_BATCH_WAIT_MS` (20 by default) for the other conversations' steps; 0 pairs the first two only. Each
   slot gets the context that fits N of them (streamed MoE models: 128K in all, at least 32K per slot). A step that
   fails ends its requests and starts their conversations over.
   Use and speeds:

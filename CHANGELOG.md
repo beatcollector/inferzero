@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Three or more conversations at once answer faster with a drafter loaded** (`--slots`). They now share one plain pass
+  instead of drafting in turns; one or two conversations draft as before. Four chats together, Qwen3.5 4B with MTP on a
+  Core Ultra 5 125H: code 39 -> 55 tokens/s, prose 29 -> 55. Each answer is the same as when its conversation runs alone.
+  Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
+  pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
+  (PR #268), led here.
 - **Arc A770 and A750: Qwen4 reads long prompts faster in the balanced and precise modes, and answers with a drafter
   come 8 to 12 % faster** (lact-lab's PRs #326, #327, #330, #331). A 4K prompt: 1,697 -> 1,929 tokens/s on two A770s
   under Windows, 1,344 -> 1,383 on one under Linux. With MTP, on two A770s: Qwen3.6 35B 112 -> 125 tokens/s, Qwen3.8

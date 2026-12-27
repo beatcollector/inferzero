@@ -1032,9 +1032,10 @@ class Server {
     return slots_.size() > 1 && !off && eng_.batch_ok();
   }
   // a request drafts only while at most kDraftChats generate: one plain pass for all of them reads the weights once,
-  // where drafts take a pass of each request's own (or of two, 8 rows). (1: a chat alone; 2: two chats keep drafting,
-  // through verify_batch where the model has it. Which one stays is decided by the cards' timings of two chats)
-  static constexpr int kDraftChats = 1;
+  // where drafts take a pass of each request's own (or of two, 8 rows: verify_batch, where the model has it).
+  // (2 since 2026-12-27: with 1, two chats of code wrote 18-20 % fewer tokens/s than main on a 125H, the 4B with MTP;
+  //  the limit was 5 %. The cards' timings are still to come)
+  static constexpr int kDraftChats = 2;
   bool may_draft() const { return gen_active_ <= kDraftChats || !batching(); }
   // the step `me` of the request in slot `slot` (the engine lock held, the slot bound; bound again on return)
   void gen_step(std::unique_lock<std::mutex>& lk, GenStep& me, int slot) {
@@ -1828,7 +1829,7 @@ static int server_main(int argc, char** argv) {
             "                        SSD: 128K in all, at least 32K each); requests in different slots take turns step\n"
             "                        by step (a prompt piece, a generated token), and requests generating at the same\n"
             "                        time run their next tokens in one pass (Qwen, Qwen4, Flash Next); a request\n"
-            "                        drafts only while no other generates (ARC_NO_BATCH=1: turns only)\n"
+            "                        drafts only while at most two generate (ARC_NO_BATCH=1: turns only)\n"
             "  --dflash DIR|FILE     speculative decoding with a DFlash2 block drafter (z-lab Qwen3.8 27B, incoai\n"
             "                        Qwen3.6 35B-A3B: a folder; Muse Glimmer: unsloth's dflash-*.gguf; 7 drafts per\n"
             "                        step); default with --mtp: a *DFlash2* drafter\n"
