@@ -2237,6 +2237,7 @@ static int run_main(int argc, char** argv) {
       auto feed = [&](int s) -> const std::vector<float>& {
         eng.bind(s);
         eng.reset();
+        eng.reset_drafter_choice();  // (as the server does for a conversation that starts over)
         return eng.forward(toks.data(), (int)toks.size() - s);
       };
       size_t V = 0;
@@ -2304,6 +2305,7 @@ static int run_main(int argc, char** argv) {
         }
         printf("drafted steps before and after them, %d slots: drafts %s, verified rows %s\n", NS,
                bad_d ? "DIFFER" : "the same", bad_r ? "DIFFER" : "bit-identical");
+        tops_same = tops_same && bad_d == 0;
       }
     }
     for (int s = 0; s < NS; ++s) {
