@@ -46,11 +46,27 @@ static void model(const fs::path& p, bool whole, const char* base = "M-V2", uint
   o.write(p);
 }
 static void table(const fs::path& p, const char* name, uint64_t cols, uint64_t rows, uint32_t all, float first,
-                  size_t cut = 0) {
+                  size_t cut = 0, uint32_t parts = 6) {
   Out o;
-  o.str("general.name", name), o.u32("split.no", 5), o.u32("split.count", 6), o.u32("split.tensors.count", all);
+  o.str("general.name", name), o.u32("split.no", parts - 1), o.u32("split.count", parts);
+  o.u32("split.tensors.count", all);
   o.tensor(GgufFile::kTable, cols, rows, first);
   o.write(p, cut);
+}
+
+// (the 1017 layout: a model in 3 parts of 3 tensors, part 3 the table alone, not written here; skip: a part left out)
+static std::string split_model(const fs::path& in, const char* base, int skip = 0, uint32_t all = 3) {
+  const std::string stem = (in / base).string() + "-IQ2_XXS";
+  Out a, b;
+  a.str("general.architecture", "deepseek41"), a.str("general.basename", base);
+  a.ints("deepseek41.ple.head_offsets", {0, 5}), a.ints("deepseek41.ple.head_vocab_sizes", {5, 7});
+  a.u32("deepseek41.embedding_length_per_layer_input", 8);
+  a.u32("split.no", 0), a.u32("split.count", 3), a.u32("split.tensors.count", all);
+  a.tensor("output_norm.weight", 8, 1, 1.0f), a.write(stem + "-00001-of-00003.gguf");
+  b.u32("split.no", 1), b.u32("split.count", 3), b.u32("split.tensors.count", all);
+  b.tensor("token_embd.weight", 8, 2, 1.0f);
+  if (skip != 2) b.write(stem + "-00002-of-00003.gguf");
+  return stem + "-00001-of-00003.gguf";
 }
 
 static int g_bad = 0;
@@ -58,6 +74,79 @@ static void check(bool ok, const char* what) {
   if (!ok) printf("  FAILED: %s\n", what), ++g_bad;
 }
 static bool has(const std::string& s, const char* t) { return s.find(t) != std::string::npos; }
+
+static std::string refused(const std::string& p) {  // (the line a file is refused with, empty: it opens)
+  try {
+    const GgufFile g(p);
+    return "";
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+}
+static float first_of(const std::string& p) { return ((const float*)GgufFile(p).get(GgufFile::kTable).data)[0]; }
+
+// The 1017 files: the table is the model's last part, published under a name of its own
+static void test_1017(const fs::path& dir) {
+  const fs::path in = dir / "V3" / "IQ2_XXS";
+  fs::create_directories(in);
+  const std::string m = split_model(in, "M-V3"), p3 = (in / "M-V3-IQ2_XXS-00003-of-00003.gguf").string();
+  const fs::path t = in / "M-Engram-IQ4_NL.gguf", o = in / "M-V4-Engram-IQ4_NL.gguf";
+  const fs::path up = in.parent_path() / t.filename();
+  {
+    const GgufFile g(m);
+    check(!g.find(GgufFile::kTable) && has(g.table_missing, "*-Engram-*.gguf") &&
+              has(g.table_missing, "M-V3-IQ2_XXS-00003-of-00003.gguf"), "1017, no table: both ways named");
+  }
+  table(t, "M-V3 Engram tables", 8, 12, 3, 100.0f, 0, 3);
+  {
+    const GgufFile g(m);
+    check(g.table_missing.empty() && g.table_doubt.empty() && fs::equivalent(g.table_path(), t), "1017: found");
+    check(g.part_paths().size() == 1 && g.tensors.size() == 3 && g.find("token_embd.weight"), "1017: its other parts");
+  }
+  table(o, "M-V4 Engram tables", 8, 12, 3, 300.0f, 0, 3);
+  check(fs::equivalent(GgufFile(m).table_path(), t), "1017, both versions' tables: its own");
+  fs::rename(t, up);
+  check(fs::equivalent(GgufFile(m).table_path(), up), "1017: its own above, before another version's beside it");
+  fs::rename(up, t.string() + ".away");
+  check(has(GgufFile(m).table_missing, "calls itself \"M-V4 Engram tables\", the model is M-V3"),
+        "1017: another version's table alone is not taken");
+  fs::rename(t.string() + ".away", t), fs::remove(o);
+  fs::create_hard_link(t, p3);  // (the way round it that users took: the table linked as the last part)
+  {
+    const GgufFile g(m);
+    check(g.table_path().empty() && g.table_missing.empty() && g.part_paths().size() == 2 && g.tensors.size() == 3,
+          "1017, linked: in the model, the file beside it not looked at");
+    check(GgufFile::is_table(t.string()), "1017, linked: the file beside it is still no model");
+  }
+  fs::remove(t);
+  check(refused(m).empty() && first_of(m) == 100.0f, "1017, linked alone");
+  fs::remove(p3);
+  table(t, "M-V3 Engram tables", 8, 12, 4, 0.0f, 0, 3);
+  check(has(GgufFile(m).table_missing, "not part 3 of a model of 3 parts and 3 tensors"), "1017: another count");
+  table(t, "M-V3 Engram tables", 8, 12, 3, 0.0f);
+  check(has(GgufFile(m).table_missing, "not part 3 of a model of 3 parts and 3 tensors"), "1017: another part");
+  fs::remove(t);
+  // the table one folder above: only one that names the model
+  table(up, "M-V4 Engram tables", 8, 12, 3, 0.0f, 0, 3);
+  check(has(GgufFile(m).table_missing, "calls itself \"M-V4 Engram tables\""), "above: another version's not taken");
+  table(up, "M-V3 Engram tables", 8, 12, 3, 700.0f, 0, 3);
+  check(fs::equivalent(GgufFile(m).table_path(), up) && first_of(m) == 700.0f, "above: found");
+  const fs::path was = fs::current_path();
+  fs::current_path(in);
+  check(first_of(fs::path(m).filename().string()) == 700.0f, "above: from a name without a folder");
+  fs::current_path(was);
+  table(t, "M-V3 Engram tables", 8, 12, 3, 100.0f, 0, 3);
+  check(first_of(m) == 100.0f, "above: the model's own folder first");
+  // what stays refused: a part in the middle, a last part that holds more than the table, a damaged one
+  fs::remove(in / "M-V3-IQ2_XXS-00002-of-00003.gguf");
+  check(has(refused(m), "part 2 of 3"), "a middle part missing: refused");
+  split_model(in, "M-V3", 0, 5);
+  check(has(refused(m), "part 3 of 3"), "the last part missing, more than a table in it: refused");
+  split_model(in, "M-V3");
+  std::ofstream(p3, std::ios::binary) << "GGUF";
+  check(has(refused(m), "part 3 of 3"), "the last part damaged: refused, although the table is there");
+  fs::remove(p3);
+}
 
 int main() try {
   const fs::path dir = fs::temp_directory_path() / "inferzero-engram-table";
@@ -116,6 +205,12 @@ int main() try {
   check(has(GgufFile(m).table_missing, "a model of 8 tensors, this one has 1"), "another model's count");
   table(t1, "M-V2 Engram tables", 8, 12, 2, 0.0f, 64);
   check(has(GgufFile(m).table_missing, "not downloaded whole"), "a file cut short");
+  // (the 1214 layout with the table one folder above)
+  fs::remove(t1), fs::create_directories(dir / "IQ2_XXS");
+  const std::string d = (dir / "IQ2_XXS" / "M-V2-IQ2_XXS.gguf").string();
+  model(d, false), table(t1, "M-V2 Engram tables", 8, 12, 2, 100.0f);
+  check(fs::equivalent(GgufFile(d).table_path(), t1), "1214, above: found");
+  test_1017(dir);
   fs::remove_all(dir);
   puts(g_bad ? "test_engram_table: FAILED" : "test_engram_table: ALL OK");
   return g_bad ? 1 : 0;

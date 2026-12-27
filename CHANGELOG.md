@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- **DeepSeek-V4.1 files whose Engram table is a file of its own load** (ISTA-DASLab's GSQ-RCO files of the 1214 model,
-  which share `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`, 103 GiB; reported by manoreken2, #131). Put it in the
-  model's folder: it is found by its content and checked against the model's shape and tensor count. Without it, or
-  with several that fit, the model list and the load say in one line which file to download, before anything is loaded,
-  and the server keeps the model it has. The table's file is not listed as a model.
+- **DeepSeek-V4.1 files whose Engram table is a file of its own load** (ISTA-DASLab's GSQ-RCO files of the 1214 model
+  and the current ones of 1017, Coder included, 103 GiB; reported by manoreken2, #131). Put the `*-Engram-*.gguf` in the
+  model's folder or the one above: it is found by its content and checked against the model's shape and tensor count.
+  For 1017 it is the model's part 6 under a name of its own; one linked or renamed to that part's name works as before.
+  Without it, or with several that fit, the model list and the load say in one line which file to download, before
+  anything is loaded, and the server keeps the model it has. The table's file is not listed as a model.
 - **DeepSeek-V4.1 runs on more of the shared kernels.** Its prompt attention (the last 128 keys and the compressed rows
   chosen for each token) is now a form of the shared float attention (Qwen3, Nemotron-H), and its four residual streams
   are read and written by NemoChonk's kernels. The arithmetic is the same, in the same order
