@@ -864,8 +864,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
 
   // (2026-12-25, an A770, Qwen4 IQ2_XXS with DFlash2, the same text: one group a KV head spills 7,392 bytes a thread
   //  at 128 registers and 2,880 at 256; four spill none at 128. Drafting 300 tokens 433-515 -> 324-325 ms on long
-  //  text, 396-400 -> 300 on code. The other kinds as before until measured)
-  d.dfl_attn_p = k == Kind::XeHPG ? 4 : 1;
+  //  text, 396-400 -> 300 on code. The 140T / 130T, 8 lanes too, take the A770's form; the other kinds as before)
+  d.dfl_attn_p = x8 ? 4 : 1;
 
   d.moe_small256 = k == Kind::XeHPG;
   d.moe_small256_chunks = k == Kind::XeLPGPlus;

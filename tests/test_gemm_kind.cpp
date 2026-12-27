@@ -67,6 +67,7 @@ int main() {
   def("the A770's forms on the 140T too, no other kind (2026-12-26)",
       only([](const D& g) { return g.hc_upmix_x8; }, like_a770) &&
           only([](const D& g) { return g.hc_q6s; }, like_a770) &&
+          only([](const D& g) { return g.dfl_attn_p == 4; }, like_a770) &&
           only([](const D& g) { return g.gemv_mt_q2f; }, like_a770) &&
           only([](const D& g) { return g.gemv_pair64 == 4; }, like_a770) &&
           only([](const D& g) { return g.gemv_pair64 == 1; }, [](K k) { return k == K::XeLPG; }) &&
