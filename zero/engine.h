@@ -1216,6 +1216,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     swa_lo_ = 0;
     att_hi_ = att_lo_ = 0;  // (the shared attention's rings, engine_rings.h)
     pend_toks_.clear();
+    dfl_pend_ = 0;
     last_drafts_.clear();  // (a verification pass never settled, a batch that threw: nothing left of them)
     mtp_tier_.reset();
     vrows_ = dfl_used_ = spec_ = false;
@@ -1871,7 +1872,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // state): possible while the rings still hold the window before P (engine_rings.h). Others use snapshot()/restore().
   bool rewind(int P) {
     TP_MIRROR(rewind(P), TpMirror::kNone, 0);
-    return att_rings() && att_rewind(P);
+    if (!att_rings()) return false;
+    flush_mtp_pending();  // (its waiting rows count back from this position)
+    return att_rewind(P);
   }
 
   // Logits predicting the token after row `row` of the last processed chunk (for perplexity evaluation).
@@ -1971,6 +1974,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (has_mtp) {
       CL_CHECK(clEnqueueCopyBuffer(cl_.queue, s.h, hlast_, 0, 0, mtp_hw() * 4, 0, nullptr, nullptr));
       pend_toks_.clear();
+      dfl_pend_ = 0;
       mtp_tier_.reset();
     }
     pos = s.pos;

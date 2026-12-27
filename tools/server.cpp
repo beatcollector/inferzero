@@ -1026,12 +1026,18 @@ class Server {
       for (size_t b = 0; b < st.size(); ++b) st[b]->rows.assign(lv.begin() + b * V, lv.begin() + (b + 1) * V);
     }
   }
+  // generating requests take their steps together (Engine::forward_batch)
+  bool batching() const {
+    static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
+    return slots_.size() > 1 && !off && eng_.batch_ok();
+  }
+  // a request drafts only while no other generates: one plain pass for all of them reads the weights once, where drafts
+  // take a pass of each request's own (or of two, 8 rows)
+  bool may_draft() const { return gen_active_ <= 1 || !batching(); }
   // the step `me` of the request in slot `slot` (the engine lock held, the slot bound; bound again on return)
   void gen_step(std::unique_lock<std::mutex>& lk, GenStep& me, int slot) {
-    bool can = slots_.size() > 1;
-    static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
-    can = can && !off &&
-          (me.max_drafts == 0 ? eng_.batch_ok() : eng_.batch_verify_ok() && eng_.batch_verify_rows() >= 4);
+    const bool can = batching() &&
+                     (me.max_drafts == 0 || (eng_.batch_verify_ok() && eng_.batch_verify_rows() >= 4));
     if (!can && !gen_wait_.empty()) {
       // (this step cannot lead a pass, e.g. its drafts take a pass of their own: the waiting steps run alone now, else
       //  a step without drafts waited for the other request's whole answer)

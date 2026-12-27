@@ -2224,7 +2224,9 @@ static int run_main(int argc, char** argv) {
     if (!eng.batch_ok()) { zlog::eprintf("--bench-batch: no batched decoding for this model\n"); return 1; }
     bool tops_same = true;
     {  // (2026-11-19) the check the split model's form has: K greedy steps of every slot in one pass against each
-       // slot alone, logits compared bit for bit; where they differ, the largest difference and the top tokens
+       // slot alone, logits compared bit for bit; where they differ, the largest difference and the top tokens.
+       // With a drafter each slot drafts one step before them and one after, as a chat does that others join and leave:
+       // the drafts and their verified rows are compared too
       const int K = 8;
       std::vector<std::vector<std::vector<float>>> alone(NS);
       std::vector<int> sl(NS), tk(NS);
@@ -2238,19 +2240,40 @@ static int run_main(int argc, char** argv) {
         return eng.forward(toks.data(), (int)toks.size() - s);
       };
       size_t V = 0;
+      struct Drafted { std::vector<int> drafts; std::vector<float> rows; };
+      std::vector<Drafted> before[2], after[2];  // [0] each slot alone, [1] around the batched steps
+      // the bound slot drafts after token t, its accepted drafts settled; returns the token to go on with
+      auto draft_step = [&](int t, std::vector<Drafted>& to) {
+        if (!eng.has_mtp) return t;
+        Drafted d;
+        d.drafts = eng.mtp_draft(t, eng.opt.mtp_drafts);
+        if (d.drafts.empty()) {
+          d.rows = eng.forward(&t, 1);
+          to.push_back(d);
+          return argmax(d.rows, 0, V);
+        }
+        d.rows = eng.verify(t, d.drafts);
+        d.rows.resize((1 + d.drafts.size()) * V);
+        int acc = 0;
+        while (acc < (int)d.drafts.size() && argmax(d.rows, acc * V, V) == d.drafts[acc]) ++acc;
+        eng.verify_done(acc);
+        to.push_back(d);
+        return argmax(d.rows, acc * V, V);
+      };
       for (int s = 0; s < NS; ++s) {
         const std::vector<float>& l0 = feed(s);
         V = l0.size();
-        int t = argmax(l0, 0, V);
+        int t = draft_step(argmax(l0, 0, V), before[0]);
         for (int k = 0; k < K; ++k) {
           const std::vector<float>& l = eng.forward(&t, 1);
           alone[s].push_back(l);
           t = argmax(l, 0, V);
         }
+        draft_step(t, after[0]);
       }
       for (int s = 0; s < NS; ++s) {
         sl[s] = s;
-        tk[s] = argmax(feed(s), 0, V);
+        tk[s] = draft_step(argmax(feed(s), 0, V), before[1]);
       }
       int diff_rows = 0, top_same = 0;
       double max_d = 0;
@@ -2271,6 +2294,17 @@ static int run_main(int argc, char** argv) {
       else
         printf("batched vs each slot alone, %d slots x %d steps: logits DIFFER in %d of %d rows (largest difference "
                "%.4f), top token the same in %d / %d\n", NS, K, diff_rows, NS * K, max_d, top_same, NS * K);
+      if (eng.has_mtp) {
+        int bad_d = 0, bad_r = 0;
+        for (int s = 0; s < NS; ++s) {
+          eng.bind(s);
+          draft_step(tk[s], after[1]);
+          bad_d += before[0][s].drafts != before[1][s].drafts || after[0][s].drafts != after[1][s].drafts;
+          bad_r += before[0][s].rows != before[1][s].rows || after[0][s].rows != after[1][s].rows;
+        }
+        printf("drafted steps before and after them, %d slots: drafts %s, verified rows %s\n", NS,
+               bad_d ? "DIFFER" : "the same", bad_r ? "DIFFER" : "bit-identical");
+      }
     }
     for (int s = 0; s < NS; ++s) {
       eng.bind(s);
