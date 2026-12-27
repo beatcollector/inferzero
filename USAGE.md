@@ -881,6 +881,11 @@ sessions remember it and refuse to load with the other setting. With it, `ARC_KV
 the 8-bit copy and the older ones in 4 bits, for about 66 KB a layer and kv head at 256 keys. Saved sessions do not keep this copy:
 the keys a loaded session holds are read in 4 bits, and the new tokens' keys go to the 8-bit copy.
 
+`ARC_KV_V8R` rotates the 8-bit cache's rows the same way without making them smaller, to lose less to rounding: `1` the
+values, `2` queries and keys, `3` all of them, `0` none. `3` is the default of Qwen4's balanced mode on
+GPUs with matrix units (XMX) since 2026-12-27: long prompts then use them for the attention. Saved
+sessions remember it: one saved by an earlier version is not loaded, and its prompt is read again.
+
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left
 for Windows: if the laptop becomes slow or stops responding while a model runs, lower the GPU memory setting.
 

@@ -1,6 +1,6 @@
 # Tuning on Arc B-series GPUs (Xe2: B580, Pro B60, Pro B70), the B390, the Arc 140T and Alchemist
 
-The defaults per kind of GPU (2026-11-18, the B60's die 2026-11-21, from the code: `zero/xe2/engine_xe2.h`, `engine_xw.h`, `zero/engine_h8.h`,
+The defaults per kind of GPU (2026-11-18, the B60's die 2026-11-21, from the code: `zero/gemm/switches.h`, `h8_wide.h`, `zero/engine_h8.h`,
 `engine_load.h`, `engine_sessions.h`). "Qwen dense" is Qwen3.5 / 3.6 / 3.8 without experts; MoE models,
 Flash Next and Qwen3 keep the plain XMX or DP4a GEMM. An iGPU takes its XMX defaults only where XMX passed its
 start-time checks, the speed check included; one that failed runs as a GPU without XMX.
@@ -17,7 +17,7 @@ start-time checks, the speed check included; one that failed runs as a GPU witho
 | `ARC_GEMM_XW_PFL` (the lean prefetch loop, 2026-11-21; =2 its form with the chunk test) | 1 on the B65 (the B70's die with 1,280 threads or fewer: +3-7 % at 4K); 0 elsewhere, the B60 -6.6 % with 1 | 0 (opt-in) | – (16 lanes only) | – | – |
 | `ARC_XCPU` (the CPU computes MoE experts missing from the GPU cache, 2026-11-20; on any discrete 16-lane GPU, a Data Center Max too; since 2026-11-21 the same results run to run from the same cache state (the model's `.lru` file; a B60's three runs byte-identical, skipzx-lab #57); before, they moved with the copies' timing) | Flash Next 1 (a B60 on PCIe 3.0 x8: +17 %); other models 0 since 2026-12-10 (a B580, Qwen4 35B-A3B: 41.3 with it, 56.9 without, the GPU idle in its waits) | 0 (no gain: the iGPU reads RAM directly) | 0 | 0 (an A770 on x16: no gain) | 0 |
 | `ARC_XSPLIT` (a token's MoE layer with cached and missed experts: the cached ones run while the others are read, then the others; the same results bit for bit) | 1 | 1 | 1 | 0 since 2026-12-10 (1 where `ARC_XCPU` is on): an A770 on PCIe 4.0 x16 (#165), Qwen4 35B precise 87 % hits 24.97 -> 28.21 tok/s off, Tiel-Coder 35B-A3B 67 % hits 17.20 -> 19.30 | 1 |
-| `ARC_FN_PRECISE` (Qwen4: 2, the default since 2026-12-22, precise mode with the int8 KV cache, four 64-dim scale blocks a row and a f16 ring of the last 128 tokens for decode; 1 precise, the f16 cache of before; 0 fast; serverz `--mode balanced` / `precise` / `fast`. `ARC_KV8_PRECISE`, the switch of before: =1 as 2, =0 as 1. Flash Next takes the same values since 2026-12-24, `ARC_KV8_PRECISE=1` included (before, 2 ran as 1, the f16 cache): 1 by default, 2 not KL-checked there yet. `on`: each model's default) | 2 | 2 | 2 | 2: A750, Qwen4 IQ4_XS USAGE KL prompt 0.01107 / 98.0 %, decode 0.00738 / 98.3 %; IQ3 64K precise 33.8-35.0 tok/s vs 25.2-27.3 with 1 | 2 (the laptop's KL 0.00908 / 0.00651 against 0.00560 / 0.00293 with 1) |
+| `ARC_FN_PRECISE` (Qwen4: 2, the default since 2026-12-22, precise mode with the int8 KV cache, four 64-dim scale blocks a row, or since 2026-12-27 on every GPU with XMX one a row with q, K and V rotated (`ARC_KV_V8R=3`; `0`: the four blocks), which puts its prompt attention on XMX, and a f16 ring of the last 128 tokens for decode; 1 precise, the f16 cache of before; 0 fast; serverz `--mode balanced` / `precise` / `fast`. `ARC_KV8_PRECISE`, the switch of before: =1 as 2, =0 as 1. Flash Next takes the same values since 2026-12-24, `ARC_KV8_PRECISE=1` included (before, 2 ran as 1, the f16 cache): 1 by default, 2 since 2026-12-27, there with the four scale blocks. `on`: 2) | 2 | 2 | 2 | 2: A750, Qwen4 IQ4_XS USAGE KL prompt 0.01107 / 98.0 %, decode 0.00738 / 98.3 %; IQ3 64K precise 33.8-35.0 tok/s vs 25.2-27.3 with 1 | 2 (the laptop's KL 0.00908 / 0.00651 against 0.00560 / 0.00293 with 1) |
 | `ARC_GEMM_XW_GU` (gate + up in one launch, 2026-11-20) | 1 (a B60: +3.3 / +3.8 % at 4K / 16K, the same logits) | 0 (opt-in) | – (16 lanes only; the 8-lane form with `=1`) | 1 since 2026-11-23 (8 lanes, the big tile; skipzx-lab's A770, #45) | – |
 | `ARC_GEMM_XW_PACK` | – | – | 3 | 3 | – |
 | `ARC_GEMM_XW_PTR` (the local-memory forms' copy with its addresses set once before the K loop, gemm_xw8 `-DXW_PTR`, 2026-11-21; bit for bit; WGL needs it) | – | – | 0 (iGPU: `=1` to try) | 1 (discrete 8-lane cards) | – |
@@ -305,7 +305,7 @@ XMX (DPAS), but their settings are still the iGPU's, and only the owners of thes
 Every switch below gives the same results as the default (checked bit for bit on the laptop), except `--act256`,
 which changes the numbers and needs a KL check before it could become a default.
 
-The environment switches live in `zero/xe2/` (`engine_xe2.h`, `engine_xw.h`, `engine_moe_xw.h`) and
+The environment switches live in `zero/gemm/` (`switches.h`, `strategies/h8_wide.h`, `strategies/expert_x.h`) and
 `zero/engine_h8.h`. They act on GPUs that offer XMX and pass its start-time checks: discrete cards (one card or the
 multi-GPU shards on them) and iGPUs with XMX (until 2026-12-26 only where a speed check found XMX faster, or in the
 Arc 140T preset). Most defaults that came from a B60 or B70 test `!zrt::integrated()` and 16-lane XMX, so
@@ -704,7 +704,7 @@ A replay saving several us a kernel there would make it worth building (35B: up 
 35B takes 632 launches and 2.89 ms of host time per 12.0 ms token (4.6 us a launch). So a replay could save 1.2-2.5 ms
 of a token, ~10-20 %, if the host's time is on the token's critical path and a step can be replayed at all: the
 experts change every token. Not measured in the engine, not built.
-Whatever is built for the B-series goes in `zero/xe2/` and kernels of its own, chosen on discrete GPUs only: the
+Whatever is built for the B-series goes in `zero/gemm/strategies/` and kernels of its own, chosen on discrete GPUs only: the
 iGPU kernels stay as they are.
 
 **Built 2026-11-08, off by default: `ARC_BATCH=n`.** A step cannot be recorded once and replayed as it is, because its
@@ -1779,7 +1779,7 @@ kernel reading both planes against the same weights, waits on its speed on XMX c
 
 Two Pro B60s ran the full sweep on the 27B IQ3_S. The B70's defaults were not the B60's best. The B60's die,
 BMG-G21, also makes the B580 and the B50; the engine tells it apart by its PCI device ID, 0xE200-0xE21F (`xe2_g21`,
-`zero/xe2/engine_xe2.h`; `zrt::bmg_g21`). Not by its core count: a Pro B65 has the B60's 160 EUs on the B70's die
+`zero/gemm/switches.h`; `zrt::bmg_g21`). Not by its core count: a Pro B65 has the B60's 160 EUs on the B70's die
 (BMG-G31, 0xE222), and keeps the B70's defaults until it is measured.
 
 - **The prompt GEMM, 64 x 32 tiles, 8 column sub-groups a work-group, the 2D prefetch 1 chunk ahead:** phase X

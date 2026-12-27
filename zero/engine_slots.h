@@ -69,8 +69,9 @@
   //  --attn-f32 either)
   bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
-  // int8 attention scale blocks per row: the precise KV8 cache one per 64 dims, the others one a row
-  int kv8_sb(int) const { return kv8_precise_on() ? 4 : 1; }
+  // int8 attention scale blocks per row: the balanced mode's KV8 cache one per 64 dims, but one a row where its rows
+  // are rotated (kv8r, engine_setup.h); the others one a row
+  int kv8_sb(int) const { return kv8_precise_on() && !kv8r() ? 4 : 1; }
   // KV8 decode: the last 128 tokens' K/V stay in f16 in a ring of 1024 rows per kv head (single-slot only;
   // multiple conversation slots keep int8 only, slots added after the load too: the ring is not a slot's state, and
   // two conversations shared it; runz --slots-check, 2026-12-22)

@@ -94,6 +94,35 @@ That property is what every speed change is held to:
   | `ARC_FA_SETS=2` (opt-in) | 0.0025-0.0034 | 0.0027-0.0034 |
   | with `ARC_DS_KV8=1` (opt-in) | 0.0029-0.0036 | 0.0029-0.0035 |
   | `ARC_DS_MIXF=1` (opt-in) | 0.0025-0.0035 | |
+- **2026-12-27, Qwen4's Balanced mode keeps its keys and values rotated on GPUs with XMX** (`ARC_KV_V8R=3`, the default
+  there): q, K and V rotated per head before they are rounded to int8, with one scale a row, where the cache had four
+  scales a row. The same memory. The prompt attention then runs on XMX. Not bit for bit. `ARC_KV_V8R=0` gives the four
+  scales back; GPUs without XMX keep them.
+
+  Qwen4 UD-IQ4_XS on our cards (Linux), KL against f32 / same top token without near-ties at 2,048 positions:
+
+  | | Before | After |
+  |---|---|---|
+  | A770, prose | 0.0113 / 97.0 % | 0.0108 / 97.0 % |
+  | A770, code | 0.0154 / 96.7 % | 0.0145 / 97.2 % |
+  | B580, prose | 0.0116 / 97.2 % | 0.0120 / 96.9 % |
+  | B580, code | 0.0148 / 97.3 % | 0.0150 / 97.2 % |
+
+  Speed on code, before and after in turns, from the same state of the expert cache; the best pass of each run:
+
+  | | Runs | Before | After |
+  |---|---|---|---|
+  | A770, 4K prompt | 5 / 4 | 1,307 tok/s | 1,323-1,324 tok/s (+1 %) |
+  | A770, 14K prompt | 5 / 4 | 1,415-1,430 tok/s | 1,472-1,474 tok/s (+3 %) |
+  | A770, generation after 14K | 5 / 4 | 40.7-41.4 tok/s | 42.8-43.8 tok/s (+5 %) |
+  | B580, 4K prompt | 3 / 4 | 2,906-2,917 tok/s | 3,062-3,072 tok/s (+5 %) |
+  | B580, 14K prompt | 3 / 5 | 2,564-2,567 tok/s | 2,802-2,807 tok/s (+9 %), one run 2,509 |
+
+  Generation after 4K is level on the A770 (40.5-41.5 against 39.6-40.8) and about 1 % slower on the B580 (58.2-59.1
+  against 58.0-58.2, and one run at 36.6). After 14K the B580's scatters
+  too much to say (33.8-52.7 against 48.2-54.1; other programs ran). Left out: the B580's first run at each length,
+  with an empty expert cache, and two more of the four scales' runs at 14K, which did not end within 240 s.
+  The iGPUs with XMX (Arc 140T / 130T, 140V / 130V, B390) take it by their architecture, not measured there.
 
 - **2026-12-27, Qwen4's experts with one scale a column on Xe-LPG iGPUs without XMX** (`ARC_MOE_ONE`, on DP4a; the
   default there in every mode; prompt chunks from 1,152 tokens). The cards' form, without their two-plane dense
@@ -524,6 +553,8 @@ That property is what every speed change is held to:
   | | balanced | 77.2 -> 67.7 | +0.3 % | +0.6 % |
 
   - The logits are the same bit for bit on both, in both modes, and on two B50s with the split form.
+  - Our cards, Linux, Qwen4 UD-IQ2_XXS balanced, 2026-12-26, generation off / on / on / off: A770 54.5 / 54.5 / 54.5 /
+    54.6 tok/s, B580 74.1 / 73.9 / 73.9 / 73.9. No gain there, so it stays opt-in.
   - `--prof` now gives the kernel's bandwidth too: 88-92 % of the measured one with the new form.
 
 - **2026-12-25, Qwen4's faster one-token mixers and its prompt mixer norm in one loop, the default on the B-series**
