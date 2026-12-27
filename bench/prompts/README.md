@@ -26,7 +26,8 @@ path 0.029 (raw text). Since 2026-10-22 Gemma 4 12B runs two int8 passes: KL 0.0
 Long code prompts are a poor KL test: Flash Next on the first 3,584 tokens of `qwen-code-11k` measures 0.18, almost
 all of it four positions where the engine, ref_forward and llama.cpp b12292 each
 predict a different token; `qwen-prose-3584` measures 0.0105 (default) / 0.0060 (precise) on the same model
-(2026-11-14). `ARC_KL_SHOW=x` (runz) lists the positions above x with both sides' probability of the text's next token.
+(2026-11-14). `ARC_KL_SHOW=x` (runz) lists the positions above x with both sides' probability of the text's next token
+(with `--kl-decode` or `--gpus N` the reference's top-2 margin instead; `--gpus N` names the path of each).
 For a long prompt, `REF_ALL_FROM=N` (ref_forward) writes the reference only from position N on and `ARC_KL_FROM=N`
 (runz) compares from there, so the reference of a 3.5K-token prompt does not need every position.
 

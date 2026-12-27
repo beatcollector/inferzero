@@ -15,6 +15,7 @@ typedef uint32_t ze_result_t;
 #define ZE_RESULT_SUCCESS 0u
 #define ZE_RESULT_NOT_READY 1u  // (a synchronize whose timeout passed first)
 #define ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY 0x70000003u  // (0x70000002 is out of host memory; was named wrong here)
+#define ZE_RESULT_ERROR_INVALID_KERNEL_NAME 0x78000011u  // (the module has no kernel of that name)
 typedef struct _ze_driver_handle_t* ze_driver_handle_t;
 typedef struct _ze_device_handle_t* ze_device_handle_t;
 typedef struct _ze_context_handle_t* ze_context_handle_t;

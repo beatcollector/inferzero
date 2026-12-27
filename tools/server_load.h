@@ -680,20 +680,25 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   std::string layout;
   if (!eo.mtp) layout += "-std";
   if (eo.mtp && !eo.dflash.empty() && !eo.mtp_block) layout += "-nomtp";
-  // (precise mode with the int8 KV cache, Qwen4's default since 2026-12-22: its own saved states, apart from the
-  //  f16 ones (ARC_FN_PRECISE=1) and the fast mode's)
-  if (L->eng->kv8_precise_on()) layout += "-kv8";
+  layout += L->eng->state_mode();  // (each mode's states apart: gemm/modes.h, mode_states)
   // (the engine's own attention mode, not eo's: precise Flash Next turns int8 attention off in the
   //  engine, whose states then cannot be saved; with eo's the caches opened, saved nothing, and deleted the files the
   //  same model had saved in its fast mode as unreadable. Audit 2026-11-14)
   const bool saveable = eo.attn_int8 && L->eng->opt.attn_int8;
   if (eo.attn_int8 && !saveable && (so.prefix_cache || so.sess_gb > 0))
     zlog::eprintf("inferzero: the system-prompt cache and saved conversations are off for this model (precise mode: float attention)\n");
-  if (so.prefix_cache && saveable) {  // %USERPROFILE%\.inferzero\prefix\<model>-<size>[<layout>]
+  // (kernel files that are not this program's: what they compute is not kept for later runs, nor a state of the
+  //  program's own kernels gone on from. Saved conversations can still be read: losing them costs a long wait)
+  const bool foreign = L->eng->kernels_foreign();
+  if (foreign && saveable && (so.prefix_cache || so.sess_gb > 0))
+    LOG_WRN("inferzero: the kernel files are not this program's: the system-prompt cache is off and no conversation "
+            "is saved in this run\n");
+  if (so.prefix_cache && saveable && !foreign) {  // %USERPROFILE%\.inferzero\prefix\<model>-<size>[<layout>]
     std::error_code ec;
     const std::filesystem::path mp(model);
     srv.open_prefix_cache(plat::path_narrow(app_dir()) + ARC_DATA "prefix/" + mp.stem().string() + "-" +
-                          std::to_string(std::filesystem::file_size(mp, ec)) + layout, so.prefix_gb);
+                          std::to_string(std::filesystem::file_size(mp, ec)) + layout,
+                          so.prefix_gb, L->eng->state_build());
   }
   if (so.sess_gb > 0 && saveable) {
     // saved conversations of this model file: %USERPROFILE%\.inferzero\sessions\<model>-<size>
@@ -702,7 +707,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     std::string dir = so.sess_dir;
     if (dir.empty()) dir = plat::path_narrow(app_dir()) + ARC_DATA "sessions";
     srv.open_sessions(dir + "/" + mp.stem().string() + "-" + std::to_string(std::filesystem::file_size(mp, ec)) + layout,
-                      so.sess_gb);
+                      so.sess_gb, !foreign);
   }
   srv.fill_tier_idle();
   zlog::eprintf("serving %s as \"%s\"\n", model.c_str(), alias.c_str());

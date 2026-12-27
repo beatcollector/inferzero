@@ -923,6 +923,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   void init(const EngineOptions& o) {
     npu_preinit();  // (ARC_NPU=1 only)
     if (!cl_.init(true)) throw std::runtime_error("OpenCL init failed");
+    cl_.kernel_dir = opt.kernel_dir;
     init_sysman_cap();
     ctx = (o.ctx + 15) / 16 * 16;
     adopt_mtp_file();  // (Flash Next's MTP head in a file of its own: before anything keeps a pointer into f_)
@@ -1716,7 +1717,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                               f_.path + warm_key_extra() + split_key + "|" + std::to_string(opt.mtp) + "|" +
                               opt.dflash + (opt.mtp_block ? "" : "|nomtp") + "|" +
                               std::to_string(opt.mtp_drafts) + "|" + std::to_string(max_chunk) + "|" +
-                              cl_.device_id + "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
+                              cl_.device_id + cl_.compiler_id + cl_.compiler_env +
+                              "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
                               (copy_on() && !has_mtp ? "|copy" : "") +
                               (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string());
       char hex[17];

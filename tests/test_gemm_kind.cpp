@@ -82,6 +82,7 @@ int main() {
           only([](const D& g) { return g.hc_dec == 3; }, like_b) &&
           only([](const D& g) { return g.moe_t1_ahead_q4k; }, like_b) &&
           only([](const D& g) { return g.moe_lean; }, like_b) &&
+          only([](const D& g) { return g.stream_row_wg; }, like_b) &&
           only([](const D& g) { return g.moe_gemm_q8 == 1; }, like_b));
   const auto both = [&](K k) { return like_a770(k) || like_b(k); };
   def("the forms both cards have on the three iGPU kinds with XMX too (2026-12-26)",
@@ -132,6 +133,11 @@ int main() {
           d(K::Xe3LPG, 0).moe_rg_fold && d(K::Xe3LPG, 0).moe_rg_kq && d(K::Xe3LPG, 0).hc_upmix &&
           d(K::Xe2LPG, 0).moe_rg_xmx && d(K::Xe2LPG, 0).moe_rg_fold && !d(K::XeLPG, 896).moe_rg_xmx &&
           !d(K::XeLPG, 896).moe_rg_fold && !d(K::XeHPG, 4096).moe_rg_xmx);
+  bool sums_only = true;
+  for (K k : {K::XeLP, K::XeLPGPlus, K::Xe2LPG, K::Xe3LPG, K::XeHPG, K::Xe2HPG, K::XeHPC})
+    sums_only = sums_only && !d(k, 0).h8_sums && !d(k, 1024).h8_sums;
+  def("H8's DP4a prompt GEMM with running sums on Xe-LPG only",
+      d(K::XeLPG, 896).h8_sums && d(K::XeLPG, 0).h8_sums && sums_only);
   def("a prompt's DeltaNet gates in a launch of their own on Xe-LPG, Alchemist and the iGPUs with XMX",
       d(K::XeLPG, 896).gdn_gates_apart && d(K::XeHPG, 4096).gdn_gates_apart && !d(K::Xe2HPG, 1280).gdn_gates_apart &&
           d(K::XeLPGPlus, 1024).gdn_gates_apart && d(K::Xe2LPG, 0).gdn_gates_apart &&

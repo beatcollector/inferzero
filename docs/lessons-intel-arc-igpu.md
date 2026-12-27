@@ -539,7 +539,7 @@ predicating the loads gave 905 -> 843 ms, bit-identical. Check bit identity afte
   allocate reads "0 in use", so the size also needs a guard while it fills, under a lock across the shards' threads.
 - **A watchdog must count kernel builds as progress.** The first pass after an update compiles every kernel on every
   GPU between two sums, and a 120 s "no progress" limit took that for a hang.
-- **Two kernel caches:** ours (`.inferzero\kernels`, keyed by source, options, GPU and driver) and the driver's own
+- **Two kernel caches:** ours (`.inferzero\kernels`, keyed by source, options, GPU, driver and compiler) and the driver's own
   (`~/.cache/neo_compiler_cache` on Linux). A "cold" test must clear both.
 - **A decode into a buffer that doesn't exist hung the GPU for minutes, with no error.** Every kernel that writes a
   buffer the host sized checks the size before it launches.

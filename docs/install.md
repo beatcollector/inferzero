@@ -119,7 +119,9 @@ were tested together, not one by one.
 
 From the sources instead: `./build.sh` (g++ 13 or newer) builds `runz`, `serverz`, `mgpu_probe`, `ref_forward` (the f32
 reference for KL checks) and `gpu_bench` into `bin/`. The benchmarks have Linux versions in bash: `bench/website_bench.sh`,
-`bench/gpu_sweep.sh` (the `.ps1` files on Windows). Nothing on Linux needs Python.
+`bench/gpu_sweep.sh` (the `.ps1` files on Windows). Nothing on Linux needs Python. `bin` and `zero/kernels` belong
+together: copy both from the same build to another place, never the programs alone (they warn at the start where the
+two differ).
 `scripts/make-package-linux.sh` makes the package (into `dist/`). Not on Linux yet: the window launcher, speech
 recording, the NPU (built, not run), `web_view` (Edge); audio formats other than WAV and scanned-PDF pages need
 `ffmpeg` / `pdftoppm` if installed ([linux-port.md](linux-port.md)).
@@ -159,7 +161,7 @@ and refused when loaded; its folder can be deleted.
 |---|---|---|
 | OS | Windows 11, 64-bit | Windows 11 Home 25H2 (build 26200) |
 | GPU | Intel Core Ultra with Intel Arc integrated graphics: Meteor Lake / Arrow Lake (Xe-LPG), and Lunar Lake / Panther Lake (Xe2 / Xe3: the 8-lane kernels are built with 16 lanes there, and the prompt GEMMs use XMX after a start-up check; a user's Arc B390 runs the 27B's 4K prompt at 583-592 tok/s, the 35B's at 1,370). The engine needs OpenCL 3.0 with `cl_intel_subgroups` and `cl_khr_integer_dot_product` (DP4a). Discrete Arc cards work experimentally, one or several for one model (`--gpus N`): the B-series (B580, Pro B60, Pro B70) and the A-series (Alchemist: A770, A750, A580). A dense model that nearly fills a card keeps part of its weights in RAM (a B580 12 GB runs the 27B that way): [xe2-tuning.md](xe2-tuning.md), [multi-gpu.md](multi-gpu.md). The kernels are compiled through OpenCL, so a card OpenCL does not list (an eGPU without Resizable BAR, as a user reports) cannot run them unless another card of the same kind is listed. | Core Ultra 5 125H, Arc iGPU 112 EU; users: Arc Pro B60 x1-4, Pro B70, B580, A770 x1-2, Arc 140T, Arc B390 |
-| Memory | 16 GB works for the 4B / 9B models; 32 GB for the 27B–35B models and long contexts. The iGPU can use part of the RAM (`bin\clinfo.exe`, "global mem": set in Intel Graphics Software; 20.4 GiB of 32 GB on the test laptop now); inferzero uses all of it but 0.5 GiB for the driver, the rest of the RAM stays with Windows. Each model's context follows that setting. | 32 GB LPDDR5x-6400 |
+| Memory | 16 GB works for the 4B / 9B models; 32 GB for the 27B–35B models and long contexts. The iGPU can use part of the RAM (`bin\clinfo.exe`, "global mem": set in Intel Graphics Software; 20.4 GiB of 32 GB on the test laptop now); inferzero uses all of it but 0.5 GiB for the driver, the rest of the RAM stays with Windows. (Large MoE models: when other programs leave little RAM free, the automatic expert cache takes less, what Windows allows at that moment.) Each model's context follows that setting. | 32 GB LPDDR5x-6400 |
 | CPU | AVX2 (every Core Ultra has it; the build uses `/arch:AVX2`). On Linux, a CPU without AVX2 / FMA (Ivy Bridge, an older Xeon) runs a build made on it: `bash build.sh` builds for the CPU it runs on there (issue #50) | |
 | Graphics driver | Intel Arc & Iris Xe graphics driver (it contains the OpenCL runtime; nothing else to install) | 32.0.101.9033 |
 | Compiler | Visual Studio 2026 Build Tools with the **Desktop development with C++** workload (MSVC + Windows SDK); not for the ready-to-use package | VS Build Tools 18 |
@@ -197,7 +199,8 @@ command-line tool for runs, benchmarks and accuracy checks) and `bin\clinfo.exe`
 `tools\server.cpp` (the HTTP API) on the Level Zero engine. Run the programs from the project folder, because they
 read `zero\kernels\*.cl` and `webui\` from there. They are built with the C++ runtime inside (`/MT`) and the OpenMP
 runtime `vcomp140.dll`, which `build.ps1` copies into `bin\` from Visual Studio's redistributable folder: the folder
-runs on a PC without Visual Studio or the Visual C++ Redistributable.
+runs on a PC without Visual Studio or the Visual C++ Redistributable. `bin` and `zero\kernels` belong together: copy
+both from the same build to another place, never the programs alone (they warn at the start where the two differ).
 
 For discrete cards, the package also holds `mgpu_probe.exe`, `event_probe.exe` and `bench\replay_probe.exe` (what
 moving data and syncing between GPUs, and launching kernels, cost). To build them:

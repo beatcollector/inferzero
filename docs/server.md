@@ -234,7 +234,11 @@
   folder (read from the `<cwd>` section of its system prompt): each folder keeps its 2 latest versions, which other
   folders do not replace (27B: ~290 MB each); other clients' prompts: the 8 used last. All models together
   stay under `--prefix-cache-gb` (default 8; least recently used go first); `--no-prefix-cache` turns it off.
-  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>.arcp`. The system prompt's end comes from the chat
+  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>-<build>.arcp`. The build stands for the GPU and its driver, the
+  compiler and the kernel files: after an update of one of them the system prompt is processed once more and saved
+  anew (the log says so), and the older file goes by the rules above. A run whose kernel files are not the program's
+  own (a warning at the start) neither loads nor saves system prompts, and saves no conversation; saved conversations
+  themselves stay usable over updates. The modes keep their states apart. The system prompt's end comes from the chat
   renderer, so a system prompt that quotes a template's turn markers (`<|im_start|>assistant` in a document about chat
   formats) resumes at its real end (2026.12.20.01).
 - Prompt checkpoints (models with DeltaNet layers, Qwen4 among them, Inkling 2 and Muse Glimmer): such a model can
@@ -288,7 +292,7 @@
 - A long prompt beside generating conversations (`--slots`): they get a step between two calls of the prompt, so they
   can stand still for seconds. `ARC_PROMPT_YIELD_MS=N` (opt-in) gives them the engine for N ms after each call, and
   `ARC_PROMPT_CALL=N` makes the calls N tokens long while others generate (a multiple of `--chunk` that divides 8192;
-  just-in-time weights only). The prompt takes longer by the time it gives away; alone it runs as before
+  just-in-time weights, or `--split layer` with `ARC_PP_PIPE=1`). The prompt takes longer by the time it gives away; alone it runs as before
 - Session cache: when a request belongs to another conversation (a new Pi session, or switching back to an older
   one), the server saves the conversation it holds to disk (KV cache, DeltaNet states; `%USERPROFILE%\.inferzero\zero\sessions`)
   and loads a saved one that matches the request, instead of processing its whole prompt again. New conversations

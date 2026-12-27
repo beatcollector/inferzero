@@ -12,6 +12,13 @@ if ($null -eq $vcvars) {
 }
 $out = Join-Path $root "bin"
 New-Item -ItemType Directory -Force $out | Out-Null
+# (the sum of the kernel files these programs belong to: their start warns where it reads others, src\kernels_sum.h)
+$sumDef = ""
+if (Test-Path (Join-Path $root "scripts\kernels-sum.ps1")) {
+  . (Join-Path $root "scripts\kernels-sum.ps1")
+  $sum = Get-KernelsSum (Join-Path $root "zero\kernels")
+  if ($sum) { $sumDef = "/DINFERZERO_KERNELS=k$sum " }
+}
 foreach ($src in $Sources) {
   $full = Join-Path $root $src
   $name = [IO.Path]::GetFileNameWithoutExtension($full)
@@ -37,7 +44,7 @@ foreach ($src in $Sources) {
   # (/FI src\cpu_check.h: a CPU without AVX2 / FMA gets a line saying so instead of an illegal instruction, audit
   #  2026-11-12 #4)
   $cmd = "$pre" + "cl /nologo /utf-8 /std:c++20 /O2 /Oi /arch:AVX2 /FI`"$root\src\cpu_check.h`" /FI`"$root\src\log.h`" $fp /EHsc /bigobj /MT /W4 /permissive- /Zc:__cplusplus /guard:cf /d1trimfile:`"$root\\`" /external:I`"$root\third_party`" /external:W0 /openmp /D_CRT_SECURE_NO_WARNINGS /I`"$root\third_party`" " +
-         "/Fe`"$out\$name.exe`" /Fo`"$out\\`" `"$full`" " +
+         "$sumDef/Fe`"$out\$name.exe`" /Fo`"$out\\`" `"$full`" " +
          "/link /guard:cf /CETCOMPAT /MANIFEST:EMBED /MANIFESTINPUT:`"$root\tools\utf8.manifest`""  # (UTF-8 code page: paths with any characters)
   cmd /c $cmd
   if ($LASTEXITCODE -ne 0) { throw "build failed: $src" }

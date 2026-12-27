@@ -539,6 +539,7 @@ class Server {
       {  // (an Intel graphics driver older than the oldest measured right: the web UI's banner, the launchers' line)
         const std::string dw = ClRt::driver_warning_text();
         if (!dw.empty()) r.set("driver_warning", dw);
+        if (const std::string kw = ClRt::kernels_warning_text(); !kw.empty()) r.set("kernels_warning", kw);
       }
       r.set("weights", eng_.w8_resident ? "w8-resident" : "w8-just-in-time");
       r.set("vision", has_vision());
@@ -1261,6 +1262,7 @@ class Server {
   }
   std::string sess_dir_;
   uint64_t sess_cap_ = 0, use_clock_ = 0;
+  bool sess_save_ = true;  // (false: open_sessions)
   std::vector<SavedConv> saved_;
   bool cur_saved_ = false;  // the engine holds exactly a saved conversation
   int last_gen_cut_ = 0;    // assistant turn start of the last prompt processed
