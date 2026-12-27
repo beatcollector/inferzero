@@ -30,7 +30,9 @@ On top: an index layer 5 (`ix_proj`, `ix_q_b`, the queries' RoPE, scores, top-k)
 **The floor** (design-shared-gemm.md 3.7) is 10 launches a plain layer with the MoE's 3, so 7 for this part: the mix
 product, q_a + kv, q_b, the attention, the output groups, out_b, the FFN's mix product.
 
-**After step 4** (bit for bit): 24 launches with one token, 26 for a chunk.
+**After step 4** (bit for bit): 24 launches with one token, 26 for a chunk. Counted, not measured, for the real model's 8
+output groups. The small test model has 2, so it saves 5 a token and layer: 368 to 318 launches a token on a B580, 358 to
+308 on an A770 and a 245K (10 layers, the MoE's included).
 
 | Fold | One token | A chunk |
 |---|---|---|

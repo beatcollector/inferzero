@@ -366,8 +366,7 @@ Where to choose it:
   `./zero-launcher.sh`; `zero-server start -Mode fast` on Windows. `MODE` in Docker. A restart and a model switch keep it.
 - **An API client or Pi's `/model`**: the model's id with `-fast`, `-balanced` or `-precise` after it (`qwen4-35b-a3b-fast`).
 
-Without a choice Qwen4 starts in Balanced and Flash Next in Precise; **Pi starts both in Balanced** (`zero-pi --mode precise`
-for the other). A server that is already running keeps its mode. Before 2026-12-25 the modes were separate switches;
+Without a choice both start in Balanced (Flash Next since 2026-12-27; in Precise before). A server that is already running keeps its mode. Before 2026-12-25 the modes were separate switches;
 those are gone, and a program given one says what to write now:
 
 | Before | Now |
@@ -375,13 +374,13 @@ those are gone, and a program given one says what to write now:
 | `--fast`, `-Fast`, `-NoPrecise`, `--no-opt fn_precise` | `--mode fast` |
 | `--faster-precise`, `-FasterPrecise` | `--mode balanced` |
 | `--precise-f16`, `-PreciseF16` | `--mode precise` |
-| `--precise`, `-Precise` | nothing (the model's default), or one of the two above |
+| `--precise`, `-Precise` | nothing (Balanced, the default), or `--mode precise` |
 
 What was measured. Qwen4 in Balanced: KL 0.00908 on the prompt and 0.00651 token by token on 480 tokens of this guide
 (the laptop; an A750 0.01107 / 0.00738), about 0.6 GiB less than Precise at 64K, which on an 8 GB A750 took its
 generation from 25-27 to 34-35 tok/s (PR #233). Precise: 0.00560 / 0.00293. Fast: on an Arc 130T a 6,762-token prompt
-at 386 tok/s against 260-285 in Precise, KL 0.02377 against 0.01400 (PR #256). **Flash Next in Balanced has not been
-checked for accuracy yet.**
+at 386 tok/s against 260-285 in Precise, KL 0.02377 against 0.01400 (PR #256). Flash Next in
+Balanced: 0.0005 on code and 0.0049 on prose, Precise 0.0004 and 0.0030 (#308).
 
 Stop the server (`zero-server stop`) before using the laptop for other heavy GPU work (games, video editing), or
 before moving or rebuilding the inferzero folder.
@@ -881,6 +880,11 @@ sessions remember it and refuse to load with the other setting. With it, `ARC_KV
 2026-12-10) also keeps the last N keys' values in 8 bits (N in steps of 64, e.g. 256): generation reads those from
 the 8-bit copy and the older ones in 4 bits, for about 66 KB a layer and kv head at 256 keys. Saved sessions do not keep this copy:
 the keys a loaded session holds are read in 4 bits, and the new tokens' keys go to the 8-bit copy.
+
+`ARC_KV_V8R` rotates the 8-bit cache's rows the same way without making them smaller, to lose less to rounding: `1` the
+values, `2` queries and keys, `3` all of them, `0` none. `3` is the default of Qwen4's balanced mode on
+GPUs with matrix units (XMX) since 2026-12-27: long prompts then use them for the attention. Saved
+sessions remember it: one saved by an earlier version is not loaded, and its prompt is read again.
 
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left
 for Windows: if the laptop becomes slow or stops responding while a model runs, lower the GPU memory setting.

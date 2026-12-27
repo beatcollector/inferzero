@@ -302,16 +302,42 @@
   // ARC_KV_V4R=1 (opt-in, KL-checked): the int8 cache's V rotated per head (a fixed sign per dim, then Walsh-Hadamard)
   // and stored in 4 bits, half its bytes (kernels/ops_attn.cl -DV4R): K / V 520 -> 392 bytes a position and kv head.
   // Only where V is the int8 cache of the Qwen attention with one scale a row and 256-dim heads: Qwen3.5 / 3.6 / 3.8
-  // and Qwen4's / Flash Next's fast mode (not the precise mode's int8 cache, four scale blocks a row); not Qwen3
+  // and Qwen4's / Flash Next's fast mode (not the balanced mode's int8 cache, whose V has its own form); not Qwen3
   // dense, DeepSeek-V4.1 or Inkling 2, whose caches are their own. Every program builds the same choice (the
   // switch read once, the rest from the model), the shards of a split model included. With it unset every build option
   // and buffer is as before
   bool kv_v4r() const {
     static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
     return on && opt.attn_int8 && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
-           hp.head_dim == 256 && kv8_sb(hp.head_dim) == 1;
+           hp.head_dim == 256 && !kv8_precise_on();
   }
   std::string v4r_opt() const { return kv_v4r() ? " -DV4R" + v4w_opt() : ""; }
+  // ARC_KV_V8R (KL-checked): the int8 cache's rows rotated per head as V4R's, kept in int8, so the memory is the same
+  // (kernels/ops_attn.cl). =1 V (attn_prep -DV8R, and the gate rotates the attention's output back), =2 q and K after
+  // RoPE (-DQK8R, attn_prep alone: q . K does not change), =3 both, =0 none. Every V reader stays as it is. For the
+  // shared int8 attention at heads of 64, 128 or 256 dims. The cache then has one scale a row in Qwen4's and Flash
+  // Next's balanced mode too, which without it keeps four (kv8_sb): the form the XMX prompt attentions read. Unset:
+  // the kind's in Qwen4's balanced mode (gemm::GpuDefaults::kv8r: the GPUs with XMX), 0 elsewhere
+  static int kv8r_env() {
+    static const int v = getenv("ARC_KV_V8R") ? atoi(getenv("ARC_KV_V8R")) : -1;
+    return v >= 0 && v <= 3 ? v : -1;
+  }
+  // (why this model does not take it; null: it does)
+  const char* kv8r_refused() const {
+    if (!opt.attn_int8 || hp.ds41 || hp.inkling || float_attn_model())
+      return "this model's attention is not the shared int8 one";
+    if (hp.head_dim != 64 && hp.head_dim != 128 && hp.head_dim != 256) return "for heads of 64, 128 or 256 dims";
+    if (kv_v4r()) return "ARC_KV_V4R is set";
+    return nullptr;
+  }
+  int kv8r() const {
+    const int want = kv8r_env() >= 0 ? kv8r_env() : hp.qwen4 && kv8_precise_on() ? gemm_defaults().kv8r : 0;
+    return want && !kv8r_refused() ? want : 0;
+  }
+  std::string kv8r_prep_opt() const {
+    return std::string(kv8r() & 1 ? " -DV8R" : "") + (kv8r() & 2 ? " -DQK8R" : "");
+  }
+  std::string kv8r_gate_opt() const { return kv8r() & 1 ? " -DV8R" : ""; }
   // ARC_KV_V4R_WIN=N (opt-in, with ARC_KV_V4R=1; N keys, rounded up to whole 64-key steps): the last N keys of the
   // cache also kept as int8 V (rotated as the 4-bit copy, one scale a row), read in place of their 4-bit blocks by the
   // decode attention (attn_decode, attn_dsplit, attn_split, QSA's attn_decode); older keys stay 4-bit. A ring of
@@ -381,7 +407,7 @@
       // (=0, opt-in, #186: the dense matrices' copies decoded just in time, their room for the expert cache; the
       //  server's prompt still in chunks with its checkpoints, w8_jit_chunked. Only where it was measured: standard
       //  MoE models with streamed experts on one GPU, the experts smaller than its memory. Elsewhere as without it)
-      // (ARC_H8_DENSE too, Inkling 2 included: H8 reads weights decoded just in time, engine_xe2.h h8p_gpu)
+      // (ARC_H8_DENSE too, Inkling 2 included: H8 reads weights decoded just in time, switches.h h8p_gpu)
       const bool h8d = !wr && h8p_gpu();
       if ((wr && atoi(wr) == 0) || h8d) {
         const bool one_gpu = !tp_on() && opt.pp_size <= 1;
@@ -441,7 +467,7 @@
     //  time, rather than resident weights on DP4a, unless --budget was given. An A770's 4B 4K prompt 3,600 -> 4,821
     //  tok/s with 3.98 GiB of buffers against 7.40, generation the same (hansong80, issue #35, release .02); the
     //  laptop's 4B, the preset emulated against resident DP4a: KL 0.0039 over 2 x 4,096 tokens)
-    // (ARC_140T_RES=1: both, resident for the short chunks, just in time for the long ones; zero/xe2/engine_xe2.h)
+    // (ARC_140T_RES=1: both, resident for the short chunks, just in time for the long ones; zero/gemm/switches.h)
     static const bool res = getenv("ARC_140T_RES") && atoi(getenv("ARC_140T_RES")) != 0;
     if (res && w8_resident && !tp_on() && !zrt::integrated() && p140_off_resident()) {
       p140_res_ = true;
@@ -523,6 +549,16 @@
     const std::string key = which + defs + "|" + name;
     auto it = kcache_.find(key);
     if (it != kcache_.end()) return it->second;
+    std::string opts;
+    auto p = cl_.build(kernel_source(which, defs, name, opts), opts);
+    progs_.push_back(p);
+    cl_kernel k = cl_.kernel(p, name);
+    if (zrt::kit) kit_meta_[k] = {which, defs, name};  // (runz --kernel-kit: its other forms built from these)
+    ahead_note(which, defs, name, opts, k->opts);  // (the list a start after an update compiles, zero/kernel_ahead.h)
+    return kcache_[key] = k;
+  }
+  // The source and the build options (opts) of a kernel: its file, read when first used, and what goes in front of it
+  std::string kernel_source(const std::string& which, const std::string& defs, const char* name, std::string& opts) {
     if (which == "asr" && asr_src_.empty()) {  // (the Qwen3-ASR encoder's kernels, zero/kernels/asr.cl: read when first used)
       asr_src_ = read_file(opt.kernel_dir + "/asr.cl");
       if (asr_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/asr.cl");
@@ -531,15 +567,15 @@
       wh_src_ = read_file(opt.kernel_dir + "/whisper.cl");
       if (wh_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/whisper.cl");
     }
-    if (which == "x16" && x16_src_.empty()) {  // (the f16 XMX prompt GEMM of discrete GPUs, zero/xe2/engine_xe2.h)
+    if (which == "x16" && x16_src_.empty()) {  // (the f16 XMX prompt GEMM of discrete GPUs, zero/gemm/switches.h)
       x16_src_ = read_file(opt.kernel_dir + "/gemm_x16.cl");
       if (x16_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_x16.cl");
     }
-    if (which == "xw" && xw_src_.empty()) {  // (the H8R GEMM on XMX with wider tiles, zero/xe2/engine_xw.h)
+    if (which == "xw" && xw_src_.empty()) {  // (the H8R GEMM on XMX with wider tiles, zero/gemm/strategies/h8_wide.h)
       xw_src_ = read_file(opt.kernel_dir + "/gemm_xw.cl");
       if (xw_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_xw.cl");
     }
-    if (which == "xw8" && xw8_src_.empty()) {  // (its 8-lane form, the 140T: zero/xe2/engine_xw.h)
+    if (which == "xw8" && xw8_src_.empty()) {  // (its 8-lane form, the 140T: zero/gemm/strategies/h8_wide.h)
       xw8_src_ = read_file(opt.kernel_dir + "/gemm_xw8.cl");
       if (xw8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm_xw8.cl");
     }
@@ -567,12 +603,12 @@
       if (t.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gemm/tile.h.cl");
       return t + "\n";
     };
-    if (which == "gdnx" && gdnx_src_.empty()) {  // (the chunked DeltaNet on XMX, zero/xe2/engine_xe2.h)
+    if (which == "gdnx" && gdnx_src_.empty()) {  // (the chunked DeltaNet on XMX, zero/gemm/switches.h)
       gdnx_src_ = read_file(opt.kernel_dir + "/gdn_x.cl");
       if (gdnx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gdn_x.cl");
       gdnx_src_ = tile_src() + gdnx_src_;
     }
-    if (which == "gdna" && gdna_src_.empty()) {  // (the DeltaNet with its products made ahead, zero/xe2/engine_xe2.h)
+    if (which == "gdna" && gdna_src_.empty()) {  // (the DeltaNet with its products made ahead, zero/gemm/switches.h)
       gdna_src_ = read_file(opt.kernel_dir + "/gdn_ahead.cl");
       if (gdna_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/gdn_ahead.cl");
       gdna_src_ = tile_src() + gdna_src_;
@@ -591,12 +627,12 @@
       if (vitx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/vit_x.cl");
       vitx_src_ = tile_src() + vitx_src_;
     }
-    if (which == "attnfx" && attnfx_src_.empty()) {  // (the prompt attention as flash attention on XMX, engine_xe2.h)
+    if (which == "attnfx" && attnfx_src_.empty()) {  // (the prompt attention as flash attention on XMX, switches.h)
       attnfx_src_ = read_file(opt.kernel_dir + "/attn_fx.cl");
       if (attnfx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_fx.cl");
       attnfx_src_ = tile_src() + attnfx_src_;
     }
-    if (which == "attnfxq" && attnfxq_src_.empty()) {  // (the same with QSA's masks, engine_xe2.h attnfxq_kernel)
+    if (which == "attnfxq" && attnfxq_src_.empty()) {  // (the same with QSA's masks, switches.h attnfxq_kernel)
       attnfxq_src_ = read_file(opt.kernel_dir + "/attn_fxq.cl");
       if (attnfxq_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_fxq.cl");
       attnfxq_src_ = tile_src() + attnfxq_src_;
@@ -616,7 +652,7 @@
       if (inkx8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/ink_attn_x8.cl");
       inkx8_src_ = tile_src() + inkx8_src_;
     }
-    if (which == "attnx" && attnx_src_.empty()) {  // (attn_q8 on XMX: attn_x.cl in front of the ops parts, engine_xe2.h)
+    if (which == "attnx" && attnx_src_.empty()) {  // (attn_q8 on XMX: attn_x.cl in front of the ops parts, switches.h)
       const std::string ax = read_file(opt.kernel_dir + "/attn_x.cl");
       if (ax.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_x.cl");
       attnx_src_ = tile_src() + ax + "\n" + ops_.for_kernel("attn_q8");
@@ -654,18 +690,13 @@
     // (ARC_MOE_XEMU: the expert tiles' XMX form with the DPAS emulated, gemm.cl -DTILE_EMU: the shared tile functions
     //  in front, as bench/pp_kit_moe.h builds it; its own cache key, defs holding -DTILE_EMU)
     const bool temu = (which == "gemm" || which == "gemmw8i") && defs.find("-DTILE_EMU") != std::string::npos;
-    auto p = cl_.build(rot     ? rot_src_ + "\n" + src
-                       : gconv ? gdn_conv_src() + "\n" + src
-                       : gswq  ? swq_src() + "\n" + src
-                       : mrt   ? mroute_src() + "\n" + src
-                       : temu  ? tile_src() + src
-                               : src,
-                       "-cl-std=CL3.0 -cl-mad-enable " + defs + q2d +
-                            (cl_.sg8 ? "" : " -DNO_SG8"));
-    progs_.push_back(p);
-    cl_kernel k = cl_.kernel(p, name);
-    if (zrt::kit) kit_meta_[k] = {which, defs, name};  // (runz --kernel-kit: its other forms built from these)
-    return kcache_[key] = k;
+    opts = "-cl-std=CL3.0 -cl-mad-enable " + defs + q2d + (cl_.sg8 ? "" : " -DNO_SG8");
+    return rot     ? rot_src_ + "\n" + src
+           : gconv ? gdn_conv_src() + "\n" + src
+           : gswq  ? swq_src() + "\n" + src
+           : mrt   ? mroute_src() + "\n" + src
+           : temu  ? tile_src() + src
+                   : src;
   }
   // (experiments: ARC_GEMM_DEFS adds build options, ARC_GEMM_TM sets the tokens per sub-group)
   static const std::string& gemm_extra() {
@@ -696,9 +727,9 @@
   // 0 / 0; 110 297 / 0; 100-103 133-677 / 0, with or without -DACT32, the same or fewer instructions at 256 (a 140T's
   // driver 26.44 printed the same forms spilling 1,568-9,984 bytes a thread: tof06, #127). Bit for bit either way
   static int p140_g128(int qtype) { return qtype == 111 ? 1 : 0; }
-  // (xe2_gemm_grf / moe_grf / cg: zero/xe2/engine_xe2.h, the defaults on GPUs without XMX)
+  // (xe2_gemm_grf / moe_grf / cg: zero/gemm/switches.h, the defaults on GPUs without XMX)
   // tm: tokens per sub-group (0: gemm_tm()); g128: 1 the default register file, 0 256 registers, -1 xe2_gemm_grf()
-  // (the 140T preset, zero/xe2/engine_xe2.h p140_, picks both per GEMM)
+  // (the 140T preset, zero/gemm/switches.h p140_, picks both per GEMM)
   cl_kernel gemm_kernel(int qtype, bool act32, int xmx = -1, int cg = 1, int tm = 0, int g128 = -1,
                         const char* more = "") {  // (more: options in front of the kernel's own)
     if (qtype == kGemmQ8M && xmx < 0 && !q8m_xmx_ok_) xmx = 0;  // (its XMX form not checked, or it differed)
@@ -789,6 +820,15 @@
   // (16 lanes: the native Q8_0 form's MoE tile (QTYPE 8) passed xmx_check on XMX. False until it has: those tiles
   //  stay on DP4a then. ARC_XMX_FORCE skips the speed check alone, never this one; engine_moe.h)
   bool moe_q8_xmx_ok_ = false;
+  // (Inkling 2's NVFP4 experts, a scale per 16 values (QTYPE 9): the tiles, the up pass with situ included, passed
+  //  xmx_check on XMX. False until they have: those tiles stay on DP4a)
+  bool moe_q16_xmx_ok_ = false;
+  // ARC_INK_Q16_XMX=1 / 0: those tiles on XMX (four DPAS a 64-value step, each on one half of a 32-block, the other
+  // half's weights zero), or on DP4a; the same bits. Unset: the kind's (gemm::GpuDefaults::ink_q16_xmx)
+  bool ink_q16_xmx() const {
+    static const int e = getenv("ARC_INK_Q16_XMX") ? (atoi(getenv("ARC_INK_Q16_XMX")) != 0 ? 1 : 0) : -1;
+    return e >= 0 ? e == 1 : gemm_defaults().ink_q16_xmx;
+  }
   // (Inkling 2's up pass, the tiles with situ for SwiGLU (-DMOE_SITU), passed xmx_check on XMX. False until it has:
   //  those launches alone stay on DP4a, zero/gemm/strategies/expert.h moe_gemm)
   bool moe_situ_xmx_ok_ = false;
@@ -913,7 +953,7 @@
     // (an Arc 140T / 130T outside its preset (MoE models) kept its XMX off here until 2026-12-26, by a timing of
     //  2026-11: on by architecture since, as on Alchemist)
     if (!opt.dry && (cl_.xmx || getenv("ARC_XMX_TRY"))) {  // (ARC_XMX_TRY=1: the check on any GPU, tests)
-      // (the switches of zero/xe2/engine_xe2.h, before the check so it covers them: every GPU that offers XMX, discrete
+      // (the switches of zero/gemm/switches.h, before the check so it covers them: every GPU that offers XMX, discrete
       // or integrated; a GPU without it, as the 125H, never comes here)
       xe2_ = true;
       // (once per kind of GPU (cl_.device_id: its name and driver) in a process: a tensor split's GPUs are all one
@@ -925,7 +965,7 @@
       //  where XMX had passed, and the opt-in 8-lane tiles on XMX where they had failed)
       struct XmxKnown {
         int xmx = -1, x2d = 0, slow = 0;
-        bool q8 = false, situ = false, x8 = true, xw8 = true, q8m = false;
+        bool q8 = false, situ = false, x8 = true, xw8 = true, q8m = false, q16 = false;
       };
       static std::mutex xmx_mu;
       static std::map<std::string, XmxKnown> xmx_by_dev;
@@ -943,7 +983,7 @@
           int& xmx_known = kn.xmx;
           int& x2d_known = kn.x2d;
           int& slow_known = kn.slow;
-          // (zero/xe2/engine_xe2.h: the check with the 2D block loads first, where they are wanted; a build that fails
+          // (zero/gemm/switches.h: the check with the 2D block loads first, where they are wanted; a build that fails
           //  or differs leaves them out and checks again, so XMX itself is not lost to them)
           x2d_ = x2d_wanted();
           xmx_known = xmx_check() ? 1 : 0;
@@ -955,7 +995,7 @@
           x2d_known = x2d_ && xmx_known ? 1 : 0;
           slow_known = xmx_slow_ ? 1 : 0;
           kn.q8 = moe_q8_xmx_ok_, kn.situ = moe_situ_xmx_ok_, kn.x8 = moe_x8_ok_, kn.xw8 = moe_xw8_ok_;
-          kn.q8m = q8m_xmx_ok_;
+          kn.q8m = q8m_xmx_ok_, kn.q16 = moe_q16_xmx_ok_;
           if (xmx_known) zlog::eprintf("inferzero: XMX on for the prompt GEMMs (results checked against DP4a)%s\n",
                                  x2d_known ? ", with 2D block loads" : "");
         }
@@ -964,7 +1004,7 @@
       xmx_ = got.xmx == 1;
       x2d_ = got.x2d == 1;
       moe_q8_xmx_ok_ = got.q8, moe_situ_xmx_ok_ = got.situ, moe_x8_ok_ = got.x8, moe_xw8_ok_ = got.xw8;
-      q8m_xmx_ok_ = got.q8m;
+      q8m_xmx_ok_ = got.q8m, moe_q16_xmx_ok_ = got.q16;
       // (the XMX expert switches are skipped when XMX is off here: said, not silent (#45, skipzx-lab's A770, where the
       //  speed check picks DP4a for the 35B and ARC_MOE_X8 / ARC_MOE_RG_XMX did nothing without a word). Untested here)
       if (!xmx_ && !opt.dry && hp.n_expert > 0 && first_for_device("moe_xmx_unused")) {
@@ -1045,8 +1085,9 @@
                     "(ARC_140T=0: off)\n",
                     p140_min(res), res ? "resident" : "just-in-time");
     }
-    if (!opt.dry) x16_init();  // (the f16 XMX prompt GEMM: zero/xe2/engine_xe2.h)
-    if (!opt.dry) xw_init();   // (the H8R GEMM with wider XMX tiles: the 140T preset and discrete cards' H8 (h8_auto_), or ARC_GEMM_XW=1: zero/xe2/engine_xw.h)
+    if (!opt.dry) x16_init();  // (the f16 XMX prompt GEMM: zero/gemm/switches.h)
+    // (the H8R GEMM with wider XMX tiles: the 140T preset and discrete cards' H8 (h8_auto_), or ARC_GEMM_XW=1)
+    if (!opt.dry) xw_init();
     if (!opt.dry) h8p_init();  // (ARC_H8_DENSE, after the tile's check: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdnx_init();  // (the chunked DeltaNet on XMX, ARC_GDN_CHUNK=3: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdna_init();  // (its products made ahead, ARC_GDN_AHEAD: the same file)
@@ -1230,6 +1271,45 @@
                         bad.substr(bad_before_q8.size()).c_str());
         bad = bad_before_q8;
       }
+      // (Inkling 2's NVFP4 experts, QTYPE 9: 16 scales a superblock, so weight headers of their own; the down's and the
+      //  gate's builds and the up pass with situ. A difference or a build failure keeps DP4a for these tiles alone)
+      if (hp.inkling && mode == 0 && xmx_check_moe() && ink_q16_xmx()) {
+        const std::string bad_before_q16 = bad;
+        cl_mem bh16 = nullptr, be16 = nullptr;
+        struct Free2 {
+          Engine* e;
+          cl_mem *a, *b;
+          ~Free2() { e->free_buf(*a), e->free_buf(*b); }
+        } free2{this, &bh16, &be16};
+        try {
+          std::vector<float> h16((size_t)ng * nsb * 16 * 16);
+          for (auto& v : h16) v = rndf(0.001f, 0.01f);
+          const float esc[2] = {0.75f, 1.5f};
+          bh16 = buf(h16.size() * 4, h16.data()), be16 = buf(sizeof esc, esc);
+          for (int form : {0, 2, 3}) {  // (the down, a SwiGLU up, Inkling's up with situ)
+            const bool situ = form == 3;
+            auto make = [&](int x) { return moe_gemm_kernel(9, x, situ, false, x ? q16_lean() : 0); };
+            check("9/moe" + std::to_string(form), make, [&](cl_kernel k) {
+              int MM = M, NN = N, KK = K, ldc = N, ac = form ? 2 : 0, e0 = 0, e1 = 2;
+              int um = form ? 1 : 0, us = form ? 0 : 1;
+              set_args(k, 0, bq, bh16, ba, bs, bb, bc, MM, NN, KK, ldc, ac, bt, bts, e0, e1, bm, um, bw, us);
+              if (situ) set_last_arg(k, be16);
+              // (8 lanes: a work-group's two sub-groups are a column group's halves, as in the launches)
+              size_t gws[2] = {(size_t)N, 3}, lws[2] = {16, 1};  // (3 tile groups for 4 tiles: one loops)
+              run("xmx_check", k, 2, gws, lws);
+            });
+          }
+        } catch (const std::exception& e) {
+          bad += std::string(" 9/moe does not build (") + e.what() + ")";
+        }
+        moe_q16_xmx_ok_ = bad == bad_before_q16;
+        if (moe_q16_xmx_ok_)
+          LOG_INF("inferzero: Inkling's NVFP4 expert tiles on XMX: the same results as DP4a bit for bit\n");
+        else
+          LOG_WRN("inferzero: Inkling's NVFP4 expert tiles DIFFER on XMX from DP4a (%s ): DP4a kept for them, XMX for "
+                  "the rest (please report)\n", bad.substr(bad_before_q16.size()).c_str());
+        bad = bad_before_q16;
+      }
       // (Inkling 2's up pass: the same tiles with situ after the expert's gate-up scale (-DMOE_SITU), which the cases
       //  above do not build; 2026-12-14. A difference or a build failure keeps DP4a for that pass alone,
       //  moe_situ_xmx_ok_. The layouts as above: 100 / 101, and 8 on 16 lanes)
@@ -1384,7 +1464,7 @@
                                   : ("DIFFER from DP4a (" + bad.substr(bad_before_xw8.size()) + " ): not used (please report)").c_str());
         bad = bad_before_xw8;  // (the dense kernels keep XMX)
       }
-      // (the Arc 140T preset, zero/xe2/engine_xe2.h p140_: its own kernels, XMX at 32 tokens, 2 column groups and its
+      // (the Arc 140T preset, zero/gemm/switches.h p140_: its own kernels, XMX at 32 tokens, 2 column groups and its
       //  register file (p140_g128), against the DP4a default (16 tokens, 256 registers) bit for bit: the W8 layouts with and without
       //  per-32 activation scales and H8R, stored, in two split-K pieces and with the fused SwiGLU)
       if (mode == 1 && p140_ && bad.empty()) {

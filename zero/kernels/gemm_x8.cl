@@ -51,6 +51,11 @@
 #define SC32 (QTYPE & 1)
 #define HAS_MIN (QTYPE >= 102)
 #define HDR 10
+#elif QTYPE == 9 && defined(MOE_TILES)  // (gemm.cl's Q8_16: NVFP4 exact, 16 f32 scales a superblock; the tile only)
+#define Q8_16 1
+#define SC32 0
+#define HAS_MIN 0
+#define HDR 16
 #else
 #error "gemm_x8: W8 and H8 layouts only"
 #endif
@@ -147,7 +152,17 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
                       int use_map, __global const float* restrict rowscale, int use_scale X8_SITU_ARG) {
   const int nsb = K / 256, s_begin = 0, s_end = nsb, lane = get_sub_group_local_id();
   const int gc = get_global_id(0) / LS, hg = ((int)get_local_id(0) / SG) & 1, t_end = tstart[e1];
+#ifdef X8_SPLIT
+  // (the tiles this work-group takes, through work_group_broadcast: a loop around the split DPAS bounded by the group's
+  //  own id makes the compiler turn the fused pair off, require_disable_eufusion, and a sub-group then gets its own
+  //  four rows twice; tools/kernel_isa.sh prints it)
+  const int t0 = tstart[e0] + (int)get_global_id(1), ts = get_global_size(1);
+  const int rounds = work_group_broadcast((max(t_end - t0, 0) + ts - 1) / ts, 0, 0);
+  for (int rd = 0; rd < rounds; ++rd) {
+  const int t = t0 + rd * ts;
+#else
   for (int t = tstart[e0] + get_global_id(1); t < t_end; t += get_global_size(1)) {
+#endif
   const int e = tiles[1 + 3 * t], r0 = tiles[2 + 3 * t], nr = tiles[3 + 3 * t];
   const int g = (e - e0) * (N / LS) + gc;  // (column group in the stacked decoded experts)
   int rl[TMV], tokl[TMV];  // (slots lane and lane + 8)
@@ -205,6 +220,13 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
     float d[NH];
 #pragma unroll
     for (int h = 0; h < NH; ++h) d[h] = as_float(intel_sub_group_block_read(whp + s * HDR * LS + h * SG));
+#elif defined(Q8_16)
+    float d16[NH][16];
+#pragma unroll
+    for (int h = 0; h < NH; ++h)
+#pragma unroll
+      for (int q = 0; q < 16; ++q)
+        d16[h][q] = as_float(intel_sub_group_block_read(whp + s * HDR * LS + h * SG + q * LS));
 #else
     float d[NH], dmin[NH];
     uint hsc[NH][4];
@@ -225,7 +247,7 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
     }
 #endif
 
-#ifdef ACT32
+#if defined(ACT32) && !defined(Q8_16)
     float tq[NH][TM];
 #pragma unroll
     for (int h = 0; h < NH; ++h)
@@ -238,7 +260,7 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
 #pragma unroll
       for (int m = 0; m < TM; ++m) tmn[h][m] = 0.0f;
 #endif
-#elif !defined(H8R)
+#elif !defined(H8R) && !defined(Q8_16)
     int isum[NH][TM];
 #pragma unroll
     for (int h = 0; h < NH; ++h)
@@ -310,7 +332,7 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
 #ifdef H8R
           xacc[h][mg / 8] = x8_mad(ah, hi[h], x8_mad(al, lo[h], xacc[h][mg / 8]));
 #else
-#if !defined(H8)
+#if !defined(H8) && !defined(Q8_16)
           const int sc0 = SBYTE(hsc[h][j], 0), sc1 = SBYTE(hsc[h][j], 1), sc2 = SBYTE(hsc[h][j], 2), sc3 = SBYTE(hsc[h][j], 3);
 #if HAS_MIN
           const int mn0 = UBYTE(hmn[h][j], 0), mn1 = UBYTE(hmn[h][j], 1), mn2 = UBYTE(hmn[h][j], 2), mn3 = UBYTE(hmn[h][j], 3);
@@ -340,6 +362,12 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
 #pragma unroll
           for (int p = 0; p < 8; ++p) {
             const int m = mg + p;
+#ifdef Q8_16  // (gemm.cl's Q8_16 step, the same terms in the same order)
+            const float sl = BCAST(avl[m / SG], m % SG), sh = BCAST(avh[m / SG], m % SG);
+            res[h][m] = fma(sl * d16[h][4 * j], (float)c0[p], fma(sl * d16[h][4 * j + 1], (float)c1[p],
+                        fma(sh * d16[h][4 * j + 2], (float)c2[p],
+                            fma(sh * d16[h][4 * j + 3], (float)c3[p], res[h][m]))));
+#else
 #if defined(H8)
             const int plo = c0[p], phi = c1[p];
 #elif SC32
@@ -357,13 +385,16 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
 #else
             isum[h][m] += plo + phi;
 #endif
+#endif  // Q8_16
           }
 #endif  // H8R
         }
       }
     }
 
-#ifdef ACT32
+#if defined(Q8_16)
+    // (every sum already times its scales)
+#elif defined(ACT32)
 #pragma unroll
     for (int h = 0; h < NH; ++h)
 #pragma unroll

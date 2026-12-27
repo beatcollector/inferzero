@@ -40,7 +40,7 @@ enum class Route : int {
   X16,          // x16_matmul: the f16 XMX GEMM (gemm_x16.cl, ARC_X16)
   Tile,         // matmul1, T > 8: gemm_kernel (gemm.cl DP4a or -DXMX, gemm_x8.cl on 8-lane XMX) on the W8 form
   ExpertSmall,  // layer_moe: the per-tile expert kernels (decode_moe.cl moe_gateup_q / moe_down_q)
-  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/xe2/engine_moe_xw.h)
+  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/gemm/strategies/expert_x.h)
   ExpertGemm,   // moe_gemm: decode_w8 then gemm.cl -DMOE_TILES (gemm_x8.cl on 8-lane XMX)
   ExpertTile,   // layer_moe, GSQ experts (not moe_std): moe.cl moe_gateup / moe_down over the tiles
   ExpertCpu,    // xcpu_run: expert-cache misses computed by the CPU (ARC_XCPU)
@@ -126,6 +126,7 @@ struct GemvMtParams {
   bool fused = false;   // the two-pass form (-DQ2F, the residuals as TB further rows)
   bool grf256 = false;  // the large register file (gemv_mt_grf_opt)
   bool head = false;    // the output head: its softcap in the epilogue (-DSOFTCAP)
+  bool pair64 = false;  // one token's step of 64 values a lane for each row (-DMT_PAIR64), where one token has it
   bool stack = false;   // ARC_MT_STACK / GpuDefaults::mt_stack: stacked T=2..8 projections in one launch (-DMT_SPLIT)
 };
 // (ARC_MT_STACK=1, 2026-12-18, opt-in, off by default: a 2-8 row pass's stacked projections in one gemv_mt launch,

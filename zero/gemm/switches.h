@@ -1,5 +1,5 @@
-// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md). Despite the folder's name, this
-// file is not for Xe2 only: it holds every kind's measured choices, each in a section of its own:
+// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md): every kind's measured choices,
+// each in a section of its own (zero/xe2/engine_xe2.h before 2026-12-26):
 // - GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60 / B70 / B65, and the iGPUs with it: Lunar Lake, Panther Lake, Arrow
 //   Lake H): the xe2_ switches, on for every GPU that offers XMX (discrete cards, one or the multi-GPU shards, and
 //   those iGPUs). Only discrete B60s / B70s have measured most of these defaults. ARC_XMX_TRY turns them on anywhere,
@@ -181,7 +181,8 @@
   // ARC_H8_DENSE=2: also on an 8-lane GPU without XMX, the DPAS emulated (tests; with ARC_GEMM_XW_LANES=16 the 16-lane
   //  tile). Unset: the GPU kind's default for Inkling 2 and Qwen4 (KindEntry::h8_dense: the B-series since 2026-12-18,
   //  its fast mode only, as above; not Flash Next, not measured), for Inkling 2 alone (GpuDefaults::h8_dense_ink:
-  //  Alchemist too since 2026-12-18), else off
+  //  Alchemist too since 2026-12-18), else off. Qwen3.6 35B-A3B where Qwen4's fast mode has it, by its
+  //  modes (zero/gemm/modes.h: fast and balanced, not precise), since 2026-12-26
   bool h8p_ = false;
   static int h8p_set() {
     static const int e = getenv("ARC_H8_DENSE") ? atoi(getenv("ARC_H8_DENSE")) : -1;
@@ -190,25 +191,30 @@
   int h8p_env() const {
     const int e = h8p_set();
     const gemm::GpuDefaults& d = gemm_defaults();
-    return e >= 0 ? e : (d.h8_dense && q4_forms()) || (d.h8_dense_ink && hp.inkling) ? 1 : 0;
+    return e >= 0 ? e : (d.h8_dense && (q4_forms() || mode_form().h8_dense)) || (d.h8_dense_ink && hp.inkling) ? 1 : 0;
   }
   // (the precise mode's two int8 passes in H8: asked for, or Qwen4's default there, with the weights in two planes)
   bool h8p_precise() const {
     return hp.hc && (h8p_set() > 0 || (h8p_set() < 0 && q4_forms() && gemm_defaults().precise_one && h8_w2_env() != 0));
   }
+  // (the model's side of the rule, zero/gemm/h8_dense.h: every MoE model of one int8 pass, by ARC_H8_DENSE=1 but for
+  //  the defaults above: NemoChonk only by the switch)
+  const char* h8p_refused(bool two_pass) const {
+    return gemm::h8_dense_refused({hp.moe, hp.hc, hp.inkling, hp.ds41, h8_model_ok()}, two_pass, h8p_precise());
+  }
   // (what plan_weights asks, before the rest is set up: this model and GPU take the switch, so the dense weights are
   //  planned just in time, without their W8 copies)
   bool h8p_xmx() const { return cl_.xmx || (cl_.sg8 && h8p_env() == 2); }
   bool h8p_gpu() const {
-    return h8p_env() > 0 && (hp.inkling || (hp.hc && (!fn_precise() || h8p_precise()))) && h8p_xmx() &&
-           opt.tp_size <= 1 && !getenv("ARC_H8") && h8_row();
+    return h8p_env() > 0 && !h8p_refused(hp.hc && fn_precise()) && h8p_xmx() && opt.tp_size <= 1 &&
+           !getenv("ARC_H8") && h8_row();
   }
   bool h8p_wanted() const {
     const int e = h8p_env();
     if (e <= 0) return false;
-    const char* no = !hp.hc && !hp.inkling                  ? "for Qwen4 / Flash Next and Inkling 2 only"
+    const char* model = h8p_refused(q2mm_);
+    const char* no = model                                  ? model
                      : !h8p_xmx()                           ? "for GPUs with XMX only"
-                     : q2mm_ && !h8p_precise()              ? "not for the precise mode (two int8 passes)"
                      : getenv("ARC_H8") || !h8_row()        ? "not with ARC_H8 or ARC_H8_SB set"
                      : opt.tp_size > 1                      ? "not for a split model"
                      : w8_resident                          ? "not with resident weights (ARC_W8_RESIDENT=1)"
@@ -217,11 +223,9 @@
       LOG_INF("inferzero: ARC_H8_DENSE not used: %s\n", no);
     return !no;
   }
-  // (the attention's and the DeltaNet's projections, roles 0-6; from 1,024 columns and rows of 2,048 values, so the
-  //  tile's six measured shapes and the DeltaNet gate's 4,096 x 2,048 between them, not 512 x 2,048, 2,048 x 512 or
-  //  384 x 2,304, where it gained little; from the preset's chunk length, ARC_140T_MIN)
+  // (the matrices by h8_dense_shape, from the preset's chunk length, ARC_140T_MIN)
   bool h8p_take(const GpuWeight& w, int Mp) const {
-    return h8p_ && xw_ && !w.wq && w.role >= 0 && w.role <= 6 && w.N >= 1024 && w.K >= 2048 && Mp >= p140_min(false) &&
+    return h8p_ && xw_ && !w.wq && gemm::h8_dense_shape(w.role, w.N, w.K) && Mp >= p140_min(false) &&
            Mp % 32 == 0 && xw_takes_n(w.N);
   }
   // (gemm_xw8 as the preset runs it: its operands' order and work-groups)
@@ -261,7 +265,7 @@
   // the B70's defaults until it is measured. 2026-11-21: its own defaults where two B60s measured them, each
   // bit-identical:
   //  - the prompt GEMM's tile 64 x 32 with 8 column sub-groups a work-group, the 2D form's prefetch 1 chunk ahead
-  //    (engine_xw.h xw_tm / xw_nc / xw_wgx / xw_pfd_v): skipzx-lab's phase X (issue #57, Linux, ec99a4a), the 27B
+  //    (h8_wide.h xw_tm / xw_nc / xw_wgx / xw_pfd_v): skipzx-lab's phase X (issue #57, Linux, ec99a4a), the 27B
   //    512 / 4K / 32K prompt 1,109.9 / 1,872.5 / 1,619.3 -> 1,171.8 / 1,954.2 / 1,680.0 tok/s (+5.6 / +4.4 / +3.7 %),
   //    logits the same at each, 0.0 % drift; the start check proves the form bit for bit as any other;
   //  (the one-token GEMVs and the draft count go by the thread count instead, xe2_t1280: they depend on how many
@@ -294,7 +298,7 @@
 #endif
   }
   // The B60's own prompt tile (xe2_g21's 64 x 32, 8 column sub-groups, prefetch 1 ahead), on every compute runtime,
-  // with the lean prompt loop (ARC_GEMM_XW_PFL=1, engine_xw.h xw_pfl_form) from 26.40 on Linux (xe2_g21_lean). On
+  // with the lean prompt loop (ARC_GEMM_XW_PFL=1, h8_wide.h xw_pfl_form) from 26.40 on Linux (xe2_g21_lean). On
   // 26.40.40196 the plain 64 x 32 loop was 10 % slower than the general 32 x 64 form, with no spill (two B60s:
   // MaineTim #19 1,732.5 against 1,922.0; skipzx-lab #57 1,731.8-1,738.1 against 1,916.4-1,923.1), and 64 x 32 with the
   // lean loop the fastest there: 1,984.5 / 1,984.6 (MaineTim) and 1,984.6-1,991.8 against 32 x 64 + lean 1,946.3-1,949.4

@@ -40,6 +40,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `engine_npu.h (inline)` | `npu_put` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_npu.h (inline)` | `npu_rowq` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_npu.h (inline)` | `npu_to16` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
+| `engine_npu.h (inline)` | `npu_w8rows` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy's helpers; follow the W8 layout if the loaders change it | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `gdn_ahead.cl` | `gdn_abt` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
 | `gdn_ahead.cl` | `gdn_kq` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
 | `gdn_ahead.cl` | `gdn_state` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
@@ -86,6 +87,9 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `gdn_conv` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gdn_gates` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gdn_recur` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
+| `ops.cl` | `lg_compact` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
+| `ops.cl` | `lg_hist` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
+| `ops.cl` | `lg_max` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
 | `ops.cl` | `outch_add` | Phase 2 | opt-in (`ARC_OUTCH=1`, accuracy only): a product's missing part, the residual's outlier channel times the weight's column; a GEMM epilogue, or deleted, after the owners' coding task tests | KL against f32 (prompt and decode); the logits bit for bit with it off | old default |
 | `ops.cl` | `post_norm_add` | Muse Glimmer (2026-12-20) | an output norm at its own eps added to the residual (`Hparams::post_norms`, `block_out`); a GEMM epilogue with the next pre-norm later ((1b) of the Glimmer row) | KL against f32 (Glimmer, prompt and decode), golden | new default for models with post_norms |
 | `ops.cl` | `rmsnorm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
@@ -121,6 +125,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_attn_g.cl` | `rope_table` | Phase 2 (shared by every model) | a prologue / epilogue (RoPE table, the head's softcap) | golden | old default |
 | `ops_dflash.cl` | `dfl_add` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_attn` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
+| `ops_dflash.cl` | `dfl_attn_t` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_conv` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_kv_store` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_norm_rope` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
@@ -212,6 +217,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_inkling.cl` | `ink_kv_store` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mask_logits` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
+| `ops_inkling.cl` | `ink_mix_batch` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix_out` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix_sums` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mm_f32` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |

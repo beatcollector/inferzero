@@ -98,7 +98,7 @@ the engine or the kernels.
     `zero/gemm/strategies/` and by the attention plan, not in a model's file;
   - a GPU kind's measured defaults go in its entry, `zero/gemm/kind_defaults.h`.
 - **Other code has its place:** multi-GPU code in `zero/mgpu/`, the CPU's shares in `zero/cpu/`, XMX code in
-  `zero/xe2/` and kernel files of its own. The other GPU kinds must stay bit-identical.
+  `zero/gemm/strategies/` and kernel files of its own. The other GPU kinds must stay bit-identical.
 - **Every speed or accuracy change** gets a row in [docs/before-after.md](docs/before-after.md) (measured the same way
   before and after) and a CHANGELOG entry. A new switch starts opt-in until a card measures it faster.
 - **Memory:** extra VRAM or RAM only opt-in or from the room left free at load, and the load log says what it took.
@@ -162,10 +162,13 @@ saves a round trip; most items take a minute on a small change.
   - a kernel launched without a local size (`run(..., nullptr)`) must not depend on `get_local_size()` beyond
     size-agnostic loops;
   - no barriers in divergent control flow;
-  - a new kernel has its row in [docs/routes.md](docs/routes.md) (`tests/test_route_table.ps1`);
+  - a new kernel has its row in [docs/routes.md](docs/routes.md) (`tests/test_route_table.ps1`, which also finds a
+    removed kernel that is still asked for by name). After removing one, `gemm_check --quick` starts on a small model;
   - local memory sized for an explicit work-group size;
   - register spills counted (ocloc 26.40, `tools/kernel_isa.sh`, for DG2 and BMG) and named in the description; a form
     that spills is fine where it measures faster ([docs/spills.md](docs/spills.md), "The rule");
+  - a kernel with the split DPAS (dpasw, Alchemist and the 140T / 130T) has its line in `tests/test_dpasw_pairs.sh`,
+    which fails where the compiler turned the fused pair off;
   - **no more kernel launches than the budget:** `tests/test_launch_budget.ps1` (on Linux
     `tests/test_launch_budget.sh`, the same checks and rows) passes on your card's rows
     (`tests/launch_budget.txt`: a generated token's launches and a 512-row prompt chunk's, per model, and one count for
@@ -367,7 +370,7 @@ attention kernels are its own; for a new model's attention, follow `zero/engine_
     `zero/kernels/ops_<model>.cl`, added last to `KernelParts::kOps` (`zero/clrt.h`): a part builds together with
     the parts before it.
   - **XMX or multi-GPU variants** of the model's own kernels: kernel files of their own, their host code in
-    `zero/xe2/` and `zero/mgpu/`.
+    `zero/gemm/strategies/` and `zero/mgpu/`.
 - **The f32 reference:** `tools/ref_forward.cpp` runs the model (a `tools/ref_<model>.h`, as `ref_inkling2.h`).
   Every accuracy check is measured against it, so a model without one doesn't merge.
 - **An encoder:**
