@@ -83,18 +83,25 @@ __kernel void dfl_attn(__global const float* q, __global const float* kb, __glob
 #ifndef DFT_G
 #define DFT_G 4
 #endif
+// (DFT_P work-groups share a KV head's G query heads, DFT_H each: 8 heads' queries and sums take 256 registers of an
+//  Alchemist alone, and spill. The same sums in the same order: bit for bit. grid (128, rows * NKV * DFT_P))
+#ifndef DFT_P
+#define DFT_P 1
+#endif
+#define DFT_H (DFT_G / DFT_P)
 __kernel __attribute__((reqd_work_group_size(128, 1, 1))) __attribute__((intel_reqd_sub_group_size(16)))
 void dfl_attn_t(__global const float* q, __global const float* kb, __global const float* vb, __global const float* rk,
                 __global const float* rv, int R, int start, int rows, int win, int NH, int NKV, __global float* out,
                 int causal) {
   const int lid = get_local_id(0), sg = lid / 16, ln = lid % 16;
-  const int i = get_group_id(1) / NKV, g = get_group_id(1) % NKV, KVW = NKV * QD;
+  const int gi = get_group_id(1) / DFT_P, h0 = get_group_id(1) % DFT_P * DFT_H;  // (h0: its first query head)
+  const int i = gi / NKV, g = gi % NKV, KVW = NKV * QD;
   const int lo = max(0, start + i - win + 1), nc = start - lo, nk = nc + (causal ? i + 1 : rows);
   const float qs = rsqrt((float)QD);
-  float qv[DFT_G][8], acc[DFT_G][8], m[DFT_G], l[DFT_G];
-  for (int h = 0; h < DFT_G; ++h) {
+  float qv[DFT_H][8], acc[DFT_H][8], m[DFT_H], l[DFT_H];
+  for (int h = 0; h < DFT_H; ++h) {
     for (int j = 0; j < 8; ++j) {
-      qv[h][j] = q[((size_t)i * NH + g * DFT_G + h) * QD + ln + 16 * j] * qs;
+      qv[h][j] = q[((size_t)i * NH + g * DFT_G + h0 + h) * QD + ln + 16 * j] * qs;
       acc[h][j] = 0.0f;
     }
     m[h] = -INFINITY, l[h] = 0.0f;
@@ -105,7 +112,7 @@ void dfl_attn_t(__global const float* q, __global const float* kb, __global cons
     __global const float* vr = (k < nc ? rv : vb) + o;
     float kx[8], vx[8];
     for (int j = 0; j < 8; ++j) kx[j] = kr[16 * j], vx[j] = vr[16 * j];
-    for (int h = 0; h < DFT_G; ++h) {
+    for (int h = 0; h < DFT_H; ++h) {
       float sc = 0.0f;
       for (int j = 0; j < 8; ++j) sc += qv[h][j] * kx[j];
       sc = sub_group_reduce_add(sc);
@@ -114,13 +121,13 @@ void dfl_attn_t(__global const float* q, __global const float* kb, __global cons
       for (int j = 0; j < 8; ++j) acc[h][j] = acc[h][j] * al + p * vx[j];
     }
   }
-  __local float lm[8][DFT_G], ll[8][DFT_G], la[8][DFT_G][QD];
-  for (int h = 0; h < DFT_G; ++h) {
+  __local float lm[8][DFT_H], ll[8][DFT_H], la[8][DFT_H][QD];
+  for (int h = 0; h < DFT_H; ++h) {
     if (ln == 0) lm[sg][h] = m[h], ll[sg][h] = l[h];
     for (int j = 0; j < 8; ++j) la[sg][h][ln + 16 * j] = acc[h][j];
   }
   barrier(CLK_LOCAL_MEM_FENCE);
-  for (int h = 0; h < DFT_G; ++h) {
+  for (int h = 0; h < DFT_H; ++h) {
     float M = -INFINITY, L = 0.0f, A = 0.0f;
     for (int t = 0; t < 8; ++t) M = fmax(M, lm[t][h]);
     for (int t = 0; t < 8; ++t) {
@@ -128,7 +135,7 @@ void dfl_attn_t(__global const float* q, __global const float* kb, __global cons
       const float w = exp(lm[t][h] - M);
       L += ll[t][h] * w, A += la[t][h][lid] * w;
     }
-    out[((size_t)i * NH + g * DFT_G + h) * QD + lid] = L > 0.0f ? A / L : 0.0f;
+    out[((size_t)i * NH + g * DFT_G + h0 + h) * QD + lid] = L > 0.0f ? A / L : 0.0f;
   }
 }
 // x += y over rows [rows][E]. grid (E, rows).
