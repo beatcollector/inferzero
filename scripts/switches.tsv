@@ -90,7 +90,7 @@ ARC_FN_HCBF16	a model's own path: Flash Next	yes	docs	registry row
 ARC_FN_KV16	a model's own path: Flash Next	yes	docs	stays hidden: test / log / profile
 ARC_FN_PRECISE	a model's own path: Flash Next	yes	sweep,kind,test	catalog + tuner
 ARC_FN_Q2	a model's own path: Flash Next	yes	docs	retire
-ARC_FN_QWEN4	a model's own path: Flash Next	yes	kind	opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: the int8 KV cache in precise mode, hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes
+ARC_FN_QWEN4	a model's own path: Flash Next	yes	kind	opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes
 ARC_FN_RT32	a model's own path: Flash Next	yes	docs	registry row
 ARC_GC_TRACE	logs, profiles and the KL tools	no	none	stays hidden: test / log / profile
 ARC_GDN_	DeltaNet	yes	sweep	catalog + tuner
@@ -159,7 +159,7 @@ ARC_GEMV_GU	the generation GEMVs and the head	yes	user,sweep,kind,test	stays: a 
 ARC_GEMV_MT_GRF	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GEMV_MT_Q2F	the generation GEMVs and the head	yes	kind	the default on Alchemist since 2026-12-20 (bit for bit: two-pass verification activations fused in one gemv_mt launch; two A770s +5.5-6.6 % Qwen4 precise MTP, 0 spills, #241); other kinds to measure before default
 ARC_GEMV_MT_ROWS	the generation GEMVs and the head	yes	kind	stays hidden: test / log / profile
-ARC_GEMV_PAIR64	the generation GEMVs and the head	yes	kind	Alchemist default from 4 rows/sg (2026-12-25, #125; =0 off, =1 on everywhere; not bit for bit, a lane of gemv takes 64 values of Q4_K / Q5_K; a 165U +11-16 % generation, #296; A770 9B +2.8-3.0 %, Qwen4 fast +1.3 % 2G / +3.4 % 1G, 27B +0.2 %)
+ARC_GEMV_PAIR64	the generation GEMVs and the head	yes	kind	Alchemist default from 4 rows/sg (2026-12-25, #125), Xe-LPG at any (2026-12-26; =0 off, =1 on everywhere; not bit for bit, a lane of gemv takes 64 values of Q4_K / Q5_K; a 165U +11-16 % generation, #296; A770 9B +2.8-3.0 %, Qwen4 fast +1.3 % 2G / +3.4 % 1G, 27B +0.2 %)
 ARC_GEMV_PF	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GEMV_ROWS	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_SMALL_WG	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
@@ -214,6 +214,7 @@ ARC_HC_DOWN_AHEAD	a model's own path: Flash Next	yes	kind	opt-in everywhere (bit
 ARC_HC_DOWN_GRF	a model's own path: Flash Next	yes	kind	catalog + tuner
 ARC_HC_DOWN_WAVE	a model's own path: Flash Next	yes	kind	the default on the B-series above 1,280 threads since 2026-12-13 (bit for bit, single tokens; a B70 +1.1 %), =0 off; =1 elsewhere to try
 ARC_HC_DOWN2	a model's own path: Flash Next	yes	kind	the default on Alchemist since 2026-12-23 (#284, 8-lane XMX, bit for bit; =0 off), opt-in elsewhere (=2 16-lane XMX emulated, =3 8-lane XMX emulated, tests; the 140T DP4a was slower, #127)
+ARC_HC_EXACT	a model's own path: Flash Next	yes	kind	opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the other kinds, not requantized to Q8_0; their prompt chunks always on the int8 GEMMs
 ARC_HC_F32	a model's own path: Flash Next	yes	docs	registry row
 ARC_HC_FLAT	a model's own path: Flash Next	yes	kind	opt-in everywhere (bit for bit): the B60 to measure (hc_down1 / hc_up1 per launch), then the default where it wins
 ARC_HC_LFUSE	a model's own path: Flash Next	yes	kind	the default since 2026-12-09, and for a layer-major prompt's chunks since 2026-12-24 (bit for bit: the FFN combine inside the next layer's mixer, one launch fewer a layer); =1 one token only, =0 off
@@ -269,6 +270,7 @@ ARC_JSON_FIRST	the server and its files	no	docs	stays: the failsafe
 ARC_JSON_FREE	the server and its files	no	docs	stays: the failsafe
 ARC_JSON_PREFIX	the server and its files	no	docs	registry row
 ARC_KCACHE_GB	the kernels' build and cache	no	docs	registry row
+ARC_KERNEL_THREADS	the kernels' build and cache	no	userdoc	registry row
 ARC_KIT_DISCRETE	logs, profiles and the KL tools	no	kind	stays hidden: test / log / profile
 ARC_KL_FLIPS	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_KL_FROM	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
@@ -280,6 +282,7 @@ ARC_KL_TIE	logs, profiles and the KL tools	no	test	stays hidden: test / log / pr
 ARC_KLIST	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
 ARC_KV_V4R	attention	yes	userdoc	opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners
 ARC_KV_V4R_WIN	attention	yes	userdoc	opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R
+ARC_KV_V8R	attention	yes	kind,userdoc	default 3 in Qwen4's balanced mode on the GPUs with XMX (KL-checked: the int8 cache's rows rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere
 ARC_KV8_PRECISE	attention	yes	kind	alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line note); retire after a release
 ARC_LAUNCH_STATS	logs, profiles and the KL tools	no	sweep,kind,test	stays hidden: test / log / profile
 ARC_LOG_DIR	logs, profiles and the KL tools	no	userdoc	stays: a user option
@@ -514,6 +517,7 @@ ARC_XPREDICT_BATCH	the expert cache and its file	no	kind	stays with ARC_XPREDICT
 ARC_XPREDICT_MIN	the expert cache and its file	no	kind	stays with ARC_XPREDICT: its engage threshold (misses a token over the last 8 tokens)
 ARC_XRAM_FILL	the expert cache and its file	no	kind	registry row
 ARC_XRAM_GB	the expert cache and its file	no	kind,userdoc	stays: a user option
+ARC_XRAM_PLAIN	the expert cache and its file	no	docs	opt-in until manoreken2 measures it on four B60s (#131, 2026-12-25)
 ARC_XSPLIT	the expert cache and its file	no	kind	registry row
 ARC_XSPLIT_TAB	the expert cache and its file	no	kind	registry row
 ARC_XSPLIT_TP	the expert cache and its file	no	docs	stays hidden: test / log / profile
