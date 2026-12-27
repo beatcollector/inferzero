@@ -170,10 +170,18 @@
     return env;
   }
   bool hc_w8_ok(const GpuWeight& down, const GpuWeight& up) const {
-    return (hc_w8_env() >= 0 ? hc_w8_env() == 1 : gemm_defaults().hc_w8) && hc_bf16() && down.type == GGML_Q8_0 &&
-           (up.type == kHcQ8S || up.type == kHcQ6S || up.type == kHcQ4S || up.type == GGML_Q8_0) &&
-           hp.hce() % 256 == 0 &&
-           hc_lr_pad() % 256 == 0;
+    const bool can = hc_bf16() && down.type == GGML_Q8_0 &&
+                     (up.type == kHcQ8S || up.type == kHcQ6S || up.type == kHcQ4S || up.type == GGML_Q8_0) &&
+                     hp.hce() % 256 == 0 && hc_lr_pad() % 256 == 0;
+    const bool on = hc_w8_env() >= 0 ? hc_w8_env() == 1 : gemm_defaults().hc_w8;
+    // (the Arc 140T / 130T with ARC_HC_EXACT=1: Q4_K's own steps never reach hc_gemm_f32, #127; loaded only where the
+    //  int8 GEMMs can take them, hc_int8_pair)
+    const bool refused = up.type == kHcQ4S && hc_f32_rows_refused();
+    static std::atomic<bool> said{false};
+    if (can && refused && !on && !said.exchange(true))
+      zlog::eprintf("inferzero: ARC_HC_W8=0 not taken on this GPU (Arc 140T / 130T) with ARC_HC_EXACT=1: the int8 "
+                    "GEMMs, as hc_gemm_f32 lost the GPU there (#127)\n");
+    return hcrows::int8_route(can, on, refused);
   }
   // cmb_ld >= 0: the combine before this mixer (hc_combine(cmb_ld, T)) is still to do; done inside the mixer where it
   // can be (ARC_HC_CFUSE), else first, as hc_combine
@@ -254,12 +262,14 @@
       // (a verification pass's hc_up1 without the shape: its local array sized to KP anyway, -DHC_SKPC; bit for bit)
       const int dec = hc_dec_mode();
       const bool q_dn = down.type == GGML_Q8_0 || down.type == kHcQ8S;
-      const bool q_up = up.type == GGML_Q8_0 || up.type == kHcQ8S;
+      const bool q_up = up.type == GGML_Q8_0 || up.type == kHcQ8S || up.type == kHcQ6S;
       // (-DHC_KS4: 1 full stream/WG (grid y = HC = 4), SLM T * E * 4 <= 32 KiB so every GPU fits >= 2 WGs/core)
       const bool ks4 = (dec & 1) != 0 && !shp.empty() && q_dn && HC == 4 && E % 512 == 0 && T * E * 4 <= 32768;
-      // (-DHC_UP_OPT: fast Q8/Q8S hc_up1 for KP == LR == 256, both 1-token and 2..8-row verification)
-      const bool up_opt = (dec & 2) != 0 && !shp.empty() && q_up && KP == 256 && LR == 256 &&
-                          (T > 1 || !upq || (HC == 4 && n <= 384));
+      // (-DHC_UP_OPT: fast Q8/Q8S/Q6S hc_up1 for KP == LR == 256, both 1-token and 2..8-row verification;
+      //  Q4S rows since 2026-12-27: one token that is quantized there, bit for bit)
+      const bool one_q = T == 1 && upq && HC == 4 && n <= 384;
+      const bool up_opt = (dec & 2) != 0 && !shp.empty() && KP == 256 && LR == 256 &&
+                          (up.type == kHcQ4S ? one_q : q_up && (T > 1 || !upq || one_q));
       if (dec > 0) {
         static std::once_flag dec_once;
         std::call_once(dec_once, [&] {
@@ -731,6 +741,7 @@
   // of a split warms the file; a table not mapped from the file is left alone
   std::thread ple_warm_;
   std::atomic<bool> ple_warm_stop_{false};
+  std::atomic<uint64_t> ple_warm_at_{0};  // (the table's bytes read so far, for ple_warm_wait's line)
   static int ple_warm_env() {
     static const int v = getenv("ARC_PLE_WARM") ? (atoi(getenv("ARC_PLE_WARM")) != 0 ? 1 : 0) : -1;
     return v;
@@ -743,7 +754,9 @@
     if (!p || !nb || !f_.maps(p, nb)) return;
     const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
     const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
-    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N), ckpt = ckpt_cap_ * N;
+    // (and ARC_XRAM_PLAIN's own, ordinary memory, which the pages the GPU driver keeps do not serve)
+    const uint64_t plain = xc_ ? xc_->st.plain.room() * N : 0;
+    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N) + plain, ckpt = ckpt_cap_ * N;
     const uint64_t avail = plat::ram_available(), plan = tier_left + ckpt, need = nb + (4ull << 30);
     if (ple_warm_env() < 0 && (avail < plan || avail - plan < need)) {
       constexpr double G = 1073741824.0;
@@ -753,7 +766,7 @@
                     avail / G, plan / G, tier_left / G, ckpt / G, need / G);
       return;
     }
-    ple_warm_stop_ = false;
+    ple_warm_stop_ = false, ple_warm_at_ = 0;
     try {
       ple_warm_ = std::thread([this, p, nb] {
         plat::io_background_this_thread();
@@ -775,6 +788,7 @@
               return;
             }
           }
+          ple_warm_at_.store(o + n, std::memory_order_relaxed);
         }
         zlog::eprintf("inferzero: PLE table warmed: %.1f GB in %.1f s (ARC_PLE_WARM)\n", nb / 1e9, hms(t0) / 1e3);
       });
@@ -789,11 +803,16 @@
   //  the table from the SSD overlapped them and a token's own cold rows queued behind them: the box's B580, Qwen4
   //  UD-IQ2_XXS precise tg128, one step 387 ms against a 15 ms median, 54.3 tok/s against 64.2 in the run before.
   //  Linux's idle I/O class does not hold it back on NVMe, whose scheduler has none. The server keeps it in the
-  //  background. Returns the ms waited, 0 with no warm-up running)
+  //  background. Returns the ms waited, 0 with no warm-up running. Said before the wait since 2026-12-27: on a box
+  //  whose SSD other programs kept busy it lasted minutes, and three killed runs were taken for a hung GPU)
  public:
   double ple_warm_wait() {
     if (!ple_warm_.joinable()) return 0;
     const auto t0 = hclk::now();
+    if (const uint64_t at = ple_warm_at_.load(std::memory_order_relaxed); at < ple_table_->nbytes)
+      zlog::eprintf("inferzero: waiting for the PLE table's warm-up before timing: %.1f of %.1f GB read from the SSD "
+                    "(ARC_PLE_WARM=0 skips it)\n",
+                    at / 1e9, ple_table_->nbytes / 1e9);
     ple_warm_.join();
     return hms(t0);
   }

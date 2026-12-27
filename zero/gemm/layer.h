@@ -26,7 +26,7 @@ const gemm::GpuDefaults& gemm_defaults() const {
   return gd_;
 }
 // The prompt GEMMs' and the 2-8-row GEMVs' register file: 128 a thread by default where this is true, else 256
-// (gemv_mt_grf256, xe2_gemm_grf; moved from zero/xe2/engine_xe2.h, 2026-12-05)
+// (gemv_mt_grf256, xe2_gemm_grf; moved from zero/gemm/switches.h, 2026-12-05)
 // (128 registers only where a register is 64 bytes: on a GPU with 8-lane sub-groups, 32-byte registers, ocloc shows
 //  the XMX GEMM spilling with 128. The kinds with 16-lane sub-groups only, their entry's grf128: zero/gemm/kind_defaults.h.
 //  Even there not every XMX form fits: xmx_fits128 below says which do; the others build at 256)
@@ -268,8 +268,8 @@ static std::string plan_params_text(const gemm::Plan& p) {
                p.gemv.pair64 ? " pair64" : "", p.gemv.gdn_conv ? " gdn-conv epilogue" : "");
       return b;
     case gemm::Route::GemvMt:
-      snprintf(b, sizeof b, "%s rows %d tb %d%s%s", p.mt.vk ? "gemv_mt_v" : "gemv_mt", p.mt.rows, p.mt.tb,
-               p.mt.fused ? " Q2F" : "", p.mt.grf256 ? " grf256" : "");
+      snprintf(b, sizeof b, "%s rows %d tb %d%s%s%s", p.mt.vk ? "gemv_mt_v" : "gemv_mt", p.mt.rows, p.mt.tb,
+               p.mt.fused ? " Q2F" : "", p.mt.grf256 ? " grf256" : "", p.mt.pair64 ? " pair64" : "");
       return b;
     case gemm::Route::Tile:
       snprintf(b, sizeof b, "form %d tm %d cg %d splits %d wgy %d rgroup %d", p.tile.form, p.tile.tm, p.tile.cg,
@@ -345,3 +345,4 @@ std::set<std::string> gemm_outside_;
 #include "strategies/expert.h"  // (the expert strategy: a MoE layer's routes, tiles and kernels; ExpertTiles)
 #include "strategies/attn.h"  // (the attention strategy: the Qwen models' attention plan, ARC_ATTN_PLAN)
 #include "strategies/attn_float.h"  // (the float attention: Qwen3 dense, Nemotron-H)
+#include "strategies/attn_float_sets.h"  // (... over a ring of recent keys and a second set: DeepSeek-V4.1)

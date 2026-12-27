@@ -103,6 +103,9 @@ while IFS= read -r v; do
   case "$v" in ARC_DATA_DIR|ZE_AFFINITY_MASK|ARC_GEMM_SHARED) ;; *) unset "$v" ;; esac
 done < <(compgen -e | grep -E '^(ARC_|INFERZERO_|ZE_)')
 export ARC_XSPLIT=0
+# (the PLE table not read ahead: the counts do not depend on it, and runz --bench-pp waits for its 11.5 GB, minutes on a
+# busy SSD: runs stopped at --timeout, 2026-12-27)
+export ARC_PLE_WARM=0
 cd "$ROOT" || exit 2  # (runz reads its kernels from zero/kernels under the current folder: this checkout's)
 
 OUT=""

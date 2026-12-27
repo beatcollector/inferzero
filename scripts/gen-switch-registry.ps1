@@ -89,9 +89,10 @@ $rules = @(
   @('^PROMPT_GRF$', 'the prompt GEMMs', 'yes'),
   @('^OUTCH$', 'the prompt GEMMs', 'no'),  # (the residual's outlier channel kept exact around every product)
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
+  @('^W8_ROWS$', 'the prompt GEMMs', 'yes'),
   @('^(TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q|MT_STACK)', 'the generation GEMVs and the head', 'yes'),
-  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|ROPE_TAB)', 'attention', 'yes'),
+  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|ROPE_TAB)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^XHOST', 'the expert cache and its file', 'no'),
@@ -112,8 +113,10 @@ $rules = @(
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
   @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
-  @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL|ZE_UNORDERED)', 'command submission', 'no'),
-  @('^(NO_KCACHE|KCACHE_GB|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)', 'the kernels'' build and cache', 'no'),  # (GRF: the register-file sweep's test)  # (KCACHE_GB: the kernel cache on disk)
+  @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL|ZE_UNORDERED|PROMPT_CALL|PROMPT_YIELD_MS)', 'command submission', 'no'),
+  @('^(NO_KCACHE|KCACHE_GB|KERNEL_THREADS|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)',
+    'the kernels'' build and cache', 'no'),
+  # (above: GRF is the register-file sweep's test, KCACHE_GB the kernel cache on disk)
   @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|JSON_FREE|JSON_FIRST|TOOL_CONSTRAINT)', 'the server and its files', 'no'),
   @('^(TOOL_PREFIX|HF_RATE|PROMPT_CKPT_GB|PROMPT_LAYERS)', 'the server and its files', 'no')  # (HF_RATE: downloads)
 )
@@ -155,7 +158,8 @@ $overrides = @{
   DFL_GAPMAX = $reg; ECOQOS = $reg; WH_Q2 = $reg; XPF_MIN = $reg; XWARM = $reg; DS_KV32 = $reg
   Q3_KF32 = $reg  # (memory: server_catalog.h's estimate key reads them)
   Q3_Q2 = $hid  # (one pass on a two-pass model, for a KL bisect: zero/gemm/accuracy.h)
-  FN_AB32 = $reg; FN_HCBF16 = $reg; HC_Q8EXACT = $reg; FN_RT32 = $reg; HC_F32 = $reg; HEAD_Q = $reg; HEAD_Q4 = $reg; ASR_Q2 = $reg
+  FN_AB32 = $reg; FN_HCBF16 = $reg; HC_Q8EXACT = $reg; HC_EXACT = $reg
+  FN_RT32 = $reg; HC_F32 = $reg; HEAD_Q = $reg; HEAD_Q4 = $reg; ASR_Q2 = $reg
   VIT_Q2 = $reg; W8_MINS = $reg; INK_RESIDENT = $reg; NPU_DOWN = $reg; NPU_MIN = $reg; NPU_QKV = $reg; NPU_SHARE = $reg
   XCPU_THREADS = $reg; XDEEP_MIN = $reg; XSPLIT = $reg; XALL = $reg; ARG_CACHE = $reg; TP_OVERLAP = $reg
   W8_PARTIAL_GB = $reg; W8_RESIDENT = $reg; TIGHT_SMALL = $reg; HOST_CPU_THREADS = $reg; HOST_CPU_NATIVE = $reg; DS_LM = $reg
@@ -173,13 +177,14 @@ $overrides = @{
   GPREP_GRF = "catalog GRF setting, the switch retired"
   # (retired with their old kernels or as aliases)
   CT = $ret; FA_GH = $ret
-  DS_ATTN_GH = $ret; DS_ATTN1 = $ret; DS_IX1 = $ret; DS_MIX1 = $ret; CONV_GRF = $ret; RG_IMUL = $ret; NVFP4_FOLD = $ret
+  DS_ATTN1 = $ret; DS_IX1 = $ret; CONV_GRF = $ret; RG_IMUL = $ret; NVFP4_FOLD = $ret
   NO_GU_FLT = $ret; NO_QKV_FLT = $ret; NO_QZ_FLT = $ret; NO_QZAB16 = $ret; FN_Q2 = $ret
   INK_STACK = "retire (after the pilot)"
   QSA_DENSE = "retire (an alias of ARC_QSA=0)"; TP_LM = "retire (an alias of ARC_TP_OVERLAP)"
   # (what users set: never hidden or retired)
   NPU = $useropt; LOG_DIR = $useropt; LOG_LEVEL = $useropt; DATA_DIR = $useropt; MODEL_DIRS = $useropt; HF_RATE = $useropt
   DRIVER_RESERVE_GB = $useropt; HOST_KEEP_GB = $useropt; XRAM_GB = $useropt; NO_BATCH = $useropt
+  PROMPT_CALL = $useropt; PROMPT_YIELD_MS = $useropt
   TOOL_CONSTRAINT = $useropt; TOOL_PREFIX = $useropt; VCVARS = $useropt; GPU_ORDER = $useropt
   TP_DEVSYNC = "stays: a user option (docs/multi-gpu.md describes it)"
   SYSMAN_VRAM = "stays: a Linux discrete-GPU escape hatch when a driver's Sysman free-VRAM number is wrong"
@@ -190,12 +195,21 @@ foreach ($k in @("MOE_GU2", "MOE_GU_MC")) { $overrides[$k] = $item7 }  # (fix/mo
 # (fix/moe-gateup-q-spill-r: ARC_MOE_GRF=256 reaches the down projection's prompt tiles too, not gate / up alone)
 $overrides["MOE_GRF"] = "catalog + tuner (since 2026-12-01 also the down projection's prompt tiles, TM 8 / 16)"
 foreach ($k in @("INK_DOWN_TILE")) { $overrides[$k] = $item7 }  # (fix/igpu-moe-down-tile-r)
+$overrides["XRAM_PLAIN"] = "opt-in until manoreken2 measures it on four B60s (#131, 2026-12-25)"
 $overrides["VIT_XMX"] = "B-series on (Qwen images, 2026-12-18), the 140T and Alchemist since 2026-12-22 (the " +
   "encoder -27 % / -15 %, #127 / #125); others to measure (KindEntry::vit_xmx)"
 $overrides["VIT_ATTN_XMX"] = "B-series on (Qwen images, 2026-12-18); others to measure (KindEntry::vit_attn_xmx)"
 $overrides["VIT_XMX_LANES"] = $hid  # (ARC_VIT_XMX=2's lanes, tests)
 $overrides["INK_SG"] =
   "3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)"
+$overrides["INK_Q16_XMX"] =
+  "the default on 16-lane XMX since 2026-12-27 (Inkling 2 Mini's NVFP4 experts, bit for bit, checked at start), =0 off"
+$overrides["INK_MIX_BATCH"] =
+  "the default on Alchemist and the 140T since 2026-12-27 (bit for bit; a B580 slower), =0 off"
+$overrides["INK_F32_AHEAD"] =
+  "on with 16-lane XMX (2026-12-27, a B580 +2 %; bit for bit), off on Alchemist, whose A770 is slower with it"
+$overrides["W8_ROWS"] =
+  "catalog: the kind's w8_sl_rows (64 on Alchemist and the 140T since 2026-12-27, bit for bit; 16 elsewhere)"
 $overrides["INK_DOWN_RG"] = "opt-in (16-lane XMX): a B70 and a B60 to measure, then the default where it wins"
 foreach ($k in @("INK_MOE_GEMM", "INK_MOE_GEMM_MIN")) { $overrides[$k] = $item7 }  # (fix/ink-moe-gemm-r)
 foreach ($k in @("INK_ATTN_DEC", "INK_ATTN_DEC_CK", "INK_ATTN_DEC_PP")) { $overrides[$k] = $item7 }  # (fix/ink-attn-dec-r)
@@ -250,7 +264,8 @@ $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token grou
 $overrides["HC_W8"] = "the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08, Lunar Lake since 2026-12-09, Alchemist since 2026-12-10 (DP4a, KL-checked; a 140V +5.6 % precise pp4096; an A770 +4.7 %, +18.7 % with MOE_Q2_GEMM, #125; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere"
 $overrides["HC_W8_ONE"] = "on for Alchemist since 2026-12-25 (every Alchemist card with DPAS " +
   "and the Arc 140T / 130T since " +
-  "2026-12-26) (KL-checked, not bit for bit: an A770's 4K prompt -4.7 % GPU time, the KL level, #125, #307; " +
+  "2026-12-26, Xe-LPG without XMX since 2026-12-27) (KL-checked, not bit for bit: an A770's 4K prompt -4.7 % GPU " +
+  "time, a 245K's iGPU +2 to +4 %, the KL level, #125, #307; " +
   "docs/before-after.md), off elsewhere"
 $overrides["MOE_Q2_GEMM"] = "on for Xe-LPG and the 140T, Alchemist since 2026-12-10 (an A770 +12.6 %, #125), " +
   "the B-series since 2026-12-16 (a B580 +2.8 %, #123), Lunar Lake since 2026-12-20 (a 140V +14.7 %, #128), " +
@@ -296,6 +311,8 @@ $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC;
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_UPMIX_AHEAD"] = "opt-in everywhere (bit for bit, hc_upmix's stream rows read before its products): " +
   "the B70 / B60 to measure, then the default where it wins"
+$overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +
+  "other kinds, not requantized to Q8_0; their prompt chunks always on the int8 GEMMs"
 $overrides["HC_Q6S"] = "the default on Alchemist since 2026-12-24 (bit for bit, the HC mixers' Q6_K rows kept as " +
   "6-bit steps, 224 bytes a superblock against 320; an A770's Qwen4 +0.7-1.0 % tg), =0 off; opt-in elsewhere " +
   "(slower on Xe-LPG)"
@@ -308,9 +325,11 @@ $overrides["HC_DOWN_AHEAD"] = "opt-in everywhere (bit for bit, one token's and a
   "its weights read first; the laptop 13 % slower): the B70 / B60 to measure, then the default where it wins"
 $overrides["HC_DEC"] = "the default on the B-series (3) and Alchemist (2) since 2026-12-25 " +
   "(bit for bit, hc_down1 with one stream a " +
-  "work-group, hc_up1 with its weights read first): 0..3, 0 the old forms; the other kinds to measure"
-$overrides["GEMV_PAIR64"] = "Alchemist default from 4 rows/sg (2026-12-25, #125; =0 off, =1 on everywhere; " +
-  "not bit for bit, a lane of gemv takes 64 values of Q4_K / Q5_K; a 165U +11-16 % generation, #296; " +
+  "work-group, hc_up1 with its weights read first, Q4_K rows too): 0..3, 0 the old forms; the other kinds to measure"
+$overrides["GEMV_PAIR64"] = "the default on Xe-LPG at any rows/sg " +
+  "(2026-12-26), off on the other kinds, Alchemist again since 2026-12-27 " +
+  "(=0 off, =1 on everywhere; not bit for bit, a lane of gemv takes 64 values of " +
+  "Q4_K / Q5_K, and of gemv_mt where one token does (2026-12-27); a 165U +11-16 % generation, #296; " +
   "A770 9B +2.8-3.0 %, Qwen4 fast +1.3 % 2G / +3.4 % 1G, 27B +0.2 %)"
 $overrides["MOE_TILE_TWO"] = "opt-in everywhere (KL-checked: a two-pass model's prompt experts, both passes in one " +
   "launch; a Pro B50 +7.4 %, a B580 +4.6 % pp4096, #301): the other kinds to measure, then the default where it wins"
@@ -336,6 +355,9 @@ $overrides["PLE_WARM"] = "auto (2026-12-19): the PLE table read into the page ca
   "free less the planned growth holds it (bit for bit); =1 always, =0 never"
 $overrides["MOE_W8_INLINE"] = "opt-in everywhere (bit for bit, kit C): =1 slower on the laptop and on a B70 at every " +
   "width (+5 / +7 / +29 %, #122); =2 the slab form, deleted 2026-12-21 (the 140V -13 %, #128): =2 takes =1"
+$overrides["MOE_FOUR_SEQ"] = "the default on Alchemist and the 140T since 2026-12-26 (bit for bit: the DP4a " +
+  "expert tile of the types with four scales a 64 values, 16 tokens at a time; an A770 +10 % at 4K); " +
+  "a 245K's iGPU slower: off there"
 $overrides["MOE_SEG"] = "opt-in everywhere (bit for bit: a layer-major segment's experts' gate / up decoded once " +
   "for its chunks, Qwen4 with every expert on the GPU, ~90 MiB a kept 4K chunk): the B70 to measure at 8K / 16K, " +
   "then the default where it wins and the room allows (not taken with a partial expert cache)"
@@ -365,7 +387,8 @@ $overrides["MT_STACK"] = ("the default on Alchemist since 2026-12-19 (bit for bi
   "measure before default")
 # (T035: two-pass verification activation fusion in gemv_mt, -DQ2F; Alchemist default on, #241)
 $overrides["GEMV_MT_Q2F"] = ("the default on Alchemist since 2026-12-20 (bit for bit: two-pass verification " +
-  "activations fused in one gemv_mt launch; two A770s +5.5-6.6 % Qwen4 precise MTP, 0 spills, #241); " +
+  "activations fused in one gemv_mt launch; two A770s +5.5-6.6 % Qwen4 precise MTP, 0 spills, #241), on Xe-LPG " +
+  "without XMX since 2026-12-27 (a 245K's iGPU +9 to +11 % Qwen4 with MTP); " +
   "other kinds to measure before default")
 # (feat/gdn-spec-fuse: a MTP verification pass's GDN gates fused with the conv history saved in the update;
 #  bit for bit, the default on Alchemist and the 140T since 2026-12-20, opt-in elsewhere until the owners measure)
@@ -376,15 +399,25 @@ $overrides["GDN_SPEC_FUSE"] = ("the default on Alchemist and the 140T since 2026
 $overrides["ATTN_PLAN"] = "catalog + tuner: the attention plan by hand (route,key=value; zero/gemm/attn_plan.h)"
 # (PR #233's int8 KV cache in the precise mode: Qwen4's default since 2026-12-22, ARC_FN_PRECISE=2; the switch of
 #  before an alias)
-$overrides["FN_QWEN4"] = "opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: the int8 KV cache in " +
-  "precise mode, hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes"
+$overrides["FN_QWEN4"] = "opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: " +
+  "hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes"
 $overrides["KV8_PRECISE"] = "alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line note); retire after a release"
 # (feat/kv-v4r: the int8 cache's V rotated per head and stored in 4 bits, opt-in until KL-checked and measured)
 $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners"
+# (feat/kv-v8r: the same rotation with the rows kept in int8: 1 V, 2 q and K, 3 both)
+$overrides["KV_V8R"] = "default 3 in Qwen4's balanced mode on the GPUs with XMX (KL-checked: the int8 cache's rows " +
+  "rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"
 $overrides["ATTN_FX_WG"] = "alias of ARC_ATTN_PLAN's nt= / nh= (a one-line note); retire after a release"
+# (refactor/ds41-shared: DeepSeek-V4.1 on the shared float attention and streams, docs/design-ds41-shared.md)
+$overrides["FA_SETS"] = "=2 DeepSeek-V4.1's 1-8 rows on the shared float attention over two key sets too, and any " +
+  "head count (KL-checked, opt-in until measured); =1, the default, prompt chunks alone"
+$overrides["DS_KV8"] = "opt-in (KL-checked, with ARC_FA_SETS=2: DeepSeek-V4.1's attention keys in int8, a scale " +
+  "per 128 values, half the f16 rows): KL on the real model, then speed, decide"
+$overrides["DS_MIXF"] = "opt-in (KL-checked: a prompt chunk's stream mixes through the shared f32 strategy, on XMX " +
+  "where ARC_F32_XMX is on): the B580 / A770 to measure, then the default where it wins"
 $overrides["ATTN_FA_GQ"] = "alias of ARC_ATTN_PLAN's gq= (a one-line note); retire after a release"
 $overrides["MOE_DN_QIN"] = "alias of ARC_MOE_PLAN's qin= (a one-line note); retire after a release"
 $overrides["MOE_ROUTE_EPI"] = "the experts' routing in the router's own launch (bit for bit): " +

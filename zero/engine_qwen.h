@@ -139,7 +139,11 @@
     // (ARC_GDN_SPEC_FUSE=1: the gates fused in a verification pass too — gdn_recur makes them from the raw ab rows
     //  the pass saves, so gdn_gates never runs; with the switch off a pass keeps the separate launch, its replay
     //  needs the processed gates)
-    const bool fuse_gates = gdn_fuse_ && (!spec_ || spec_fuse);
+    // (a prompt chunk on the kinds where the gates' own launch is faster, GpuDefaults::gdn_gates_apart: only before
+    //  gdn_recur, as gdn_ahead and gdn_chunk make the gates themselves)
+    const bool apart = T >= kGdnGatesApartMin && !spec_ && !gdna_ && !gdn_chunk_on() && !getenv("ARC_GDN_FUSE") &&
+                       gemm_defaults().gdn_gates_apart;
+    const bool fuse_gates = gdn_fuse_ && !apart && (!spec_ || spec_fuse);
     const bool fuse = gdn_fuse_ && !spec_;  // (gates in gdn_recur, the conv history in gdn_conv for one token)
     const int a_out = act32_for(true);
     // (ARC_GDN_NORM_EPI=1, Phase 2 item 3 step 3: gated_norm_quant in gdn_recur's epilogue, -DGNORM_EPI, one generated
@@ -203,7 +207,7 @@
         // (ARC_GDN_CHUNK=1, QUEUE F33.1: the chunked rule, 4 work-items per state row; a prompt only, a verification
         //  pass keeps gdn_recur, whose S_next / replay it was made with)
         // (3: on XMX, gdn_chunk_x (16-lane DPAS, Xe2 / Xe3) or gdn_chunk_x8 (8 lanes, the Arc 140T), else gdn_recur;
-        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/xe2/engine_xe2.h)
+        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/gemm/switches.h)
         const bool xmx = gdnx_;
         const std::string defs = std::string("-cl-intel-256-GRF-per-thread") + (gdn_chunk_mode() == 2 ? " -DGDN_VEC" : "") +
                                  (fuse ? " -DFUSE_GATES" : "");
@@ -954,7 +958,7 @@
       launch_bytes(attn_bytes(nkv, hd, keys(pos, T), T, nh, 0), attn_ops(nh, hd, pos, T, lwin));
       run("attention", kp, 2, gws, lws);
     } else if (ar == gemm::AttnRoute::Fx) {
-      // (plain causal prompts as flash attention on XMX: zero/xe2/engine_xe2.h)
+      // (plain causal prompts as flash attention on XMX: zero/gemm/switches.h)
       attn_note(ar, T, "built and checked");
       int p0 = pos, cx = lcap;
       int win = 0, nlo = -1, nhi = -1;  // (attn_fx has no window: the plan keeps it off a model with one)
@@ -988,7 +992,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());  // (ARC_KV_V4R: V's rotation undone)
+      // (ARC_KV_V4R, ARC_KV_V8R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt() + kv8r_gate_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
@@ -1039,7 +1044,7 @@
     } else if (fused) {
       H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
       rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate);
-      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/xe2/engine_xw.h)
+      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/gemm/strategies/h8_wide.h)
       if (!linear_gu(L.gate, L.up, Mp, big_, F, a_in, true)) {
         linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
         linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);

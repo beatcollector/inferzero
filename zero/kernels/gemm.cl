@@ -136,7 +136,12 @@
 #define TP 8
 #endif
 #elif defined(W8)
+#if defined(FOUR_SEQ)  // (ARC_MOE_FOUR_SEQ, the DP4a expert tile of four scales a 64: one part of 16 values after the
+                       //  other, so a token has one live sum, not 4, and 16 tokens fit without spills)
+#define TP 16
+#else
 #define TP (SC32 && TM >= 16 ? 16 : 8)  // 27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills)
+#endif
 #else
 #define TP 1  // native types: Q8_0 is already scheduled well, the K types spill with TP > 1
 #endif
@@ -303,8 +308,9 @@ inline float gemm_situ(float g, float u) {
 #error "TILE_2D / TILE_FSC: the XMX expert tile of layouts 100 / 101"
 #endif
 // (-DTILE_RD64 also for the native Q8_0 form (QTYPE 8, Inkling's per-32 experts), whose load is the same; 2026-12-18)
-#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) && (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0))
-#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8"
+#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) &&                                               \
+                            (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0 || QTYPE == Q8_16))
+#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8 / 9"
 #endif
 // (-DTILE_AHEAD, 2026-12-19, ARC_MOE_TILE_AHEAD: with TILE_RD64, the next step's 8 activation rows read before this
 //  step's DPAS and its scales, across the chunks j and the slot halves mg and into the next superblock (its first
@@ -632,7 +638,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       const uint8 r0 = WRD8(dp), r1 = WRD8(dp + 8 * WS);
 #endif
 #if defined(WPF) && defined(XMX)
-      // (ARC_GEMM_WPF=n, zero/xe2/engine_xe2.h: the weights n 64-value chunks ahead into the cache, within this column
+      // (ARC_GEMM_WPF=n, zero/gemm/switches.h: the weights n 64-value chunks ahead into the cache, within this column
       //  group's own superblocks [.., s_end); the loads above unchanged, so the results too)
       if (s * 4 + j + WPF < s_end * 4) {
         intel_sub_group_block_prefetch_ui8(dp + WPF * DPJ * SG);
@@ -849,6 +855,22 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
           c0[p] += DOT(BCASTA(aw[p], w), lo[w]);
           c1[p] += DOT(BCASTA(aw[p], w + 8), hi[w]);
         }
+#elif defined(FOUR_SEQ)
+      // (each part's sums are finished and scaled before the next part's start: the same integers, 16 tokens at a time)
+      int plq[TP], phq[TP];
+#define FOUR_PART(A0, wd, W0, STORE)                                                                   \
+  {                                                                                                    \
+    int cq[TP];                                                                                        \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] = DOT(BCAST(aw[p], A0), wd[W0]);              \
+    _Pragma("unroll") for (int w = 1; w < 4; ++w)                                                      \
+      _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] += DOT(BCAST(aw[p], (A0) + w), wd[(W0) + w]); \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) STORE;                                              \
+  }
+      FOUR_PART(0, lo, 0, plq[p] = MULS(cq[p], sc0))
+      FOUR_PART(4, lo, 4, plq[p] += MULS(cq[p], sc1))
+      FOUR_PART(8, hi, 0, phq[p] = MULS(cq[p], sc2))
+      FOUR_PART(12, hi, 4, phq[p] += MULS(cq[p], sc3))
+#undef FOUR_PART
 #else
       int c0[TP], c1[TP], c2[TP], c3[TP];
 #pragma unroll
@@ -897,6 +919,9 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         res[m] = fma(al * dq0, (float)c0[p], fma(al * dq1, (float)c1[p],
                  fma(ah * dq2, (float)c2[p], fma(ah * dq3, (float)c3[p], res[m]))));
 #else
+#if defined(FOUR_SEQ)
+        const int plo = plq[p], phi = phq[p];
+#else
         const int acc0 = c0[p], acc1 = c1[p], acc2 = c2[p], acc3 = c3[p];
 #ifdef TILE_FSC
         const float plo = fma((float)acc1, (float)sc1, (float)acc0 * (float)sc0);
@@ -904,6 +929,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #else
         const int plo = MULS(acc0, sc0) + MULS(acc1, sc1), phi = MULS(acc2, sc2) + MULS(acc3, sc3);
 #endif
+#endif  // FOUR_SEQ
 #endif
 #if !F32S
 #if defined(DBG_NOPOST)

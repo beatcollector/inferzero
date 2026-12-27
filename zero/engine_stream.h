@@ -488,11 +488,30 @@
     const double after = free_ram - (double)plat::ram_gpu_takes(st.ram_cap() * N) - 8.0 * GiB;
     // (the rule on discrete cards only, as the tier: an iGPU's cache is that RAM already, and the rule untested there;
     //  ARC_XBUF=1 still forces it. The Researcher's review)
-    const bool on = forced >= 0 ? forced == 1 : !zrt::integrated() && all > held && after >= 16.0 * GiB;
+    // (free_ram leaves out the pages the GPU driver keeps: they serve the pinned tier, not the program's own memory)
+    // (ARC_XRAM_PLAIN=1, opt-in: the engine's own copy in ordinary RAM instead, zero/plain_tier.h, where the same free
+    //  RAM holds all that is left over; up to every expert, as the cache's change places with it. Then unbuffered
+    //  reads: the file cache would hold them twice. Not on a layer split, whose stages do not see each other's)
+    //  =2, tests: 4 GiB left free in place of 16, for a machine with less RAM
+    static const int plain_env = getenv("ARC_XRAM_PLAIN") ? atoi(getenv("ARC_XRAM_PLAIN")) : 0;
+    const bool plain_sw = plain_env != 0;
+    const double pl = std::min((double)all, (after - (plain_env == 2 ? 4.0 : 16.0) * GiB) / N);
+    const bool plain = plain_sw && forced != 1 && !zrt::integrated() && opt.pp_size <= 1 && all > held &&
+                       pl >= (double)(all - held);
+    if (plain)
+      st.plain.init(st.layers.size() * (size_t)st.n_expert, (uint64_t)pl, std::clamp(plat::physical_cores() / N, 1, 8));
+    const bool on = !plain && (forced >= 0 ? forced == 1 : !zrt::integrated() && all > held && after >= 16.0 * GiB);
     if (on) st.reopen_buffered();
     // (one line a load: the engine of GPU 0 of a split model and the first stage of a layer split says it, so a second
     //  model loaded in the same process (serverz's model menu) says its own; the Researcher's review of 697b21c)
     if ((tp_on() && opt.tp_rank != 0) || (opt.pp_size > 1 && opt.pp_begin > 0)) return;
+    if (plain)
+      zlog::eprintf("inferzero: experts that neither the GPU's cache nor the RAM tier holds stay in ordinary RAM once "
+                    "read, up to %.1f GiB%s (ARC_XRAM_PLAIN=1)\n", pl / GiB, N > 1 ? " a GPU" : "");
+    else if (plain_sw)
+      zlog::eprintf("inferzero: ARC_XRAM_PLAIN=1 not used: %s\n",
+                    all <= held ? "the GPU's cache and the RAM tier hold every expert"
+                                : "it needs a discrete card, no layer split, no ARC_XBUF=1 and free RAM for the rest");
     const char* how = on ? "reads through the OS file cache" : "reads unbuffered";
     if (forced >= 0)
       zlog::eprintf("inferzero: expert file %s (ARC_XBUF=%d)\n", how, forced);
@@ -743,6 +762,7 @@
       xc_->warm();
       zlog::eprintf("inferzero: cache filled from the SSD: %.2f GB in %.1f s\n", xc_->warm_bytes / 1e9, xc_->warm_ms / 1000);
     }
+    xc_->st.plain.open();
     tier_fit_free_ram();
     zrt::print_memory();
     // (where the staging counts: a discrete card's in host memory, beside the cache; ARC_XSTAGE_VRAM=1 on the card's)
@@ -1299,7 +1319,9 @@
     // (the rate only when reads were timed: the cache's fill at load counts its bytes but not into read_ms, and a
     //  B390 printed "19.59 GB in 0 ms (19587399680000.00 GB/s)", issue #75)
     char rate[48] = "";
-    if (x.read_ms >= 1.0) snprintf(rate, sizeof rate, " (%.2f GB/s)", x.st.bytes_read / 1e6 / x.read_ms);
+    // (nor with ordinary RAM on: read_ms has its copies in it, printed with their own rate below)
+    if (x.read_ms >= 1.0 && !x.st.plain.on())
+      snprintf(rate, sizeof rate, " (%.2f GB/s)", x.st.bytes_read / 1e6 / x.read_ms);
     snprintf(b, sizeof b,
              "experts: generation %llu hits / %llu misses (%.1f %% hit) | prompt %llu cached, %llu read (%llu prefetched) | "
              "SSD %.2f GB in %.0f ms%s",
@@ -1307,6 +1329,15 @@
              (unsigned long long)x.p_hits, (unsigned long long)x.p_reads, (unsigned long long)x.pf_reads,
              x.st.bytes_read / 1e9, x.read_ms, rate);
     std::string r = b;
+    if (x.st.plain.on()) {
+      const PlainTier& p = x.st.plain;
+      char m[224];
+      snprintf(m, sizeof m, " | ordinary RAM %.2f GB, %llu records from it: %.2f GB in %.0f ms (%.2f GB/s), "
+               "kept %.2f GB in %.0f ms (%.2f GB/s)",
+               p.bytes() / 1e9, (unsigned long long)p.hits.load(), p.out.gb(), p.out.ms(), p.out.rate(), p.in.gb(),
+               p.in.ms(), p.in.rate());
+      r += m;
+    }
     if (x.st.ram_bytes()) {
       char m[256];
       snprintf(m, sizeof m, " | RAM tier %.2f GB, %llu records from it", x.st.ram_bytes() / 1e9, (unsigned long long)x.st.ram_hits.load());
@@ -1409,7 +1440,14 @@
     if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
     if (sl) {
-      const int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
+      int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
+      // (more of an expert's rows a work-group, so more of them share the tables' copy and the barrier, within 512
+      //  work-items and 40 KiB of local memory: ARC_W8_ROWS=16 / 32 / 64, else the GPU kind's w8_sl_rows; bit for bit)
+      static const int rows_env = getenv("ARC_W8_ROWS") ? atoi(getenv("ARC_W8_ROWS")) : 0;
+      const int rows = rows_env > 0 ? rows_env : gemm_defaults().w8_sl_rows;
+      if (!sl_rq && (rows == 32 || rows == 64))
+        for (int g = rows / 16; g > 1 && sl_ng == 1; g /= 2)
+          if (N % (16 * g) == 0 && 16 * g * nsb <= 512 && 16 * g * nsb * sb_b <= 40960) sl_ng = g;
       cl_kernel k = kernel("decode", w8dec_grf() + "-DXCACHE -DQT=" + std::to_string(type) + " -DSL_NSB=" +
                                          std::to_string(nsb) +
                                          (sl_ng > 1 ? " -DSL_NG=" + std::to_string(sl_ng) : std::string()) +
