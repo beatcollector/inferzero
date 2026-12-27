@@ -204,6 +204,10 @@ $overrides["VIT_ATTN_XMX"] = "B-series on (Qwen images, 2026-12-18); others to m
 $overrides["VIT_XMX_LANES"] = $hid  # (ARC_VIT_XMX=2's lanes, tests)
 $overrides["INK_SG"] =
   "3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)"
+$overrides["INK_Q16_XMX"] =
+  "the default on 16-lane XMX since 2026-12-27 (Inkling 2 Mini's NVFP4 experts, bit for bit, checked at start), =0 off"
+$overrides["INK_MIX_BATCH"] =
+  "the default on Alchemist and the 140T since 2026-12-27 (bit for bit; a B580 slower), =0 off"
 $overrides["INK_F32_AHEAD"] =
   "on with 16-lane XMX (2026-12-27, a B580 +2 %; bit for bit), off on Alchemist, whose A770 is slower with it"
 $overrides["W8_ROWS"] =

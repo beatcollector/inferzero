@@ -16,6 +16,10 @@
   Two chats beside a 60K prompt: NemoChonk on a B60 and four B50s, longest pause from 24-30 to 6.7 s, the prompt's
   first token from 83 to 90 s; Qwen3.5 9B on a B60, 3.3-4.2 to 1.4 s, and 16 to 24 s. Alone, a prompt is as fast as
   before.
+- **Inkling 2 Mini reads prompts about 5-7 % faster on Arc B-series cards**: its NVFP4 experts now run on XMX. The answers
+  are the same. `ARC_INK_Q16_XMX=0` turns it off.
+- **And about 2 % faster on Arc A-series cards**: its block mixing waits less often. The answers are the same.
+  `ARC_INK_MIX_BATCH=0` turns it off.
 - **Three or more chats at once are answered faster by the server.** Every chat that is generating now shares one pass
   of the GPU, up to eight; before, only two did. In all, Qwen3.5 9B on a Pro B60 goes from 91 to 131 tokens/s with four
   chats and to 157 with six; with four, Qwen3.6 35B goes from 81-83 to 96 on a B580 and from 86 to 113 on an A770, and

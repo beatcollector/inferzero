@@ -219,6 +219,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_inkling.cl` | `ink_kv_store` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mask_logits` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
+| `ops_inkling.cl` | `ink_mix_batch` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix_out` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mix_sums` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_mm_f32` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |

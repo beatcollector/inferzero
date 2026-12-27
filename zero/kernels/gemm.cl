@@ -315,8 +315,9 @@ inline float gemm_situ(float g, float u) {
 #error "TILE_2D / TILE_FSC: the XMX expert tile of layouts 100 / 101"
 #endif
 // (-DTILE_RD64 also for the native Q8_0 form (QTYPE 8, Inkling's per-32 experts), whose load is the same; 2026-12-18)
-#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) && (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0))
-#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8"
+#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) &&                                               \
+                            (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0 || QTYPE == Q8_16))
+#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8 / 9"
 #endif
 // (-DTILE_AHEAD, 2026-12-19, ARC_MOE_TILE_AHEAD: with TILE_RD64, the next step's 8 activation rows read before this
 //  step's DPAS and its scales, across the chunks j and the slot halves mg and into the next superblock (its first

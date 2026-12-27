@@ -402,6 +402,12 @@ struct GpuDefaults {
   // 2 prompt chunks through the shared layer's f32 strategy. Each another sum order: KL-checked
   int ink_f32sg = 1;
   bool ink_f32_ahead = false;  // ... a sub-group an output: its row read ahead and in blocks, as ARC_INK_F32_AHEAD=1
+  // Inkling's NVFP4 experts in prompt chunks (a scale per 16 values, gemm.cl / gemm_x8.cl QTYPE 9) on XMX, as
+  // ARC_INK_Q16_XMX; bit for bit, checked at start
+  bool ink_q16_xmx = false;
+  // Inkling's block mixing in prompt chunks with its sums behind shared barriers (ink_mix_batch), as ARC_INK_MIX_BATCH;
+  // bit for bit
+  bool ink_mix_batch = false;
   // Inkling's small prompt steps with a sub-group a row, as ARC_INK_SG: 1 the row clips and the K / V store, 2 the
   // controllers' gates, 3 both; bit for bit. 0 until a card of the kind measures it (below)
   int ink_sg = 0;
@@ -906,6 +912,12 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  127.7 -> 70.5 / 114.3 -> 67.0 ms, precise 101.7 -> 70.1 / 97.2 -> 67.8 ms. The B-series; Lunar Lake
   //  and Panther Lake by architecture)
   d.hc_upmix_2d = x16 && dpas;
+  // (2026-12-27, bit for bit: Inkling 2 Mini's NVFP4 expert tiles on XMX. A B580's 4K prompt: docs/before-after.md;
+  //  Lunar Lake and Panther Lake by architecture)
+  d.ink_q16_xmx = x16 && dpas;
+  // (2026-12-27, bit for bit: an A770's Inkling 4K prompt, ink_mix 150 -> 90 ms; a B580 99 -> 105, off there. The 140T
+  //  by architecture)
+  d.ink_mix_batch = x8;
   // (Qwen4's one-token mixers in their faster forms since 2026-12-25. The B-series, generation: a B70 +2.0-2.7 %
   //  (#299), a B60 +2.5-3.5 % and a B50 +0.6-1.8 % (#302), a B580 +1.8-2.2 % on Windows (#302) and Linux. Alchemist
   //  with hc_up1's form alone: an A770 +0.2-0.9 %; hc_down1's spills there, -2.1 to -2.9 % (#125). The prompt's mixer

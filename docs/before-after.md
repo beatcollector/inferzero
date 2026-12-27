@@ -174,6 +174,44 @@ That property is what every speed change is held to:
   On today's code, a prompt of about 150,000 characters beside two chats, Linux, off and on (off, on, on, off): Qwen3.5
   9B on an A770, longest pause 7.8-10.6 -> 1.9 s, the prompt's first token 18.7 -> 27.3 s; the 4B on a B580, 7.4-8.3 ->
   1.0 s, 9.7 -> 17.7 s. All 24 texts as alone.
+- **2026-12-27, Inkling 2 Mini's NVFP4 experts on XMX in prompts** (`ARC_INK_Q16_XMX`; `gemm.cl` QTYPE 9, `gemm_x8.cl` on
+  8 lanes). NVFP4 has a scale for every 16 values, and a DPAS sums 32: its tiles stayed on DP4a. Now each 64-value step
+  is four DPAS, each on one half of a 32-value block with the other half's weights zero, at 128 registers. On by default
+  on 16-lane XMX with a start check against DP4a; no memory. The same bits (a B580 and an A770, 2,048 tokens).
+  - The box's B580, UD-IQ4_XS, a 4K code prompt, the kernels' ms, there and back:
+
+    | | DP4a | XMX, 256 registers | XMX, 128 | XMX, 128 | XMX, 256 | DP4a |
+    |---|---|---|---|---|---|---|
+    | gate + up, all experts | 774.9 | 693.9 | 635.9 | 635.8 | 694.7 | 774.8 |
+    | down, all experts | 371.1 | 278.9 | 279.0 | 278.9 | 278.9 | 371.1 |
+
+  - The prompt itself there, 4,096 tokens of code, the best of three warm passes, 8 GB of experts in RAM:
+
+    | | first | second | third |
+    |---|---|---|---|
+    | DP4a, tok/s | 1,256.9 | 1,245.0 | 1,268.0 |
+    | XMX, tok/s | 1,334.7 | 1,333.2 | 1,312.9 |
+
+  - The Arc 140V / 130V and B390 take the same tile at the same 128 registers, by architecture; not measured there.
+  - Off on 8-lane XMX (Alchemist, the 140T / 130T): the same bits, but slower than DP4a. The box's A770, the same prompt,
+    ms, two runs of each XMX form:
+
+    | | DP4a | XMX | XMX, split DPAS |
+    |---|---|---|---|
+    | gate + up, all experts | 676.1 | 2,024 / 2,041 | 1,180.7 / 1,180.6 |
+    | down, all experts | 333.0 | 974 / 986 | 549.0 / 548.8 |
+
+  - Tried and left out: the two scales of 32 values folded into one (`ARC_NVFP4_FOLD=1`, two DPAS a step). KL against
+    f32, exact -> folded: code 0.0101 -> 0.0250 (480 tokens) and 0.0102 -> 0.0130 (2,048), prose 0.0045 both and
+    0.0059 -> 0.0054. One token of code reaches 2.7.
+- **2026-12-27, Inkling 2's block mixing with fewer barriers** (`ARC_INK_MIX_BATCH`, `ink_mix_batch`): up to 15 sums
+  behind one barrier in place of 10 barriers a sum, the same additions in the same order, bit for bit. The default on
+  Alchemist, by architecture on the 140T / 130T; no memory. The box's A770, UD-IQ4_XS, a 4K code prompt:
+  - `ink_mix` 149.6 / 150.1 -> 90.4 ms;
+  - the prompt, warm runs: 1,426.9 / 1,400.2 -> 1,458.7 / 1,428.8 tok/s;
+  - again on the main of 2026-12-27, the best warm pass of each run: 1,428.3 / 1,430.1 -> 1,456.0 / 1,460.4 tok/s (a
+    third run without it, 885 tok/s, was disturbed: its kernels' times were as in the others);
+  - a B580 is slower with it, 99.3 -> 104.6 ms, so it stays off on the B-series.
 - **2026-12-27, every generating chat in one batched step** (`Server::gen_step`, `ARC_BATCH_WAIT_MS`, 20 by default;
   catduckgnaf's PR #324). A step that found another one waiting led at once, so a pass took two chats, however many were
   generating. Now a step without drafts leads when every chat is at one or 8 are, and waits up to 20 ms for the rest. No
