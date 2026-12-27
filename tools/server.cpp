@@ -1031,9 +1031,11 @@ class Server {
     static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
     return slots_.size() > 1 && !off && eng_.batch_ok();
   }
-  // a request drafts only while no other generates: one plain pass for all of them reads the weights once, where drafts
-  // take a pass of each request's own (or of two, 8 rows)
-  bool may_draft() const { return gen_active_ <= 1 || !batching(); }
+  // a request drafts only while at most kDraftChats generate: one plain pass for all of them reads the weights once,
+  // where drafts take a pass of each request's own (or of two, 8 rows). (1: a chat alone; 2: two chats keep drafting,
+  // through verify_batch where the model has it. Which one stays is decided by the cards' timings of two chats)
+  static constexpr int kDraftChats = 1;
+  bool may_draft() const { return gen_active_ <= kDraftChats || !batching(); }
   // the step `me` of the request in slot `slot` (the engine lock held, the slot bound; bound again on return)
   void gen_step(std::unique_lock<std::mutex>& lk, GenStep& me, int slot) {
     const bool can = batching() &&
