@@ -771,6 +771,7 @@
     L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz);
     L.qkv.iq3t = L.z.iq3t = L.qz.iq3t;  // (views of the stack: its layout; rows start at whole pairs)
     L.qkv.host = L.z.host = L.qz.host;  // (and its memory)
+    L.qkv.stack_n = L.z.stack_n = L.qz.N;  // (one token's GEMV: the stack's plan, pair64_rows)
     if (L.qz_ab) {
       const cl_mem va = view(C + Di, nab);
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), nab, E, weight_role(p + "ssm_alpha.weight"), &va);  // (nab % 64 == 0: not padded)

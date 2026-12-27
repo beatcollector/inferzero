@@ -308,7 +308,10 @@
     report(done);  // (the total and the cached part at once: the first piece takes ~22 s on a 125H)
     // --slots: before each piece of the prompt, a waiting request in another slot may take a step (then the engine is
     // bound to this slot and its callbacks set again)
+    bool prompt_ran = false;  // (a call of this prompt ran: its first one waits for nobody's slice)
     auto prompt_turn = [&] {
+      if (prompt_ran) yield_to_steps(lock, my_slot);
+      prompt_ran = true;
       take_turns(lock, my_slot);
       eng_.cancel = client_gone;
     };
@@ -356,6 +359,18 @@
     };
     const bool jit = !eng_.w8_resident && !eng_.w8_jit_chunked;  // (just-in-time weights, layer by layer)
     auto jit_slot_piece = [&] { return std::max<size_t>(eng_.max_chunk, 8192); };
+    // ARC_PROMPT_CALL=N: calls of N tokens (a part of jit_slot_piece) while others generate, so they wait less
+    auto jit_call = [&]() -> size_t {
+      static const int n = getenv("ARC_PROMPT_CALL") ? atoi(getenv("ARC_PROMPT_CALL")) : 0;
+      const bool fits = n >= eng_.max_chunk && n % eng_.max_chunk == 0 && jit_slot_piece() % n == 0;
+      static std::atomic<bool> said{false};
+      if (n > 0 && !fits && !said.exchange(true))
+        LOG_WRN("inferzero: ARC_PROMPT_CALL=%d left out: not a multiple of the chunk (%d) that divides %zu\n", n,
+                eng_.max_chunk, jit_slot_piece());
+      if (n > 0 && fits && gen_active_ > 0) return (size_t)n;
+      // (after shorter calls: up to the next checkpoint's place first)
+      return jit_slot_piece() - (grid.step != 0 ? (done - grid.base) % jit_slot_piece() : 0);
+    };
     // runs P[done, upto); false when cancelled (cached_ then matches the engine again)
     auto feed_tokens = [&](size_t upto) {
       size_t segment_to = 0;  // (the end of the segment that runs; 0: a chunk)
@@ -387,7 +402,7 @@
                 }
               }
             } else {
-              pc.to = slots_.size() > 1 ? std::min(upto, done + jit_slot_piece())
+              pc.to = slots_.size() > 1 ? std::min(upto, done + jit_call())
                                         : prompt_plan::jit_to(done, upto, grid.step);
               if (grid.step > 0 && eng_.ckpt_inside_ok((int)(pc.to - done)))
                 pc.inside = prompt_plan::jit_inside(done, pc.to, (size_t)eng_.max_chunk, (size_t)eng_.prompt_seg_len());
@@ -797,6 +812,7 @@
       ~GenLeave() {
         --s.gen_active_;
         s.gen_cv_.notify_all();
+        s.turn_cv_.notify_all();  // (a prompt that gives way to the steps: none left, yield_to_steps)
       }
     } gen_leave{*this};
     for (int i = 0; i < max_tokens; ++i) {

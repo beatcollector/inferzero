@@ -760,6 +760,22 @@ class Server {
   std::thread tier_filler_;  // (fill_tier_idle)
   std::atomic<bool> tier_stop_{false};
   std::atomic<int> waiting_{0};  // requests waiting for the engine lock (to start, or for their next step)
+  // ARC_PROMPT_YIELD_MS=N: between two calls of a prompt the generating requests get the engine for N ms (0, the
+  // default: one step). Without it two chats beside a 60K prompt stood still for up to 9 s
+  int yielding_ = 0;           // prompts that gave way
+  clk::time_point yield_end_;  // (from here on the next step gives the engine back)
+  void yield_to_steps(std::unique_lock<std::mutex>& lk, int slot) {
+    static const int ms = getenv("ARC_PROMPT_YIELD_MS") ? std::max(0, atoi(getenv("ARC_PROMPT_YIELD_MS"))) : 0;
+    if (ms == 0 || slots_.size() < 2 || gen_active_ == 0) return;
+    ++yielding_;
+    yield_end_ = clk::now() + std::chrono::milliseconds(ms);
+    turn_cv_.wait_until(lk, yield_end_, [&] { return gen_active_ == 0; });
+    --yielding_;
+    ++turns_;
+    turn_cv_.notify_all();
+    slots_[slot].since = clk::now();
+    use_slot(slot);
+  }
   void use_slot(int s) {
     if (s != cur_slot_ || eng_.bound_slot() != s) {  // (the engine can be on another slot after a failed step)
       eng_.bind(s);  // (first: if it throws, the server's fields still match the slot the engine holds)
@@ -801,6 +817,13 @@ class Server {
   }
   // between two steps of a request in `slot`: a request starting, or one whose engine time is behind, goes first
   void take_turns(std::unique_lock<std::mutex>& lk, int slot) {
+    if (yielding_ > 0 && clk::now() >= yield_end_) {  // (a prompt's wait for the steps is over: its next call)
+      const uint64_t t = turns_;
+      turn_cv_.wait_for(lk, std::chrono::seconds(1), [&] { return turns_ != t; });
+      slots_[slot].since = clk::now();
+      use_slot(slot);
+      return;
+    }
     if (slots_.size() < 2 || waiting_ == 0) return;
     SlotSrv& me = slots_[slot];
     const clk::time_point now = clk::now();
@@ -1048,9 +1071,20 @@ class Server {
       gen_wait_.clear();
       gen_cv_.notify_all();
     }
+    // (every generating request in one pass: a step that finds others waiting leads only when all of them are there, or
+    //  as many as answer as they would alone, 8 rows. It waits for the rest up to ARC_BATCH_WAIT_MS, 0 = not at all:
+    //  then each pass took the first two only, and six conversations ran no faster than two)
+    // (drafted steps do not wait: a pass of two, 8 rows, writes no more than two passes in turn on a B580 or an A770,
+    //  and with the wait an A770 wrote up to a quarter less, 2026-12-27)
+    static const int plain_ms = getenv("ARC_BATCH_WAIT_MS") ? std::max(0, atoi(getenv("ARC_BATCH_WAIT_MS"))) : 20;
+    const int wait_ms = me.max_drafts > 0 ? 0 : plain_ms;
+    const size_t full = (size_t)std::clamp(eng_.batch_rows(), 1, 8);
+    bool late = wait_ms == 0;
     for (;;) {
       if (!can) break;
-      if (!gen_wait_.empty()) {  // lead: this step and the waiting ones of the same kind that fit one pass
+      const int missing = gen_active_ - 1 - (int)gen_wait_.size();  // (generating, not at a step yet)
+      if (!gen_wait_.empty() && (late || missing <= 0 || gen_wait_.size() + 1 >= full)) {
+        // lead: this step and the waiting ones of the same kind that fit one pass
         std::vector<GenStep*> st{&me};
         // (drafted steps: only slots whose token and drafts all fit batch_verify_rows() together, each keeping its own
         //  drafts; the others run alone. Two DFlash2 slots (1 + 7 rows each) verify in turn since 2026-12-21, MTP
@@ -1071,9 +1105,12 @@ class Server {
         gen_cv_.notify_all();
         return;
       }
-      if (gen_active_ - (int)gen_wait_.size() <= 1) break;  // nobody else will reach a step: alone
+      if (missing <= 0) break;  // nobody else will reach a step: alone
+      if (late && wait_ms > 0) break;  // (nor in time, e.g. a client that reads no more: it does not hold this one up)
       gen_wait_.push_back(&me);
-      gen_cv_.wait(lk, [&] { return me.done || me.alone || gen_active_ - (int)gen_wait_.size() <= 0; });
+      const auto ready = [&] { return me.done || me.alone || gen_active_ - (int)gen_wait_.size() <= 0; };
+      if (wait_ms > 0) late = !gen_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), ready);
+      else gen_cv_.wait(lk, ready);
       gen_wait_.erase(std::remove(gen_wait_.begin(), gen_wait_.end(), &me), gen_wait_.end());
       use_slot(slot);
       eng_.cancel = nullptr;  // (a prompt step of another request may have set its own)

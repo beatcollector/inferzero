@@ -1859,7 +1859,7 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
 #ifdef HC_UP_OPT
 #if !defined(HC_SHAPE) || defined(HC_F32) || defined(HC_BF16) || HC_SKP != 256 || HC_SLR != 256 || \
     (defined(HC_Q4S) && (HC_RT != 1 || !defined(HC_UPQ)))
-#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S weights (one token quantized here: Q4S too), KP==256, LR==256"
+#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S/Q6S weights (one token quantized here: Q4S too), KP==256, LR==256"
 #endif
   E = HC_SE, HC = HC_SHC, N = HC_SN, KP = HC_SKP, LR = HC_SLR;
   const int li = get_local_id(0), lane = get_sub_group_local_id(), sg = get_sub_group_id();
@@ -1883,6 +1883,19 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   do {                                                                                                   \
     (s) = ((__global const float*)(p))[lane];                                                            \
     (q) = vload4(0, (__global const uint*)((p) + 64 + 16 * lane));                                       \
+  } while (0)
+#define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
+#define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
+#elif defined(HC_Q6S)
+#define HC_UP_SBB 224
+#define HC_UP_LD(p, s, q)                                                                                \
+  do {                                                                                                   \
+    __global const uchar* _p = (p);                                                                      \
+    const float _d = *(__global const float*)_p;                                                         \
+    (s) = _d * (float)((__global const char*)_p)[16 + lane];                                             \
+    const uint3 _q3 = vload3(0, (__global const uint*)(_p + 32 + 12 * lane));                            \
+    const uint _p3[3] = {_q3.x, _q3.y, _q3.z};                                                           \
+    (q) = (uint4)(hc_q6(_p3, 0), hc_q6(_p3, 1), hc_q6(_p3, 2), hc_q6(_p3, 3));                           \
   } while (0)
 #define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
 #define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
@@ -2021,7 +2034,7 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   float m[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) m[r] = 0.0f;
-#if HC_RT > 4
+#if HC_RT > 4 || (defined(HC_Q6S) && HC_RT > 1)
 #pragma unroll 1
 #else
   HC_UNROLL

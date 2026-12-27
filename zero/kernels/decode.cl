@@ -1174,9 +1174,16 @@ __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const
 // then every value is rounded once to its row's scale. The blocks are decoded again for that (without ONE_TOPQ): their
 // words kept over the barrier (64 registers) spilled with 256 registers, ocloc 26.40 bmg-g21. grid (N, K / 256), local
 // (LSZ, K / 256), LSZ dividing N. -DWRES: what that rounding leaves out, in wr, 4 bits a value in steps of 1/14 of the
-// row's scale: a word holds 8 values in order (the DPAS's), -DWRES_DP4A: byte j values j and j + 4
+// row's scale: a word holds 8 values in order (the DPAS's), -DWRES_DP4A: byte j values j and j + 4. -DW8_TSTART: an
+// expert without tokens in the chunk is left as it is (LSZ divides an expert's rows)
 __kernel void decode_w8_one(__global const uchar* raw, int N, int K, __global const uint* tabs, __global uint* wq,
-                            __global uint* wh, __global uint* wr XARGS_W8) {
+                            __global uint* wh, __global uint* wr XARGS_W8 TARGS_W8) {
+#ifdef W8_TSTART
+  {
+    const int ex_id = xe0 + (int)(get_group_id(0) * get_local_size(0)) / xn;
+    if (tstart[ex_id + 1] == tstart[ex_id]) return;
+  }
+#endif
   __local float tops[TOPS_N];  // (a work-group's superblocks)
   const int wgs = get_local_size(0) * get_local_size(1);
 #ifdef GRID_OFF
@@ -1745,6 +1752,12 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #if defined(GEMV_PAIR64) && (QT == Q4_K || (QT == Q5_K && GROWS >= 4)) && !defined(Q2F) && !defined(GU2) && \
     !defined(SPLITK) && !defined(GV_PROBE) && !defined(GEMV_PF) && !defined(GEMV_DB) && !defined(GEMV_DEEP)
 #define PAIR64 1
+#endif
+// (-DMT_PAIR64: gemv_mt's rows with the same step, so that 2-8 rows give the bits one row gets with PAIR64)
+#if defined(PAIR64) || defined(MT_PAIR64)
+#if (QT != Q4_K && QT != Q5_K) || defined(Q2F)
+#error "the 64-value step: Q4_K / Q5_K, one pass"
+#endif
 #define P6_I(x) ((size_t)(x) * M)
 #define P6_BSW ((uint)(BBP / 4))
 #define P6_WIN (4 * BBP / 4)
@@ -1769,6 +1782,32 @@ inline void p6_load(__global const uint* p, __local uint* win) {
 #endif
   sub_group_barrier(CLK_LOCAL_MEM_FENCE);
 }
+// lane half pi's code words of a superblock: q its 32 code bytes, g its fifth bits (Q5_K); low and high nibbles
+#if QT == Q4_K
+#define P6_LO(k) (q.s##k & P6_M4)
+#define P6_HI(k) ((q.s##k >> 4) & P6_M4)
+#else
+#define P6_LO(k) (bitselect((g.s##k >> (2 * pi)) << 4, q.s##k, P6_M4) & 0x1F1F1F1Fu)
+#define P6_HI(k) (bitselect((g.s##k >> (2 * pi)) << 3, q.s##k >> 4, P6_M4) & 0x1F1F1F1Fu)
+#endif
+#define P6_ALL(OP) OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7)
+// the scales and the mins of the lane's two 32-blocks (bytes x and y); a superblock's word h.x holds d and dmin
+// (as words: h the superblock's header, up and sh the lane's half and shift, constant over the loop)
+inline uint p6_scales(uint4 h, bool up, uint sh) {
+  return ((up ? bitselect(h.y >> 2, h.w, P6_M4) : h.y) & P6_M6) >> sh;
+}
+inline uint p6_mins(uint4 h, bool up, uint sh) {
+  return ((up ? bitselect(h.z >> 2, h.w >> 4, P6_M4) : h.z) & P6_M6) >> sh;
+}
+// one superblock's part of a row's sum: the only float math of the step, one row's and several rows' alike
+inline float p6_add(float acc, uint dw, uint s, uint m, float sa0, float sa1, float f0, float f1, int d0, int d1) {
+  const uchar4 sc = as_uchar4(s), mc = as_uchar4(m);
+  const float dd = f16(dw & 0xFFFFu), ddm = f16(dw >> 16);
+  const float t = mad(sa0 * (float)sc.x, (float)d0, sa1 * (float)sc.y * (float)d1);
+  const float u = mad((float)mc.x, f0, (float)mc.y * f1);
+  return mad(dd, t, mad(-ddm, u, acc));
+}
+#ifdef PAIR64
 // (nsb >= 4. A row length that is no multiple of 4 superblocks ends with one window over the row's last four, in which
 //  the lanes of superblocks already done count zero: no read past the row)
 inline void pair64(__global const uchar* raw, int N, int nsbi, int r0, __global const char* aq,
@@ -1793,34 +1832,23 @@ inline void pair64(__global const uchar* raw, int N, int nsbi, int r0, __global 
 #pragma unroll
     for (int r = 0; r < GROWS; ++r) {
       p6_load(rw + (rb[r] + sp * P6_BSW), win);
-#if QT == Q4_K
-#define P6_DOT(k) P6_DOT2(k, q.s##k & P6_M4, (q.s##k >> 4) & P6_M4)
-      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
-#else
-#define P6_DOT(k)                                                                         \
-  {                                                                                       \
-    const uint z = g.s##k >> (2 * pi);                                                    \
-    P6_DOT2(k, bitselect(z << 4, q.s##k, P6_M4) & 0x1F1F1F1Fu, bitselect(z << 3, q.s##k >> 4, P6_M4) & 0x1F1F1F1Fu) \
-  }
+#if QT == Q5_K
       const uint8 g = vload8(0, win + ol + 4), q = vload8(0, win + ol + 12 + 8 * pi);
+#else
+      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
 #endif
       const uint4 h = vload4(0, win + ol);
-#define P6_DOT2(k, WL, WH) d0 += P6_SS(a0.s##k, WL); d1 += P6_SS(a1.s##k, WH);
-      const uint s = ((up ? bitselect(h.y >> 2, h.w, P6_M4) : h.y) & P6_M6) >> sh;
-      const uint m = ((up ? bitselect(h.z >> 2, h.w >> 4, P6_M4) : h.z) & P6_M6) >> sh;
+      const uint sc = p6_scales(h, up, sh), mc = p6_mins(h, up, sh);
       int d0 = 0, d1 = 0;
-      P6_DOT(0) P6_DOT(1) P6_DOT(2) P6_DOT(3) P6_DOT(4) P6_DOT(5) P6_DOT(6) P6_DOT(7)
-      const uchar4 sc = as_uchar4(s), mc = as_uchar4(m);
-      const float dd = f16(h.x & 0xFFFFu), ddm = f16(h.x >> 16);
-      const float t = mad(sa0 * (float)sc.x, (float)d0, sa1 * (float)sc.y * (float)d1);
-      const float u = mad((float)mc.x, f0, (float)mc.y * f1);
-      acc[r] = mad(dd, t, mad(-ddm, u, acc[r]));
-#undef P6_DOT2
+#define P6_DOT(k) d0 += P6_SS(a0.s##k, P6_LO(k)); d1 += P6_SS(a1.s##k, P6_HI(k));
+      P6_ALL(P6_DOT)
 #undef P6_DOT
+      acc[r] = p6_add(acc[r], h.x, sc, mc, sa0, sa1, f0, f1, d0, d1);
     }
   }
 }
 #endif  // (PAIR64)
+#endif  // (PAIR64 || MT_PAIR64)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                    __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
@@ -3009,7 +3037,11 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
 #define MT_SCO(t) ((size_t)min((t), T - 1))
 #define MT_ABO(t) ((size_t)min((t), T - 1))
 #endif
+#ifdef MT_PAIR64
+  __local uint win_all[16][P6_WIN] __attribute__((aligned(16)));  // (the local block writes need it)
+#else
   __local uint win_all[16][WIN_CALLS * 16];
+#endif
   // (win_all holds 16 sub-groups' windows: the launches use work-groups of 256 or 64. A larger group would share
   //  windows, a silent race: it returns instead. Audit 2026-11-12 #7; uniform over the group, before any barrier)
   if (get_num_sub_groups() > 16) return;
@@ -3040,6 +3072,64 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   for (int r = 0; r < GROWS; ++r)
 #pragma unroll
     for (int t = 0; t < TB; ++t) acc[r][t] = 0.0f;
+#ifdef MT_PAIR64
+  // pair64's step for every token (ARC_GEMV_PAIR64; the plan takes it where one token's launch of these rows has it,
+  // K >= 1024): the rows' code words kept, then each token's 64 activations in two halves
+  const uint pi = lane & 3, sl = lane >> 2, ol = sl * P6_BSW, ns = (uint)nsb, sh = 16 * (pi & 1);
+  const bool up = pi >= 2;
+  __global const uint* rw = (__global const uint*)raw;
+  __global const uint* au = (__global const uint*)aq;
+  size_t rb[GROWS];
+#pragma unroll
+  for (int r = 0; r < GROWS; ++r) rb[r] = (size_t)min(sub_group_broadcast(r0, 0) + r, N - 1) * (ns * P6_BSW);
+  for (uint st = 0; st < ns; st += 4) {
+    const uint sp = min(st, ns - 4);
+    const bool has = sp + sl >= st;
+    const uint b0 = 8 * (sp + sl) + 2 * pi, b1 = b0 + 1;
+    uint dw[GROWS], sc[GROWS], mc[GROWS];
+    uint wl[GROWS][8], wh[GROWS][8];
+#pragma unroll
+    for (int r = 0; r < GROWS; ++r) {
+      p6_load(rw + (rb[r] + sp * P6_BSW), win);
+#if QT == Q5_K
+      const uint8 g = vload8(0, win + ol + 4), q = vload8(0, win + ol + 12 + 8 * pi);
+#else
+      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
+#endif
+      const uint4 h = vload4(0, win + ol);
+      dw[r] = h.x, sc[r] = p6_scales(h, up, sh), mc[r] = p6_mins(h, up, sh);
+#define P6_KEEP(k) wl[r][k] = P6_LO(k); wh[r][k] = P6_HI(k);
+      P6_ALL(P6_KEEP)
+#undef P6_KEEP
+    }
+#pragma unroll
+    for (int t = 0; t < TB; ++t) {
+      __global const uint *p0 = au + 8 * b0 + MT_APO(t), *p1 = au + 8 * b1 + MT_APO(t);
+      const size_t so = MT_SCO(t), bo = MT_ABO(t);
+      int d0[GROWS], d1[GROWS];
+      uint4 a0 = vload4(0, p0), a1 = vload4(0, p1);
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+        d0[r] = P6_SS(a0.x, wl[r][0]), d1[r] = P6_SS(a1.x, wh[r][0]);
+        d0[r] += P6_SS(a0.y, wl[r][1]), d1[r] += P6_SS(a1.y, wh[r][1]);
+        d0[r] += P6_SS(a0.z, wl[r][2]), d1[r] += P6_SS(a1.z, wh[r][2]);
+        d0[r] += P6_SS(a0.w, wl[r][3]), d1[r] += P6_SS(a1.w, wh[r][3]);
+      }
+      a0 = vload4(1, p0), a1 = vload4(1, p1);
+      const float sa0 = has ? asc[P6_I(b0) + so] : 0.0f, sa1 = has ? asc[P6_I(b1) + so] : 0.0f;
+      const float f0 = sa0 * (float)((int)(short)absum[P6_I(2 * b0) + bo] + (short)absum[P6_I(2 * b0 + 1) + bo]);
+      const float f1 = sa1 * (float)((int)(short)absum[P6_I(2 * b1) + bo] + (short)absum[P6_I(2 * b1 + 1) + bo]);
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+        d0[r] += P6_SS(a0.x, wl[r][4]), d1[r] += P6_SS(a1.x, wh[r][4]);
+        d0[r] += P6_SS(a0.y, wl[r][5]), d1[r] += P6_SS(a1.y, wh[r][5]);
+        d0[r] += P6_SS(a0.z, wl[r][6]), d1[r] += P6_SS(a1.z, wh[r][6]);
+        d0[r] += P6_SS(a0.w, wl[r][7]), d1[r] += P6_SS(a1.w, wh[r][7]);
+        acc[r][t] = p6_add(acc[r][t], dw[r], sc[r], mc[r], sa0, sa1, f0, f1, d0[r], d1[r]);
+      }
+    }
+  }
+#else
   for (int sp = 0; sp < nsb; sp += 2) {
     const bool has = sp + lane / 8 < nsb;
     const int b = has ? sp * 8 + lane : sp * 8 + lane % 8;
@@ -3106,6 +3196,7 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
       }
     }
   }
+#endif  // (MT_PAIR64)
 #ifdef Q2F
 #pragma unroll
   for (int r = 0; r < GROWS; ++r)
