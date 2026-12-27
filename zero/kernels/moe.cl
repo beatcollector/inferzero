@@ -97,7 +97,7 @@ inline float ds_sp(float g) { return sqrt(g > 20.0f ? g + log1p(exp(-g)) : log1p
 inline float sig_p(float g) { return 1.0f / (1.0f + exp(-g)); }
 #endif
 
-// -DESCALE (Gemma 4): each chosen expert's weight times its scale (escale [NE]), after the normalization
+// -DESCALE (Inkling 2): each chosen expert's weight times its scale (escale [NE]), after the normalization
 #ifdef ESCALE
 #define ESCALE_ARG , __global const float* escale
 #define ESCALE_PASS , escale
@@ -168,8 +168,8 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
     mx = fmax(mx, v[i]);
   }
   mx = sub_group_reduce_max(mx);
-  int sel[NU];
-  float p[NU], sum = 0.0f;
+  float gl = 0.0f;  // lane k: choice k's value and expert
+  int el = 0;
 #pragma unroll
   for (int k = 0; k < NU; ++k) {
     float bv = -INFINITY;
@@ -182,20 +182,22 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
 #pragma unroll
     for (int i = 0; i < NEV; ++i)
       if (i * SG + l == gi) v[i] = -INFINITY;
-    sel[k] = min(gi, NE - 1);  // (as moe_route)
-    p[k] = ROUTE_PK(gv, mx, logits, sel[k]);
-    sum += p[k];
+    if (l == k) gl = gv, el = min(gi, NE - 1);  // (as moe_route)
   }
+  // (2026-12-27: every choice's logit in one read and every scale in another, not one after the other; the weights' sum
+  //  in the choices' order, as moe_route: bit for bit)
+  const float pl = l < NU ? ROUTE_PK(gl, mx, logits, el) : 0.0f;
+  float sum = 0.0f;
 #pragma unroll
-  for (int k = 0; k < NU; ++k)
-    if (l == k) {
-      tiles[1 + 3 * k] = sel[k];
-      tiles[2 + 3 * k] = k;
-      tiles[3 + 3 * k] = 1;
-      stok[k] = 0;
-      swt[k] = ROUTE_W(p[k], sum) ESCALE_MUL(sel[k]);
-      inv[k] = k;
-    }
+  for (int k = 0; k < NU; ++k) sum += sub_group_broadcast(pl, k);
+  if (l < NU) {
+    tiles[1 + 3 * l] = el;
+    tiles[2 + 3 * l] = l;
+    tiles[3 + 3 * l] = 1;
+    stok[l] = 0;
+    swt[l] = ROUTE_W(pl, sum) ESCALE_MUL(el);
+    inv[l] = l;
+  }
   if (l == 0) {
     tiles[0] = NU;
     sgate[0] = SGATE(logits);
@@ -565,18 +567,14 @@ __kernel void moe_quant(__global const float* h, int F, int S, __global char* hq
 #endif
 }
 
-// (two-pass mode) h = gelu_tanh(gate) * up over the first fv columns of n rows of stride F: the gate in h, the up
+// (two-pass mode) h = silu(gate) * up over the first fv columns of n rows of stride F: the gate in h, the up
 // projection in u (moe_rg wrote both in two passes each). grid (F, n).
-__kernel void moe_gelu_mul(__global float* h, __global const float* u, int F, int fv) {
+__kernel void moe_silu_mul(__global float* h, __global const float* u, int F, int fv) {
   const int c = get_global_id(0), r = get_global_id(1);
   if (c >= fv) return;
   const size_t i = (size_t)r * F + c;
   const float g = h[i];
-#ifdef SILU  // (SwiGLU experts: Flash Next's precise mode)
   h[i] = g / (1.0f + exp(-g)) * u[i];
-#else
-  h[i] = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g))) * u[i];
-#endif
 }
 
 // y[slot][N] = weight(slot) * (h[slot] W_down^T) for one tile and 16 columns. grid (N, max_tiles), local (16, 1)

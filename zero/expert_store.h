@@ -19,6 +19,7 @@
 #include "../src/quants.h"
 #include "../src/stop_signal.h"  // (Linux: the thread that receives a stop)
 #include "io_beat.h"
+#include "plain_tier.h"
 #include "tier_free.h"
 #include <algorithm>
 #include <cctype>
@@ -231,6 +232,8 @@ inline void copy_mapped(const GgufFile& f, void* dst, const uint8_t* src, size_t
                            "then start again" + kept);
 }
 
+// An expert record the SSD did not give: the GPU is well, and a later read may work (the load goes on after one)
+struct ExpertReadError : std::runtime_error { using std::runtime_error::runtime_error; };
 struct ExpertStore {
   struct LayerInfo {
     uint32_t type[3] = {};  // gate, up, down GGUF types
@@ -272,8 +275,8 @@ struct ExpertStore {
   static constexpr uint32_t kVersion = 1;
   static constexpr uint64_t kAlign = 4096;
 
-  // matrix i (0 gate, 1 up, 2 down) of a layer's experts: its tensor and the rows of one expert it takes (Gemma 4
-  // keeps gate and up in one tensor, ffn_gate_up_exps: per expert the gate rows, then the up rows; some
+  // matrix i (0 gate, 1 up, 2 down) of a layer's experts: its tensor and the rows of one expert it takes (some
+  // files keep gate and up in one tensor, ffn_gate_up_exps: per expert the gate rows, then the up rows; some
   // models' experts have no gate: a gate of zero rows, typed as the up matrix, so a record is its up and down rows)
   struct Src {
     const GgufTensor* t;
@@ -307,7 +310,7 @@ struct ExpertStore {
   }
 
   // Where the engine keeps a GGUF's expert file `file` (2026-11-09; before, every one went loose into zero\, and a
-  // deleted GGUF's stayed there unnoticed: a Gemma 4 26B's 12.3 GB):
+  // deleted GGUF's stayed there unnoticed: a 26B's 12.3 GB):
   //   a GGUF inside the data folder (%USERPROFILE%\.inferzero\models, zero\models): next to it, so deleting the
   //     model's file or folder is where its expert file is too;
   //   a GGUF elsewhere (the Hugging Face cache, another drive, which the engine does not write into):
@@ -442,7 +445,7 @@ struct ExpertStore {
         const Src m = src(f, prefixes[l], i);
         const GgufTensor& t = *m.t;
         L.type[i] = rec_type(t.type);  // (the record's type: the source's, or Q8_0 for a float one, float_to_q8)
-        // (a 32-value block type whose rows are not whole superblocks, Flash Next's K = 640 and Gemma 4 26B's 704
+        // (a 32-value block type whose rows are not whole superblocks, Flash Next's K = 640
         // down rows, is padded with zero blocks to padded_k: quants.h pad_small_block_rows)
         const uint64_t rows = rec_rows(m.rows, i, down_rows), nsb = (uint64_t)padded_k((int)t.dims[0]) / 256;
         L.part[i] = rows * nsb * (uint64_t)raw_padded_sb_bytes(L.type[i]);
@@ -566,6 +569,13 @@ struct ExpertStore {
       for (size_t i = 0; i < ram_n_; ++i) ram_rec_[i].store(nullptr, std::memory_order_relaxed);
       ram_resv_.assign(ram_n_, nullptr);
     }
+  }
+  // the tier grows by `more` bytes past the pieces it has, at most (0: by none). Returns its size then
+  uint64_t limit_growth(uint64_t more) {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    const uint64_t have = ram_used_ + ram_left_;
+    if (ram_cap_ > have && more < ram_cap_ - have) ram_cap_ = have + more;
+    return ram_cap_;
   }
   // The tier's records for layer l's experts es, taken now on the caller's thread for reads a prefetch thread does
   // next (read() with keep = false then fills these and takes no others). Which records enter the tier then depends
@@ -731,14 +741,15 @@ struct ExpertStore {
   // ---- reads: up to kQD unbuffered reads in flight. dst must be 4 KB aligned (host USM is). set: which of the two
   // sets of read slots (0: the caller's thread, 1: the expert cache's prefetch thread; two threads may read at once).
   // src (out): where the record is now, for the GPU copy: dst, or its place in the RAM tier (to_dst: always dst)
-  struct Req { int layer, expert; void* dst; const void* src = nullptr; };
+  // (home: dst is a record of the tier, read()'s own mark)
+  struct Req { int layer, expert; void* dst; const void* src = nullptr; bool home = false; };
   // keep: records read from the SSD may enter the tier (false: the expert cache's fill at load, ARC_XRAM_FILL=0, so
   // the tier holds what the GPU's cache does not; tier hits are still taken). In complement mode never,
   // whatever keep says
   void read(std::vector<Req>& reqs, int set = 0, bool to_dst = false, bool keep = true) {
     Slot* slots = slots_ + (set ? kQD : 0);
     if (!ram_rec_) {
-      read_ssd(reqs, slots);
+      read_rest(reqs, slots);
       for (Req& r : reqs) r.src = r.dst;
       return;
     }
@@ -762,11 +773,11 @@ struct ExpertStore {
       char* home = nullptr;
       if (m == kPending && ram_resv_[key]) home = ram_resv_[key], ram_resv_[key] = nullptr;
       else if (!m && keep && !comp_) home = ram_take(slot, layers[r.layer].rec);
-      todo.push_back({r.layer, r.expert, home ? home : r.dst});
+      todo.push_back({r.layer, r.expert, home ? home : r.dst, nullptr, home != nullptr});
       at.push_back(i);
     }
     try {
-      read_ssd(todo, slots);
+      read_rest(todo, slots);
     } catch (...) {
       for (const Req& t : todo) {  // (records not read: their reserved slots free again, the memory stays unused)
         std::atomic<char*>& slot = ram_rec_[(size_t)t.layer * n_expert + t.expert];
@@ -785,6 +796,31 @@ struct ExpertStore {
       if (!r.src) r.src = r.dst;
     }
     for (Req& r : reqs) if (to_dst || !r.src) r.src = r.dst;
+  }
+  // Experts (layer, expert) read from the SSD into new records of the tier, for no request (XCache::tier_idle_step; on
+  // the caller's read slots, so never beside a read() with set 0). Returns how many of them, from the first, the tier
+  // holds after it (or another call reads now): fewer than asked when it takes no more. A failed read throws, and none
+  // of this call's records is published.
+  size_t tier_add(const std::vector<std::pair<int, int>>& ex) {
+    if (!ram_rec_ || comp_) return 0;
+    std::vector<Req> todo;
+    size_t n = 0;
+    for (; n < ex.size(); ++n) {
+      std::atomic<char*>& slot = ram_rec_[(size_t)ex[n].first * n_expert + ex[n].second];
+      if (slot.load(std::memory_order_acquire)) continue;
+      char* home = ram_take(slot, layers[ex[n].first].rec);
+      if (home) todo.push_back({ex[n].first, ex[n].second, home});
+      else if (!slot.load(std::memory_order_acquire)) break;  // (full, or no more pinned memory)
+    }
+    auto slot_of = [&](const Req& r) -> std::atomic<char*>& { return ram_rec_[(size_t)r.layer * n_expert + r.expert]; };
+    try {
+      read_ssd(todo, slots_);
+    } catch (...) {
+      for (const Req& r : todo) slot_of(r).store(nullptr, std::memory_order_release);  // (the memory stays unused)
+      throw;
+    }
+    for (const Req& r : todo) slot_of(r).store((char*)r.dst, std::memory_order_release);
+    return n;
   }
 
  private:
@@ -833,20 +869,51 @@ struct ExpertStore {
   std::vector<Req> ram_todo_[2];
   std::vector<size_t> ram_at_[2];
 
+  // the records the tier does not hold: from ordinary RAM where they are there (ARC_XRAM_PLAIN), the others from the
+  // file, and then into ordinary RAM too, but for those read into the tier itself
+  void read_rest(const std::vector<Req>& reqs, Slot* slots) {
+    if (!plain.on()) return read_ssd(reqs, slots);
+    std::vector<Req> file;
+    std::vector<PlainTier::Copy> c;
+    for (const Req& r : reqs)
+      if (const char* p = plain.find((size_t)r.layer * n_expert + r.expert))
+        c.push_back({r.dst, p, layers[r.layer].rec});
+      else
+        file.push_back(r);
+    plain.copy(c, plain.out);
+    plain.hits += c.size();
+    read_ssd(file, slots);
+    c.clear();
+    std::vector<std::pair<size_t, char*>> made;
+    for (const Req& r : file) {
+      const size_t key = (size_t)r.layer * n_expert + r.expert, rec = layers[r.layer].rec;
+      if (char* p = r.home ? nullptr : plain.take(key, rec)) c.push_back({p, r.dst, rec}), made.push_back({key, p});
+    }
+    plain.copy(c, plain.in);
+    for (const auto& m : made) plain.publish(m.first, m.second);
+  }
   void read_ssd(const std::vector<Req>& reqs, Slot* slots) {
     if (reqs.empty()) return;
     size_t next = 0, done = 0;
     int busy = 0;
+    size_t of[2 * kQD] = {};  // (slot -> the request it reads)
     auto issue = [&](int s) {
-      const Req& r = reqs[next++];
-      const LayerInfo& L = layers[r.layer];
-      const uint64_t o = L.off + (uint64_t)r.expert * L.rec;
       Slot& sl = slots[s];
-      if (!af_.start(sl.id, r.dst, (uint32_t)L.rec, o))
-        throw std::runtime_error("expert read failed (" + std::to_string(af_.error(sl.id)) + ")");
-      sl.busy = true;
-      ++busy;
-      bytes_read += L.rec;
+      while (next < reqs.size()) {
+        const Req& r = reqs[of[s] = next++];
+        const LayerInfo& L = layers[r.layer];
+        const uint64_t o = L.off + (uint64_t)r.expert * L.rec;
+        if (af_.start(sl.id, r.dst, (uint32_t)L.rec, o)) {
+          sl.busy = true;
+          ++busy;
+          bytes_read += L.rec;
+          return;
+        }
+        const std::string why = "expert read failed (" + std::to_string(af_.error(sl.id)) + ")";
+        if (!zero_failed) throw ExpertReadError(why);
+        zero_record(r, why);  // (the slot takes the next request)
+        ++done;
+      }
     };
     try {
       for (int s = 0; s < kQD && next < reqs.size(); ++s) issue(s);
@@ -854,9 +921,12 @@ struct ExpertStore {
         int ids[kQD], map[kQD], n = 0;
         for (int s = 0; s < kQD; ++s) if (slots[s].busy) ids[n] = slots[s].id, map[n++] = s;
         const int w = af_.wait_any(ids, n);
-        if (w < 0) throw std::runtime_error("expert read: wait failed (" + std::to_string(af_.error()) + ")");
+        if (w < 0) throw ExpertReadError("expert read: wait failed (" + std::to_string(af_.error()) + ")");
         const int s = map[w];
-        if (!af_.finish(slots[s].id)) throw std::runtime_error("expert read failed");
+        if (!af_.finish(slots[s].id)) {
+          if (!zero_failed) throw ExpertReadError("expert read failed");
+          zero_record(reqs[of[s]], "expert read failed");
+        }
         slots[s].busy = false;
         --busy;
         ++done;
@@ -875,9 +945,38 @@ struct ExpertStore {
     }
     reads += reqs.size();
   }
+  void zero_record(const Req& r, const std::string& why) {
+    memset(r.dst, 0, layers[r.layer].rec);
+    std::lock_guard<std::mutex> g(zero_mu_);
+    if (zeroed_.empty()) zero_why_ = why;
+    zeroed_.push_back((size_t)r.layer * n_expert + r.expert);
+  }
+  std::mutex zero_mu_;           // (the caller's reads and the prefetch thread's)
+  std::vector<size_t> zeroed_;   // (keys of the records zeroed instead of read)
+  std::string zero_why_;
 
  public:
+  // A split model's warm-up (Engine::warm_reads): a failed read leaves a record of zeros and does not throw, so every
+  // GPU runs the whole pass and the split stays in step. Zeros, not the bytes that were there: those can give NaN,
+  // and the router then picks experts out of range. The texts of such a pass mean nothing: its caller drops them, and
+  // XCache::forget() what the cache and the tier hold. Set and cleared with no read running
+  std::atomic<bool> zero_failed{false};
+  // the records zeroed since the last call: how many, and the first one's error. The ones the tier published (not
+  // complement mode: a tier record there is read from the SSD) leave it, their memory unused, as after a failed read
+  size_t take_zeroed(std::string& why) {
+    std::vector<size_t> keys;
+    {
+      std::lock_guard<std::mutex> g(zero_mu_);
+      keys.swap(zeroed_);
+      why.swap(zero_why_);
+      zero_why_.clear();
+    }
+    if (ram_rec_ && !comp_)
+      for (size_t k : keys) ram_rec_[k].store(nullptr, std::memory_order_release);
+    return keys.size();
+  }
   std::atomic<uint64_t> reads{0}, bytes_read{0};
+  PlainTier plain;  // (experts in ordinary RAM, ARC_XRAM_PLAIN: read_rest)
 
  private:
   static constexpr int kQD = 16;
@@ -1136,7 +1235,7 @@ struct ExpertStore {
       uint8_t* buf = bb.p;
       if (!buf) throw std::runtime_error("out of memory writing the expert file");
       // ---- (2026-11-19) a batch's source rows read in order before the threads convert them. A batch's G experts
-      //      are one contiguous range of rows in each expert tensor (gate, up, down; Gemma 4's gate_up holds both
+      //      are one contiguous range of rows in each expert tensor (gate, up, down; a gate_up tensor holds both
       //      halves of each expert), so the source is read as up to three large ranges a batch: big sequential
       //      reads, where the threads reading the mapping themselves made ~3 x G small scattered ones (an external
       //      USB disk ran at ~17 MB/s, and hung under them). The next batch's ranges are prefetched while this one

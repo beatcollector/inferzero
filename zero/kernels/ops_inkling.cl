@@ -1348,6 +1348,8 @@ __kernel void ink_take(__global const float* src, int nq, int j, __global float*
 // the GPU nearly idle: 24 / 128 work-items each running 2,304 multiply-adds in a row. grid: N T 16 (rounded up to the
 // work-group), local 64
 // (-DMROUTE, the router's one token: the experts' routing after the logits, moe.cl's mroute block in front)
+// (-DINK_F32_AHEAD, 2026-12-27: the whole row and its input asked for before the loop, which then waits for memory once
+//  and not once a step; and block reads, where a lane gets the same every 16th value. The same sum bit for bit)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void ink_mm_f32_sg(__global const float* W, __global const float* x, __global float* y, int N, int K,
                             int T MR_ARG) {
@@ -1358,14 +1360,43 @@ __kernel void ink_mm_f32_sg(__global const float* W, __global const float* x, __
   __global const float* xr = x + (size_t)t * K;
   float acc = 0.0f;
   int k = lane;
+#if defined(INK_F32_AHEAD) && defined(cl_intel_subgroup_buffer_prefetch)
+#pragma unroll 4
+  for (int p = 0; p + 128 <= K; p += 128) {
+    intel_sub_group_block_prefetch_ui8((__global const uint*)(w + p));
+    intel_sub_group_block_prefetch_ui8((__global const uint*)(xr + p));
+  }
+#endif
   // (2026-12-12: 16 steps' loads issued before their multiply-adds, which stay in the same order: the same sum bit for
   //  bit. One load at a time was the time: ~60 us a launch on an A770 for its 24 or 128 outputs; 8 steps: 18 us)
   for (; k + 15 * 16 < K; k += 16 * 16) {
+#ifdef INK_F32_AHEAD
+    __global const uint* wb = (__global const uint*)(w + (k - lane));
+    __global const uint* xb = (__global const uint*)(xr + (k - lane));
+    float8 wv[2], xv[2];
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      wv[h] = as_float8(intel_sub_group_block_read8(wb + h * 128));
+      xv[h] = as_float8(intel_sub_group_block_read8(xb + h * 128));
+    }
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      acc += wv[h].s0 * xv[h].s0;
+      acc += wv[h].s1 * xv[h].s1;
+      acc += wv[h].s2 * xv[h].s2;
+      acc += wv[h].s3 * xv[h].s3;
+      acc += wv[h].s4 * xv[h].s4;
+      acc += wv[h].s5 * xv[h].s5;
+      acc += wv[h].s6 * xv[h].s6;
+      acc += wv[h].s7 * xv[h].s7;
+    }
+#else
     float wv[16], xv[16];
 #pragma unroll
     for (int u = 0; u < 16; ++u) wv[u] = w[k + u * 16], xv[u] = xr[k + u * 16];
 #pragma unroll
     for (int u = 0; u < 16; ++u) acc += wv[u] * xv[u];
+#endif
   }
   for (; k < K; k += 16) acc += w[k] * xr[k];
   acc = sub_group_reduce_add(acc);

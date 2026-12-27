@@ -10,15 +10,16 @@
 // head before the gate. Both work on 16 values per lane, lane holding dims 16 lane + i: the 4 bits of i in
 // registers, the 4 bits of the lane by shuffles (rot.cl's scheme, its own copy here since rot.cl is built only for H8).
 // Qwen's int8 attention only: one scale a row (SB 1) and 256-dim heads (checked again after HD's default below).
-// -DQK8R (ARC_KV_QK8R, Nanbeige4.3's default; attn_prep alone): q and K rotated by the same R after RoPE and kept in
-// int8, in the blocks every reader already takes: q . K stays the same, nothing to undo. Heads of 64, 128 or 256 dims.
-// H without its factor 1 / sqrt(HD), which is no power of two at 128: q's scale takes both rows' factors, 1 / HD.
-#if defined(V4R) || defined(QK8R)
+// -DV8R (ARC_KV_V8R; attn_prep and the gate alone): V rotated the same way and kept in int8, in the blocks
+// every V reader already takes. Heads of 64, 128 or 256 dims. H without its factor 1 / sqrt(HD), which is no power of
+// two at 128: the row's scale takes both factors, 1 / HD, and the gate applies D H alone. -DQK8R (attn_prep alone): q
+// and K rotated by the same R after RoPE, q's scale with the 1 / HD: q . K stays the same, nothing to undo.
+#if defined(V4R) || defined(V8R) || defined(QK8R)
 #if SB != 1
-#error "V4R, QK8R: one scale block a row (SB 1) only"
+#error "V4R, V8R, QK8R: one scale block a row (SB 1) only"
 #endif
-#if defined(V4R) && defined(QK8R)
-#error "V4R and QK8R: one or the other"
+#if defined(V4R) && (defined(V8R) || defined(QK8R))
+#error "V4R and V8R / QK8R: one or the other"
 #endif
 
 // the fixed signs: bit i of v4r_dneg[lane] set = dim 16 lane + i takes -1 (the top bit of an integer hash of the dim,
@@ -74,7 +75,7 @@ KVR_WHT_DEF(v4r_wht, 16, 16)
 
 // RoPE angles for attn_prep -DROPE_TAB (the engine's ARC_ROPE_TAB): a pass's rows pos0 .. pos0 + M - 1, once for all
 // its layers. rt[m] = the n_half cosines, then the n_half sines of theta = pos * theta_scale^i, the expressions
-// attn_prep computes without the table, so its results are bit for bit the same. Not Gemma's rope_table
+// attn_prep computes without the table, so its results are bit for bit the same. Not the float attention's rope_table
 // (ops_attn_g.cl): that one computes base^(-2i/hd), as attn_prep_g does, which rounds differently, and stores each
 // cosine next to its sine. grid (n_half, M)
 __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta_scale) {
@@ -131,12 +132,9 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 #if PREP_HD != 256 && defined(V4R)
 #error "attn_prep: V4R is for 256-dim heads"
 #endif
-#ifdef QK8R
+#if defined(V8R) || defined(QK8R)
 #if PREP_HD != 64 && PREP_HD != 128 && PREP_HD != 256
-#error "attn_prep: QK8R at heads of 64, 128 or 256 dims"
-#endif
-#ifdef KV8_RING
-#error "attn_prep: QK8R without the decode's f16 ring, whose rows are not rotated"
+#error "attn_prep: V8R / QK8R at heads of 64, 128 or 256 dims"
 #endif
 KVR_WHT_DEF(kvr_wht_row, PREP_VPL, 16)
 // H D of a head's values, PREP_VPL a lane
@@ -272,6 +270,16 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #else
   const int slot = pos;
 #endif
+#ifdef V8R
+  // (V's row rotated once, for the int8 blocks and the f16 ring: H D v. K's ring rows and their f32 q are a pair of
+  //  their own, not rotated)
+  float vr[PREP_VPL];
+  if (!isq) {
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) vr[i] = vs[i];
+    kvr_rotate(vr, lane);
+  }
+#endif
 #ifdef KV8_RING
   // (f16 K/V ring of KV8_RING tokens for decode attention; f32 q rows for up to 16 decode rows, DFlash2's verification
   // (dec_rows_max); a chunk longer than the ring keeps its last KV8_RING tokens, whose positions then map to distinct
@@ -285,7 +293,14 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
     __global half* kd = kc + ((size_t)kvh * KV8_RING + rslot) * PREP_HD + PREP_VPL * lane;
     __global half* vd = vc + ((size_t)kvh * KV8_RING + rslot) * PREP_HD + PREP_VPL * lane;
 #pragma unroll
-    for (int i = 0; i < PREP_VPL; ++i) { vstore_half(v[i], i, kd); vstore_half(vs[i], i, vd); }
+    for (int i = 0; i < PREP_VPL; ++i) {
+      vstore_half(v[i], i, kd);
+#ifdef V8R
+      vstore_half(vr[i] * (1.0f / PREP_HD), i, vd);  // (as the int8 rows read back: the gate undoes both alike)
+#else
+      vstore_half(vs[i], i, vd);
+#endif
+    }
   }
 #endif
   if (f32_attn) {  // f32 q and f16 K/V rows for attn_fa
@@ -402,12 +417,19 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #else
   float vv[PREP_VPL], vmax = 0.0f;
 #pragma unroll
+#ifdef V8R
+  for (int i = 0; i < PREP_VPL; ++i) vv[i] = vr[i];
+#else
   for (int i = 0; i < PREP_VPL; ++i) vv[i] = vs[i];
+#endif
 #pragma unroll
   for (int i = 0; i < PREP_VPL; ++i) vmax = fmax(vmax, fabs(vv[i]));
 #pragma unroll
   for (int o = 1; o < 16 / SB; o <<= 1) vmax = fmax(vmax, intel_sub_group_shuffle_xor(vmax, o));
   inv = vmax > 0.0f ? 127.0f / vmax : 0.0f;
+#ifdef V8R
+  vmax /= PREP_HD;  // (R's 1 / sqrt(PREP_HD) and that of its inverse, which the gate leaves out; exact)
+#endif
 #ifdef KV_BLK
   if (whole) {
     uint pv[PREP_VPL / 4] = {0};
@@ -777,12 +799,20 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
 // GATE_ATT: a sub-group's 16 attention values a lane (one head; lane = dims d + i, d = 16 lane) from the float16 aa.
 // With -DV4R the output is rotated as V was stored (attn_prep): R^-1 = D H / 16 brings it back, once a head and row,
 // before the gate (every route's o_ ends here: attn_q8 / ps / fx, the decode kernels through attn_combine, QSA).
+// -DV8R the same over the GATE_HD / 16 lanes of a head, D H alone (its factor is in V's scales)
 #ifdef V4R
 #define GATE_ATT(av, aa, d)                                                             \
   float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf}; \
   v4r_wht(av);                                                                          \
   const uint neg_ = v4r_dneg[(d) / 16];                                                 \
   _Pragma("unroll") for (int i_ = 0; i_ < 16; ++i_) av[i_] = v4r_sign(av[i_] * 0.0625f, neg_, i_);
+#elif defined(V8R)
+#define GATE_ATT(av, aa, d)                                                             \
+  float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, \
+                  aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf}; \
+  kvr_wht_head(av);                                                                     \
+  const uint neg_ = v4r_dneg[(d) / 16];                                                 \
+  _Pragma("unroll") for (int i_ = 0; i_ < 16; ++i_) av[i_] = v4r_sign(av[i_], neg_, i_);
 #else
 #define GATE_ATT(av, aa, d)                                                             \
   const float av[16] = {aa.s0, aa.s1, aa.s2, aa.s3, aa.s4, aa.s5, aa.s6, aa.s7, aa.s8, aa.s9, aa.sa, aa.sb, aa.sc, aa.sd, aa.se, aa.sf};
@@ -801,6 +831,12 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
 #endif
 #if defined(V4R) && GATE_HD != 256
 #error "V4R: 256-dim heads only"
+#endif
+#ifdef V8R
+#if GATE_HD != 64 && GATE_HD != 128 && GATE_HD != 256
+#error "V8R: heads of 64, 128 or 256 dims"
+#endif
+KVR_WHT_DEF(kvr_wht_head, 16, GATE_HD / 16)
 #endif
 // a lane's 16 gated values into v (dims d.. of head h, `base` in token m's row of K), for the two kernels below
 #ifdef GATE_NONE
@@ -846,7 +882,7 @@ __kernel void attn_gate_quant(__global const float* att, __global const float* q
 }
 #ifdef H8NORM
 // ---- attn_gate_quant and h8.cl's h8r_act in one kernel (ARC_H8_OUT=1), as ops.cl gated_norm_h8r: the values and
-// int8 rows unchanged, the row rotated in local memory (h8n_rotate). grid (256, M), local (256, 1)
+// int8 rows unchanged, the row rotated in local memory (h8n_rotate). grid and local as gated_norm_h8r's
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv, int ldq, int K, int M, int M_valid,
                             __global char* aq, __global float* asc, __global ushort* absum, int act32,
@@ -940,8 +976,8 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
 // (P's packing, its quantization, the online softmax's step and exp2: the shared tile functions, kernels/gemm/tile.h.cl,
 //  the ops part in front of this one)
 // Scales: q [row][head][SB], K and V [cache block][SB][16 keys], SB scale blocks per row (-DSB): 1 = one per row
-// (Qwen), KC = one per 64-dim block (Gemma 4, whose V rows have a few large dims that a per-row scale would let
-// swamp the rest). The GEMM-like loops always go over the KC 64-dim chunks of a row.
+// (Qwen), KC = one per 64-dim block (the precise KV8 cache: a row with a few large dims, which a per-row scale would
+// let swamp the rest). The GEMM-like loops always go over the KC 64-dim chunks of a row.
 // Scores of a 16-key tile for HS q heads (lane = key): int8 DP4a sums scaled by q and K scales -> sacc.
 // KW_EXPR reads K word w of chunk c for this lane's key; sob = scale index of (tile, block 0, this lane).
 #if SB == 1 && HS >= 4

@@ -1,9 +1,9 @@
 // A part of class Engine (zero/engine.h), included inside the class body by zero/gemm/layer.h: the W8 tile strategy of
 // prompt chunks (docs/design-shared-gemm.md 3.3 `tile_dp4a`, `tile_xmx16`, `tile_xmx8`; docs/design-qwen4.md section 2
-// item 2): the column groups switch (tile_cg_for, from zero/xe2/engine_xe2.h), the planner's pick of the tile's values
+// item 2): the column groups switch (tile_cg_for, from zero/gemm/switches.h), the planner's pick of the tile's values
 // (plan_tile, into gemm::TileParams) and the route function that only reads them (mm_tile). Moved unchanged from
-// zero/engine.h, zero/gemm/layer.h and zero/xe2/engine_xe2.h (2026-12-05), bit for bit. The H8 GEMM keeps its own
-// files (zero/engine_h8.h, zero/xe2/engine_xw.h), the f16 GEMM its own (x16_matmul, zero/xe2/engine_xe2.h).
+// zero/engine.h, zero/gemm/layer.h and zero/gemm/switches.h (2026-12-05), bit for bit. The H8 GEMM keeps its own
+// files (zero/engine_h8.h, zero/gemm/strategies/h8_wide.h), the f16 GEMM its own (x16_matmul, zero/gemm/switches.h).
 // ARC_GEMM_CG=2 / 4: 16-column groups per work-group of the prompt GEMM (a matrix whose column groups it does not
 // divide keeps 1)
 int tile_cg_for(int N) const {
@@ -51,7 +51,7 @@ void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams
   const int nsb = w.K / 256;
   t.splits = acc != 2 && w.K > 8192 && sk_sb > 0 ? (nsb + sk_sb - 1) / sk_sb : 1;
   t.rgroup = rg_env > 0 ? rg_env : gd.tile_rgroup;
-  // (the wide 8-lane XMX tile where it passed its check for this layout: zero/xe2/engine_w8x.h)
+  // (the wide 8-lane XMX tile where it passed its check for this layout: w8_wide.h)
   if (!pt) w8x_shape(w.gemm_qtype, act32, w.N, w.K, Mp, t);
   t.wgy = 1;
   if (t.tm > 0 && Mp % t.tm == 0)  // (a shape the tile does not cover: mm_tile throws before any launch)
@@ -120,7 +120,7 @@ void mm_tile(const char* name, const GpuWeight& w, const gemm::TileParams& t, in
   const GemmRouteScope rs(*this, gemm::Route::Tile);  // (its W8 form's decode too; X16 below in a scope of its own)
   cl_mem wq, wh;
   w8_form(name, w, wq, wh);
-  if (x16_) {  // (zero/xe2/engine_xe2.h)
+  if (x16_) {  // (zero/gemm/switches.h)
     const GemmRouteScope rx(*this, gemm::Route::X16);
     if (x16_matmul(name, w, wq, wh, Mp, C, ldc, c_off, a, act32)) return;
   }

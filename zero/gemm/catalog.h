@@ -1,6 +1,6 @@
 // The catalogs, one per GPU kind (design 3.5; plan item 4): Phase 1's are today's routes as they stand, each with the
 // kernels it can build on that kind. Today's code still decides between them (matmul1, layer_moe and the switches in
-// zero/xe2/engine_xe2.h), unchanged; the catalog is the inventory the layer checks a route against and keeps each
+// zero/gemm/switches.h), unchanged; the catalog is the inventory the layer checks a route against and keeps each
 // form's spill record in (branch 5), and the place Phase 2's per-kind strategies, parameters and measurements go.
 // A route a kind cannot build (an XMX kernel on a GPU without XMX) has no entry there.
 #pragma once
@@ -53,7 +53,7 @@ constexpr uint32_t kDense = op_bit(OpKind::Dense), kGateUp = op_bit(OpKind::Gate
   {Route::ExpertSmall, "decode_moe.cl moe_gateup_q, moe_down_q", kExperts, TAny},                                      \
   {Route::ExpertTile, "moe.cl moe_gateup, moe_down (GSQ experts)", kExperts, TAny},                                    \
   {Route::ExpertCpu, "the CPU (zero/cpu/engine_xcpu.h)", kExperts, TAny},                                              \
-  {Route::F32, "decode.cl gemv_bf16, gemv_f32; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32", kF32, TAny},       \
+  {Route::F32, "decode.cl gemv_bf16; ops_flashnext.cl hc_gemm_f32; Inkling's ink_mm_f32", kF32, TAny},       \
   {Route::VitF16, "ops_vit.cl vit_gemm_f16; on XMX vit_x.cl vit_gemm_x", kF16, TAny},                                  \
   {Route::AttnQ8, "ops_attn.cl attn_q8 (DP4a; -DQSA with sparse masks)", kAttn, TChunk},                               \
   {Route::AttnPs, "ops_attn.cl attn_ps", kAttn, TChunk},                                                               \
@@ -137,7 +137,7 @@ inline const Entry kXe2HPG[] = {
     {Route::AttnFx, "attn_fx.cl attn_fx", kAttn, TChunk},
     {Route::AttnFxq, "attn_fxq.cl attn_fxq", kAttn, TChunk},
 };
-// ---- Xe-HPC: Data Center GPU Max (16-lane XMX; presets only, zero/xe2/engine_xe2.h xehpc_on)
+// ---- Xe-HPC: Data Center GPU Max (16-lane XMX; presets only, zero/gemm/switches.h xehpc_on)
 inline const Entry kXeHPC[] = {
     GEMM_COMMON_ENTRIES,
     {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},

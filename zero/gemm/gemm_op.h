@@ -39,11 +39,11 @@ enum class Route : int {
   X16,          // x16_matmul: the f16 XMX GEMM (gemm_x16.cl, ARC_X16)
   Tile,         // matmul1, T > 8: gemm_kernel (gemm.cl DP4a or -DXMX, gemm_x8.cl on 8-lane XMX) on the W8 form
   ExpertSmall,  // layer_moe: the per-tile expert kernels (decode_moe.cl moe_gateup_q / moe_down_q)
-  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/xe2/engine_moe_xw.h)
+  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/gemm/strategies/expert_x.h)
   ExpertGemm,   // moe_gemm: decode_w8 then gemm.cl -DMOE_TILES (gemm_x8.cl on 8-lane XMX)
   ExpertTile,   // layer_moe, GSQ experts (not moe_std): moe.cl moe_gateup / moe_down over the tiles
   ExpertCpu,    // xcpu_run: expert-cache misses computed by the CPU (ARC_XCPU)
-  F32,          // gemv_bf16 / gemv_f32 / hc_gemm_f32 / ink_mm_f32
+  F32,          // gemv_bf16 / hc_gemm_f32 / ink_mm_f32
   VitF16,       // the vision / audio encoders on f16 rows: ops_vit.cl vit_gemm_f16, vit_x.cl vit_gemm_x (XMX)
   // (the attention routes, gemm::AttnRoute's: zero/gemm/attn_plan.h, the Qwen models' attention)
   AttnQ8,       // attn_q8 (ops_attn.cl, DP4a; with Flash Next / Qwen4's sparse masks -DQSA)
@@ -141,7 +141,7 @@ struct MtSplit {
 // a prompt chunk's GEMM on the W8 form (gemm.cl, gemm_x8.cl)
 struct TileParams {
   int form = -1;   // -1 the GPU's default (DP4a, or XMX where on); the 140T preset: 1 XMX 32-token, 0 DP4a 16-token;
-                   // 2 the wide 8-lane XMX tile (gemm_w8x.cl, zero/xe2/engine_w8x.h)
+                   // 2 the wide 8-lane XMX tile (gemm_w8x.cl, strategies/w8_wide.h)
   int tm = 16;     // tokens a tile
   int cg = 1;      // 16-column groups a work-group (ARC_GEMM_CG); form 2: a sub-group
   int splits = 1;  // split-K pieces (ARC_GEMM_SPLIT: ~17 superblocks a piece over K > 8192)

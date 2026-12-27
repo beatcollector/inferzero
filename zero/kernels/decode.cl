@@ -1451,8 +1451,8 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
 #else
   const uint* aux = tabs;
 #endif
-  __local uint sl[16 * SL_NSB * BBP / 4];
-  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16;
+  __local uint sl[SL_NG * 16 * SL_NSB * BBP / 4];
+  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16 * SL_NG;
   {
 #ifdef XCACHE
     __global const uint* src = (__global const uint*)XROW(raw, xoff, xe0 + n0 / xn, 0, n0 % xn, 0);
@@ -1462,11 +1462,16 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
     // (16 bytes a work-item and step, 2026-12-20: the copy of 4 bytes ran the laptop's 125H at ~63 % of its bandwidth,
     //  Qwen4 fast's IQ4_XS gate / up 708 ms of a 4K prompt; 16 bytes 524 ms, the same words. The group's 16 rows are
     //  16 x SL_NSB x BBP bytes, a multiple of 16)
-    for (int i = lid; i < SL_NSB * BBP; i += 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
+    for (int i = lid; i < SL_NG * SL_NSB * BBP; i += SL_NG * 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#if SL_NG > 1  // (SL_NG blocks of 16 rows a work-group: the block rb's rows start at n0 + 16 * rb)
+  const int lane = lid % 16, s = lid / 16 % SL_NSB, rb = lid / (16 * SL_NSB), n = n0 + 16 * rb + lane, g = n / GL;
+  const uchar* p = (const uchar*)(sl + ((16 * rb + lane) * nsb + s) * (BBP / 4));
+#else
   const int lane = lid % 16, s = lid / 16, n = n0 + lane, g = n / GL;
   const uchar* p = (const uchar*)(sl + (lane * nsb + s) * (BBP / 4));
+#endif
   __global uint* hd = wh + ((size_t)g * nsb + s) * HSTR * GL;
   uint scw[4] = {0, 0, 0, 0};
   float d0 = 0.0f;
@@ -1513,7 +1518,7 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
 #ifndef GROWS
 #define GROWS 4
 #endif
-// -DSOFTCAP=c (output head of Gemma): results are soft-capped, c * tanh(v / c)
+// -DSOFTCAP=c (an output head with a logit softcap: Muse Glimmer): results are soft-capped, c * tanh(v / c)
 #ifdef SOFTCAP
 #define HEAD_OUT(v) (SOFTCAP * tanh((v) * (1.0f / SOFTCAP)))
 #else
@@ -1558,7 +1563,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #define AMAX_END
 #endif
 
-// -DQ2F (Gemma 4 two-pass mode, one token): the second pass fused in. Next to the activations' int8 values the
+// -DQ2F (two-pass mode, one token): the second pass fused in. Next to the activations' int8 values the
 // buffers hold their rounding residuals at fixed offsets (-DQ2_AQ bytes into aq, -DQ2_SC floats into asc, -DQ2_AB
 // halves into absum, as ops.cl's quant_store16 writes them); each weight block read is dotted with both and kept in
 // two accumulators. The output is what the two launches gave, value pass then residual pass (accumulate = 1):
@@ -1689,7 +1694,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #endif
 #define WIN_U (2 * BBP / 4)          // uints per two-superblock window
 #define WIN_CALLS ((WIN_U + 15) / 16)
-// -DGEMV_DB (ARC_GEMV_DB=1, zero/xe2/engine_xe2.h; 2026-11-15, the loads kept in flight across the decode): the window
+// -DGEMV_DB (ARC_GEMV_DB=1, zero/gemm/switches.h; 2026-11-15, the loads kept in flight across the decode): the window
 // reads one window ahead. The (step, row) windows a sub-group reads, in order, are loaded
 // into registers one window early, so the next row's (or the next step's first row's) bytes are on their way while
 // this row is decoded; without it each row's reads are issued and waited for before its decode. The same bytes in
@@ -1730,7 +1735,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #endif
 #define WIDE_C 7  // (block-read words a lane for two windows: 4 x 112 bytes = 7 x 64)
 #endif
-// ---- -DGEMV_PAIR64 (ARC_GEMV_PAIR64=1, opt-in: Q4_K / Q5_K, one token) ---------------------------------------
+// ---- -DGEMV_PAIR64 (ARC_GEMV_PAIR64, a default per GPU kind: Q4_K / Q5_K, one token) --------------------------
 // Four superblocks a step. They come in large block reads and go through local memory as blocks, and every lane then
 // takes 64 values: the pair (l & 3) of superblock sp + l / 4, whose 32 code bytes hold two 32-blocks (low and high
 // nibbles). The window loop decodes 32 values a lane, assembles its words from single bytes of the window and loads
@@ -2061,7 +2066,7 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 #endif
 #endif
 #ifdef GEMV_PF
-    // (discrete GPUs, ARC_GEMV_PF=1, zero/xe2/engine_xe2.h: every row's reads of this step issued before the first
+    // (discrete GPUs, ARC_GEMV_PF=1, zero/gemm/switches.h: every row's reads of this step issued before the first
     //  row is decoded, GROWS x WIN_CALLS loads in flight instead of WIN_CALLS; the same values, the same sums)
     uint pre[GROWS][WIN_CALLS];
 #pragma unroll
@@ -2230,9 +2235,9 @@ static inline __global float* mt_dst(__global float* C, int ldc, int c_off, int 
 // half the instructions per weight, which matters where decoding, not memory, was the limit. IQ4_XS's 16 codebook
 // values come from four local tables pre-shifted into byte 0..3, so a packed int8x4 word is four lookups ORed
 // together. Same arithmetic as gemv / gemv_mt: bit-identical results. Measured (gemv_bench, weights streaming from
-// memory): E4B IQ4_XS matrices 44-65 -> 67-70 GB/s, Q6_K output heads 66-67 -> 72 GB/s; Q4_K / Q5_K matrices were
+// memory): IQ4_XS matrices of a 4B 44-65 -> 67-70 GB/s, Q6_K output heads 66-67 -> 72 GB/s; Q4_K / Q5_K matrices were
 // as fast or faster with gemv (their decoding is cheap and every lane would reload the shared header), so they
-// stay there. Q4_0 (Google's QAT Gemma 4) in its regrouped GPU form: one 16-byte vector load per block.
+// stay there. Q4_0 in its regrouped GPU form: one 16-byte vector load per block.
 #if QT == IQ4_XS || QT == IQ4_NL || QT == MXFP4 || (QT == NVFP4 && NV16_ON)
 #define VB_TABLES 64
 #if QT == MXFP4 || QT == NVFP4  // (NVFP4: the same E2M1 values, kvalues_mxfp4)

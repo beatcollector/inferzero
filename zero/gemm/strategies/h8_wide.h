@@ -1,5 +1,5 @@
 // The H8R prompt GEMM on XMX with a wider tile per sub-group (QUEUE 33.4 / 33.4b, kernels/gemm_xw.cl and
-// gemm_xw8.cl): a part of class Engine (zero/engine.h), included inside the class body after zero/xe2/engine_xe2.h
+// gemm_xw8.cl): a part of class Engine (zero/engine.h), included inside the class body after zero/gemm/switches.h
 // and engine_h8.h; not a header of its own. On by default in the Arc 140T preset and where H8 is the default on a
 // discrete card (h8_auto_, below); elsewhere off unless asked for, every path unchanged without the switch.
 //
@@ -186,7 +186,7 @@
       const int e = getenv("ARC_GEMM_XW_WGX") ? atoi(getenv("ARC_GEMM_XW_WGX")) : 0;
       return e == 2 || e == 4 ? e : e ? 1 : 0;
     }();
-    // (a Data Center GPU Max: 8 by default, see xehpc_on in zero/xe2/engine_xe2.h)
+    // (a Data Center GPU Max: 8 by default, see xehpc_on in zero/gemm/switches.h)
     static const bool set = getenv("ARC_GEMM_XW_WGX") != nullptr;
     if (xw_lanes() == 16) return !set && (xehpc_on() || xe2_g21_tile()) ? 8 : v;  // (the B60's die: 8, see xe2_g21_tile)
     return v8 ? v8 : xw8_preset() ? 2 : 1;
@@ -382,15 +382,16 @@
   // chunk order either way: bit for bit (checked at start with both). Unset: ARC_GEMM_XW_SLM_WG's for all.
   // A GEMM's input is written in the order of the GEMM that reads it (xw_role_, the role in flight: h8_matmul1,
   // xw_gu_matmul8, rmsnorm_h8 for its next GEMM), so the FFN's input and the attention's (both K = n_embd) can differ
-  static const XwBig& xw_big_gu_cfg() {  // (one per GPU kind, as xw_big_cfg)
+  // (one per GPU kind, as xw_big_cfg; the kind's xw_gu48 for dense models only, so a discrete card has two)
+  const XwBig& xw_big_gu_cfg() const {
     if (zrt::integrated()) {
-      static const XwBig ci = xw_big_gu_make();
+      static const XwBig ci = xw_big_gu_make(false);
       return ci;
     }
-    static const XwBig cd = xw_big_gu_make();
-    return cd;
+    static const XwBig moe = xw_big_gu_make(false), dense = xw_big_gu_make(true);
+    return hp.moe ? moe : dense;
   }
-  static XwBig xw_big_gu_make() {
+  static XwBig xw_big_gu_make(bool dense) {
     {
       XwBig b = xw_big_cfg();
       if (const char* w = getenv("ARC_GEMM_XW_SLM_WG_GU")) {
@@ -399,10 +400,12 @@
             2L * b.cps * ((long)y * (b.tm / 8) * 512 + (long)x * b.nc * 1024) <= 65536)
           b.x = x, b.y = y;
         else zlog::eprintf("inferzero: ARC_GEMM_XW_SLM_WG_GU=%s not X,Y with 2 / 4 / 8 each, X x Y <= 32, in 64 KB: as the other GEMMs\n", w);
-      } else if (!getenv("ARC_GEMM_XW_SLM_WG") && !zrt::integrated() && !xw_kind_defaults().xw_wg44 && b.x == 4 &&
-                 b.y == 4 && b.cps == 1 && b.tm == 32 && b.nc == 2) {
+      } else if (!getenv("ARC_GEMM_XW_SLM_WG") && !zrt::integrated() &&
+                 (!xw_kind_defaults().xw_wg44 || (dense && xw_kind_defaults().xw_gu48)) && b.x == 4 && b.y == 4 &&
+                 b.cps == 1 && b.tm == 32 && b.nc == 2) {
         // (a discrete 8-lane card where xw_big_cfg left 4 x 4, i.e. a tile, stages or SPLIT=0 asked: the gate / up at 4 x 8;
-        //  skipzx-lab's A770 (Linux, #45); Windows confirmed (hansong80: 1,653 -> 1,760 against SPLIT=0); docs/before-after.md)
+        //  skipzx-lab's A770 (Linux, #45); Windows confirmed (hansong80: 1,653 -> 1,760 against SPLIT=0). Or the kind's
+        //  xw_gu48: Alchemist's dense models under Linux, 2026-12-25; docs/before-after.md)
         b.y = 8;
       }
       return b;
@@ -460,7 +463,7 @@
     }();
     return c;
   }
-  static const XwBig& xw_big_for(int role) {
+  const XwBig& xw_big_for(int role) const {
     const int g = xw_role_group(role);
     if (g >= 0 && xw_role_cfg().set[g]) return xw_role_cfg().b[g];
     return xw_gu_role(role) ? xw_big_gu_cfg() : xw_big_cfg();
@@ -509,7 +512,7 @@
   // chunk a stage, and ARC_GEMM_RG 2 for chunks of 2,048+ tokens and 8 below (its best at 4K and at 512: 4K 405.0 ->
   // 469.9 tok/s, +16 %; 512 247.8 -> 268.8). ARC_GEMM_XW_BIG=1 alone lost 10 % there: it took Alchemist's settings.
   // Confirmed on two more machines before it became the default: mejoudeh's 255H (#84, Windows, driver 9030), the 27B
-  // Q4_K_S +13 % / +14 % at 4K / 8K, Gemma 4 mxfp4 unchanged; tof06's 285H (#11, Linux, driver 26.40), +8.5 % (329.6 ->
+  // Q4_K_S +13 % / +14 % at 4K / 8K; tof06's 285H (#11, Linux, driver 26.40), +8.5 % (329.6 ->
   // 357.7; the big tile alone -7 %, EPI2 alone -3 %: the pair is the gain), generation unchanged in every run (5.23-5.26
   // tok/s: the prompt GEMMs only). Each of these switches set by hand still wins. Bit for bit, checked at start as every
   // big-tile form. Only the 140T preset takes it (p140_big: p140_, an iGPU with 8-lane sub-groups); no other GPU changes
@@ -661,11 +664,14 @@
   // cards (no fused EUs: no such DPAS)
   // (on by default since 2026-11-23 on discrete 8-lane cards, Alchemist: skipzx-lab's A770, the 27B 4K 1,703.7-1,715.0 ->
   //  1,774.4 / 1,772.1 tok/s (+3.6 %), gate + up 584.7 -> 538.9 ms, down 360.5 -> 343.5, the start check passing on his
-  //  card, #45. Not on the Arc 140T (an iGPU: unmeasured) nor without 8-lane XMX; ARC_GEMM_XW_DPASW=0 / 1 decides)
+  //  card, #45. Not without 8-lane XMX; ARC_GEMM_XW_DPASW=0 / 1 decides. On the Arc 140T / 130T since 2026-12-26, by
+  //  architecture: an owner ran dpasw.8x8 on one, 0 of 128 values wrong (#127, 2026-12-24); this tile not yet. Its
+  //  driver does not list the extension, so gemm_xw8.cl declares the function itself; ocloc 26.40 builds that for
+  //  arl-h, 32 dpasw and no dpas)
   bool xw_dpasw_env() const {
     static const char* e = getenv("ARC_GEMM_XW_DPASW");
     if (e) return atoi(e) != 0;
-    return xw_lanes() == 8 && cl_.sg8 && cl_.xmx && !zrt::integrated();
+    return xw_lanes() == 8 && cl_.sg8 && cl_.xmx;
   }
   // (the start check's verdict on the split DPAS, per key; false after a check failed with it: the plain DPAS)
   // (ARC_GEMM_XW_K32, the k32 stages in 4 buffers, and ARC_GEMM_XW_SNAKE, the boustrophedon walk, were removed on

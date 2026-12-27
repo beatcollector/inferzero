@@ -101,7 +101,7 @@
       for (int cg : {1, 2}) {
         add("DP4a tm " + std::to_string(tm) + " cg " + std::to_string(cg), 0, cg, tm);
         if (cl_.sg8 && xmx_ && qt >= 100) add("XMX8 tm " + std::to_string(tm) + " cg " + std::to_string(cg), 1, cg, tm);
-        // (the wide 8-lane tile, cg column groups a sub-group and two of those a work-group, zero/xe2/engine_w8x.h)
+        // (the wide 8-lane tile, cg column groups a sub-group, two of those a work-group: gemm/strategies/w8_wide.h)
         if (!cl_.sg8 || !cl_.xmx || !w8x_bit(qt, act32) || tm * cg > 32) continue;
         if (Mp % (tm * wgy) || (N / 16) % (2 * cg)) continue;
         gemm::TileParams t;
