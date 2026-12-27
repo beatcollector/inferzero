@@ -40,6 +40,7 @@ int main() {
       {"Flash Next", {true, false, false, false}, ModeKind::FlashNext},
       {"NemoChonk", {false, false, true, false}, ModeKind::NemoChonk},
       {"Nemotron-H", {false, false, false, true}, ModeKind::NemotronH},
+      {"Qwen3.6 35B-A3B", {false, false, false, false, true}, ModeKind::Qwen35Moe},
       {"the other models", {}, ModeKind::Other},
   };
   auto check = [&](bool ok, const char* model, const char* what, int env, int more) {
@@ -57,8 +58,9 @@ int main() {
     for (int mode = 0; mode <= 2; ++mode) {
       // (the mode a row names has the same form: a substitute is never itself one)
       const ModeForm f = mode_form(t.k, mode), r = mode_form(t.k, f.runs);
-      check(r.runs == f.runs && r.kv == f.kv && r.two_pass == f.two_pass && r.one_scale == f.one_scale, t.name,
-            "the row it names is another form", mode, f.runs);
+      check(r.runs == f.runs && r.kv == f.kv && r.two_pass == f.two_pass && r.one_scale == f.one_scale &&
+                r.h8_dense == f.h8_dense,
+            t.name, "the row it names is another form", mode, f.runs);
     }
     check(mode_form(t.k, kModeDefault).runs == kModeDefault, t.name, "its default is a substitute", -1, 0);
   }
@@ -66,13 +68,18 @@ int main() {
   for (int mode = 1; mode <= 2; ++mode)
     check(mode_form(ModeKind::NemotronH, mode).two_pass, "Nemotron-H", "one pass outside mode 0", mode, 0);
   // (Gemma 4, new since the rules above: one pass in the fast mode only, two in the others; f16 K / V in precise)
-  check(mode_kind(ModeModel{false, false, false, false, true}) == ModeKind::Gemma4, "Gemma 4", "its kind", -1, 0);
+  const ModeModel g4{false, false, false, false, false, true};
+  check(mode_kind(g4) == ModeKind::Gemma4, "Gemma 4", "its kind", -1, 0);
   for (int mode = 0; mode <= 2; ++mode) {
     const ModeForm f = mode_form(ModeKind::Gemma4, mode);
     check(f.two_pass == (mode != 0) && f.kv == (mode == 1 ? KvForm::F16 : KvForm::Own) && f.runs == mode,
           "Gemma 4", "its form", mode, 0);
     check(f.h8_dense == f.two_pass, "Gemma 4", "its dense products in H8", mode, 0);  // (one plane: KL 0.085)
   }
+  // (H8 dense by the mode alone: Qwen3.6's fast and balanced ones; Qwen4's and Inkling 2's follow the kind's defaults)
+  for (const auto& t : models)
+    for (int mode = 0; mode <= 2; ++mode)
+      check(mode_form(t.k, mode).h8_dense == (t.k == ModeKind::Qwen35Moe && mode != 1), t.name, "H8 dense", mode, 0);
   // (the model whose class asks for two passes, Qwen3 dense, is "other": no mode lowers it)
   check(accuracy_of(AccuracyModel{true}) == Accuracy::TwoPass, "Qwen3 dense", "its class", -1, 0);
   printf("test_modes: %d cases, %d failed\n%s\n", cases, fails, fails ? "FAILED" : "ALL OK");

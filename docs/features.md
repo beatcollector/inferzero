@@ -91,7 +91,8 @@ DFlash2, and the text is identical to plain decoding.
   the plain token's kernel (`ARC_GDN_SPEC_FUSE`, default there since 2026.12.20.02; lact-lab, #223): on A770s
   generation with MTP +15 to +31 % (the Qwen3.5 9B on code 77.3 -> 91.7 tok/s), on a 140T Qwen4 precise +6.3 % (#127).
   Alchemist also fuses a two-pass verification's GEMV passes (`ARC_GEMV_MT_Q2F`, #244: two A770s, Qwen4 precise with
-  MTP +5.5 % on code, +6.6 % on a story) and stacks a pass's matrices in one launch (`ARC_MT_STACK`, #227 / #228:
+  MTP +5.5 % on code, +6.6 % on a story; also the default on iGPUs without XMX: a Core Ultra 5 245K +9 to +11 % on
+  code) and stacks a pass's matrices in one launch (`ARC_MT_STACK`, #227 / #228:
   +2.3 to +5.5 % on the MoE models). The same text bit for bit.
 
 ## 4. Accuracy measured, and the same output every time

@@ -52,7 +52,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Qwen4 | as today: int8 cache, the fastest inside the limits; today's mode 1 (f16 cache) is a slower candidate | as today | new: a stricter form, 98 % on both texts; first which part costs it |
 | Flash Next | int8 cache, since 2026-12-27 (prose and code inside the limits, section 4) | as today | as today: f16 cache |
 | Nanbeige | H8 wide with q and K rotated; the parts on H8 chosen by speed per card (being measured) | the same, all of it on H8 | H8 on gate and up only or no H8, q and K rotated; f16 cache if prose still misses 98 % |
-| Qwen3.6 35B | measure: experts with one scale a column and a token, with or without the 4-bit residual | the same without the residual | today's form if it reads 98 %, else two passes |
+| Qwen3.6 35B | since 2026-12-26 its larger dense products in H8 (KL 0.0108 / 0.0099, 97.6 / 97.4 %, code / prose, an A770); its experts on one scale a column gained no speed there | the same: no faster form yet | today's form until two passes are measured: it reads 97.2 / 97.3 %, short of 98 % |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
 | Nemotron-H | measure: both passes in one launch, one scale with the residual | one int8 pass, its speed to be measured | today's form |
 | NemoChonk | measure: both passes in one launch | today's (`--fast`: one int8 pass), its KL to be measured | today's form |
@@ -157,7 +157,9 @@ Switches tried on the 245K's iGPU with Qwen4 UD-IQ2_XXS in fast mode (2026-12-26
 `ARC_GEMV_ROWS=2` and `ARC_GV_SGNPOP` (on Qwen3.5 9B, disturbed runs), `ARC_ROPE_TAB`, `ARC_W8_FAST=3`,
 `ARC_GDN_SPEC_FUSE`, `ARC_HC_DEC=2` / `3`, `ARC_HC_CNORM_ILP` (the prompt 366 -> 367 tok/s, generation 18.0-18.4 ->
 19.0-19.1). Slower: `ARC_MT_STACK` (generation 27.2-27.5 -> 25.8-26.6 tok/s), `ARC_MOE_RL_GU_S=2` with
-`ARC_MOE_RL_DN_S=2` (26.1-27.0 -> 10.6-15.1 tok/s).
+`ARC_MOE_RL_DN_S=2` (26.1-27.0 -> 10.6-15.1 tok/s). In balanced and precise, `ARC_MOE_Q2_DOWN=2` at 1,024 tokens (the
+shorter chunks, which keep two-pass experts): no gain, the best passes 119.6 / 119.0 -> 118.8 / 118.9 and 116.2 / 109.4
+-> 116.9 / 116.4 tok/s; its KL was not measured.
 
 Flash Next GSQ-RCO IQ3_S, the real model on an A770 (lact-lab, #308, 2026.12.25.01): prose only, the 256 positions
 3,328-3,583 against the f32 reference, KL and the same top token without near-ties, over the prompt and token by token.

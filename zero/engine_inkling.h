@@ -781,6 +781,11 @@
   cl_kernel ink_k(const char* name, const std::string& more = "") {
     return kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024" + more, name);
   }
+  // ink_mm_f32_sg's options: ARC_INK_F32_AHEAD=1 / 0, else the GPU kind's (GpuDefaults::ink_f32_ahead), bit for bit
+  const char* ink_f32_defs() const {
+    static const int v = getenv("ARC_INK_F32_AHEAD") ? atoi(getenv("ARC_INK_F32_AHEAD")) : -1;
+    return (v >= 0 ? v != 0 : gemm_defaults().ink_f32_ahead) ? " -DINK_F32_AHEAD" : "";
+  }
   // ARC_INK_SG: a prompt chunk's small steps with one 16-lane sub-group a row (ops_inkling.cl -DINK_SGF), the same
   // values bit for bit. A sum of 1 the row clips and the K / V store (ink_rows_kv_sg), 2 the controllers' gates
   // (ink_ctrl_fused_sg); 0 none. The default: the GPU kind's ink_sg (zero/gemm/kind_defaults.h)
@@ -822,7 +827,7 @@
         if (sg && m.K >= 256) {
           // (the router's one token with the experts' routing in its epilogue: ink_layer, gemv.h MRouteEpi)
           const bool mr = mroute_.armed && T == 1;
-          cl_kernel ks = ink_k("ink_mm_f32_sg", mr ? " -DMROUTE" + mroute_.defs : std::string());
+          cl_kernel ks = ink_k("ink_mm_f32_sg", ink_f32_defs() + (mr ? " -DMROUTE" + mroute_.defs : std::string()));
           set_args(ks, 0, m.f, x, y, m.N, m.K, T);
           if (mr) mroute_args(ks, 6, mroute_.il);
           size_t gws[1] = {((size_t)m.N * T * 16 + 63) / 64 * 64}, lws[1] = {64};

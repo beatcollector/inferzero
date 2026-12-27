@@ -587,7 +587,7 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
 // length and token count, then by the GPU's thread count on discrete cards (gemv_mt_rows_by_threads).
 // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now gemv_mt_v)
 // 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
-// ARC_GEMV_MT_Q2F (-1 / unset: kind default, on on Alchemist; 0: off; 1: on): fuse both passes in gemv_mt (-DQ2F)
+// ARC_GEMV_MT_Q2F (-1 / unset: the kind's default; 0: off; 1: on): fuse both passes in gemv_mt (-DQ2F)
 // for non-codebook two-pass weights at T = 2..4.
 bool gemv_mt_q2f_default() const {
   static const int env = getenv("ARC_GEMV_MT_Q2F") ? atoi(getenv("ARC_GEMV_MT_Q2F")) : -1;

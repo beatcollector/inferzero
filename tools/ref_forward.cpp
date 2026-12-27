@@ -1792,6 +1792,7 @@ int main(int argc, char** argv) {
   std::unique_ptr<GgufFile> fp;
   try { fp = std::make_unique<GgufFile>(argv[1]); }  // (a file that cannot be read: its reason, not an abort)
   catch (const std::exception& e) { zlog::eprintf("ref_forward: %s\n", e.what()); return 1; }
+  if (!fp->table_missing.empty()) { zlog::eprintf("%s\n", fp->table_missing.c_str()); return 1; }
   GgufFile& f = *fp;
   F = &f;
   A = f.get_str("general.architecture");

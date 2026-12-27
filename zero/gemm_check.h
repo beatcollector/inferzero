@@ -63,7 +63,7 @@
       if (!w) {
         r.status = "not taken", r.note = "layer 0 has no qkv or q matrix";
       } else {
-        cl_kernel k = kernel("ops", "", "add_rmsnorm");
+        cl_kernel k = kernel("ops", "", "rmsnorm_quant");
         try {
           const cl_mem m = w->raw;
           clSetKernelArg(k, 0, sizeof(cl_mem), &m);

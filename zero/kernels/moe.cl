@@ -172,8 +172,8 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
     mx = fmax(mx, v[i]);
   }
   mx = sub_group_reduce_max(mx);
-  int sel[NU];
-  float p[NU], sum = 0.0f;
+  float gl = 0.0f;  // lane k: choice k's value and expert
+  int el = 0;
 #pragma unroll
   for (int k = 0; k < NU; ++k) {
     float bv = -INFINITY;
@@ -186,20 +186,22 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
 #pragma unroll
     for (int i = 0; i < NEV; ++i)
       if (i * SG + l == gi) v[i] = -INFINITY;
-    sel[k] = min(gi, NE - 1);  // (as moe_route)
-    p[k] = ROUTE_PK(gv, mx, logits, sel[k]);
-    sum += p[k];
+    if (l == k) gl = gv, el = min(gi, NE - 1);  // (as moe_route)
   }
+  // (2026-12-27: every choice's logit in one read and every scale in another, not one after the other; the weights' sum
+  //  in the choices' order, as moe_route: bit for bit)
+  const float pl = l < NU ? ROUTE_PK(gl, mx, logits, el) : 0.0f;
+  float sum = 0.0f;
 #pragma unroll
-  for (int k = 0; k < NU; ++k)
-    if (l == k) {
-      tiles[1 + 3 * k] = sel[k];
-      tiles[2 + 3 * k] = k;
-      tiles[3 + 3 * k] = 1;
-      stok[k] = 0;
-      swt[k] = ROUTE_W(p[k], sum) ESCALE_MUL(sel[k]);
-      inv[k] = k;
-    }
+  for (int k = 0; k < NU; ++k) sum += sub_group_broadcast(pl, k);
+  if (l < NU) {
+    tiles[1 + 3 * l] = el;
+    tiles[2 + 3 * l] = l;
+    tiles[3 + 3 * l] = 1;
+    stok[l] = 0;
+    swt[l] = ROUTE_W(pl, sum) ESCALE_MUL(el);
+    inv[l] = l;
+  }
   if (l == 0) {
     tiles[0] = NU;
     sgate[0] = SGATE(logits);

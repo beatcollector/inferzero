@@ -1451,8 +1451,8 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
 #else
   const uint* aux = tabs;
 #endif
-  __local uint sl[16 * SL_NSB * BBP / 4];
-  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16;
+  __local uint sl[SL_NG * 16 * SL_NSB * BBP / 4];
+  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16 * SL_NG;
   {
 #ifdef XCACHE
     __global const uint* src = (__global const uint*)XROW(raw, xoff, xe0 + n0 / xn, 0, n0 % xn, 0);
@@ -1462,11 +1462,16 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
     // (16 bytes a work-item and step, 2026-12-20: the copy of 4 bytes ran the laptop's 125H at ~63 % of its bandwidth,
     //  Qwen4 fast's IQ4_XS gate / up 708 ms of a 4K prompt; 16 bytes 524 ms, the same words. The group's 16 rows are
     //  16 x SL_NSB x BBP bytes, a multiple of 16)
-    for (int i = lid; i < SL_NSB * BBP; i += 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
+    for (int i = lid; i < SL_NG * SL_NSB * BBP; i += SL_NG * 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#if SL_NG > 1  // (SL_NG blocks of 16 rows a work-group: the block rb's rows start at n0 + 16 * rb)
+  const int lane = lid % 16, s = lid / 16 % SL_NSB, rb = lid / (16 * SL_NSB), n = n0 + 16 * rb + lane, g = n / GL;
+  const uchar* p = (const uchar*)(sl + ((16 * rb + lane) * nsb + s) * (BBP / 4));
+#else
   const int lane = lid % 16, s = lid / 16, n = n0 + lane, g = n / GL;
   const uchar* p = (const uchar*)(sl + (lane * nsb + s) * (BBP / 4));
+#endif
   __global uint* hd = wh + ((size_t)g * nsb + s) * HSTR * GL;
   uint scw[4] = {0, 0, 0, 0};
   float d0 = 0.0f;

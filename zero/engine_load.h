@@ -939,8 +939,11 @@
   // (fn_mode_env: the switches' value, in engine_slots.h with the other public ones the server reads)
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
   //  token, with its attention in float already; the two passes 0.00045 and 100 %. IQ4_XS, 2026-12-24)
-  // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; every other model has one form so far, mode 2)
-  gemm::ModeKind mode_kind() const { return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.gemma4}); }
+  // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; Qwen3.6 35B-A3B two, a model without a kind
+  //  of its own one so far, mode 2)
+  gemm::ModeKind mode_kind() const {
+    return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.arch == "qwen35moe", hp.gemma4});
+  }
   // the mode asked for: 0 / 1 / 2, or -1 for the model's own
   int mode_asked() const {
     const int m = opt.fn_precise >= 0 ? opt.fn_precise : fn_mode_env();  // (EngineOptions::fn_precise: a variant's)

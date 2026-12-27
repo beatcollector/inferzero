@@ -1714,6 +1714,11 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
   const std::string grf =
       xg > 0 ? std::string(kGrf256)
              : moe_gemm_grf(qtype, (xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8, gu || situ, lean != 0, situ);
+  // (ARC_MOE_FOUR_SEQ=1 / 0, else the kind's (GpuDefaults::moe_four_seq): the DP4a tile of the types with four scales a
+  //  64 values, 16 tokens at a time instead of 8, bit for bit)
+  static const int four_env = getenv("ARC_MOE_FOUR_SEQ") ? atoi(getenv("ARC_MOE_FOUR_SEQ")) : -1;
+  const bool four = qtype == 100 && !(xmx < 0 ? xmx_ && !cl_.sg8 : xmx != 0 && !cl_.sg8) && !two && !situ && xg == 0 &&
+                    lean == 0 && (four_env >= 0 ? four_env != 0 : gemm_defaults().moe_four_seq);
   // (two: both passes of a two-pass model, -DTILE_TWO: 256 registers, 128 spill)
   return kernel("gemm", (two ? std::string(kGrf256) + "-DTILE_TWO " : grf) +
                             "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
@@ -1721,7 +1726,7 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
                             ((xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8 && moe_xemu() ? " -DTILE_EMU" : "") +
                             (situ ? ink_situ_defs() : std::string()) + (lean & 1 ? " -DTILE_RD64" : "") +
                             (lean & 2 ? " -DTILE_FSC" : "") + (lean & 4 ? " -DTILE_2D" : "") +
-                            (lean & 8 ? " -DTILE_AHEAD" : "") + grp,
+                            (lean & 8 ? " -DTILE_AHEAD" : "") + (four ? " -DFOUR_SEQ" : "") + grp,
                 "gemm");
 }
 // ARC_MOE_TILE_TWO=1 (opt-in): a two-pass model's prompt chunks through decode + GEMM (q2gemm) run the lean XMX expert

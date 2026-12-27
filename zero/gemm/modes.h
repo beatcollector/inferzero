@@ -14,6 +14,7 @@ enum class ModeKind : int {
   FlashNext,  // Qwen3.8 Flash Next
   NemoChonk,  // residual streams with small matrices
   NemotronH,  // one mixer a layer
+  Qwen35Moe,  // Qwen3.6 35B-A3B and the other files of its architecture
   Gemma4,     // Gemma 4
   Other,      // one form for every mode so far
 };
@@ -22,14 +23,16 @@ struct ModeModel {
   bool qwen4 = false;      // ... at Qwen4's shapes
   bool hc_lin = false;     // NemoChonk
   bool one_mixer = false;  // Nemotron-H
+  bool qwen35moe = false;  // the GGUF architecture of Qwen3.6 35B-A3B
   bool gemma4 = false;     // Gemma 4
 };
 inline ModeKind mode_kind(const ModeModel& m) {
   return m.one_mixer ? ModeKind::NemotronH
          : m.hc      ? (m.qwen4 ? ModeKind::Qwen4 : ModeKind::FlashNext)
-         : m.hc_lin  ? ModeKind::NemoChonk
-         : m.gemma4  ? ModeKind::Gemma4
-                     : ModeKind::Other;
+         : m.hc_lin    ? ModeKind::NemoChonk
+         : m.qwen35moe ? ModeKind::Qwen35Moe
+         : m.gemma4    ? ModeKind::Gemma4
+                       : ModeKind::Other;
 }
 
 enum class KvForm : int {
@@ -43,7 +46,7 @@ struct ModeForm {
   KvForm kv;
   bool two_pass;   // every product twice, the second on what int8 rounded off; the small rows as the file has them
   bool one_scale;  // the prompt's experts with one weight scale a column, where the GPU kind's defaults have it
-  bool h8_dense = false;  // the prompt's larger dense products in H8 on the wide XMX tile, likewise (h8p_env)
+  bool h8_dense = false;  // the prompt's larger dense products in H8 (h8_dense.h), likewise
 };
 
 inline ModeForm mode_form(ModeKind k, int mode) {
@@ -56,6 +59,11 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
+  // (H8 dense, UD-IQ4_XS on an A770, 2,048 tokens of code / prose: KL 0.0108 / 0.0099 and 97.6 / 97.4 % the same top
+  //  token, inside mode 2's limits. Not mode 1's 98 %; its form of today reads 97.2 / 97.3 %, short of it too)
+  constexpr ModeForm kQwen35Moe[3] = {{2, KvForm::Own, false, false, true},
+                                      {1, KvForm::Own, false, false, false},
+                                      {2, KvForm::Own, false, false, true}};
   // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement. H8 there with the weights and the
   //  activations in two planes, three products in one launch: 0.00002 on 480 tokens of code, with one plane 0.085)
   constexpr ModeForm kGemma4[3] = {
@@ -67,6 +75,7 @@ inline ModeForm mode_form(ModeKind k, int mode) {
     case ModeKind::FlashNext: return kFlashNext[i];
     case ModeKind::NemoChonk: return kNemoChonk[i];
     case ModeKind::NemotronH: return kNemotronH;
+    case ModeKind::Qwen35Moe: return kQwen35Moe[i];
     case ModeKind::Gemma4: return kGemma4[i];
     default: return kOther;
   }
