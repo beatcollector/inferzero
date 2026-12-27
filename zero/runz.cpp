@@ -1164,21 +1164,40 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     auto feed = [&](int s) -> const std::vector<float>& {
       tp.bind(s);
       tp.reset();
+      for (int r = 0; r < gpus; ++r) tp.shard(r).reset_drafter_choice();
       return tp.forward(prompt.data(), (int)prompt.size() - s);
     };
     std::vector<std::vector<uint64_t>> alone(NS), batched(NS);
+    // (with a drafter: a drafted step of each slot before the batched ones and one after, as on one GPU)
+    using Drafted = std::pair<std::vector<int>, std::vector<uint64_t>>;  // the drafts, their verified rows
+    std::vector<Drafted> before[2], after[2];
+    auto draft_step = [&](int t, std::vector<Drafted>& to) {
+      if (!tp.mtp_drafting()) return t;
+      Drafted d;
+      bool copied = false;
+      const std::vector<float>& l = tp.draft_verify(t, e0.opt.mtp_drafts, nullptr, d.first, copied);
+      const int nd = (int)d.first.size();
+      for (int k = 0; k <= nd; ++k) d.second.push_back(fnv(&l[k * V]));
+      int acc = 0;
+      while (acc < nd && argmax(&l[acc * V]) == d.first[acc]) ++acc;
+      t = argmax(&l[acc * V]);
+      tp.verify_done_all(acc);
+      to.push_back(d);
+      return t;
+    };
     std::vector<int> sl(NS), tk(NS);
     for (int s = 0; s < NS; ++s) {  // each slot alone, K greedy steps
-      int t = argmax(feed(s).data());
+      int t = draft_step(argmax(feed(s).data()), before[0]);
       for (int k = 0; k < K; ++k) {
         const std::vector<float>& l = tp.forward(&t, 1);
         alone[s].push_back(fnv(l.data()));
         t = argmax(l.data());
       }
+      draft_step(t, after[0]);
     }
     for (int s = 0; s < NS; ++s) {
       sl[s] = s;
-      tk[s] = argmax(feed(s).data());
+      tk[s] = draft_step(argmax(feed(s).data()), before[1]);
     }
     for (int k = 0; k < K; ++k) {  // the same K steps, every slot in one pass
       const std::vector<float>& l = tp.forward_batch(sl, tk);
@@ -1187,8 +1206,18 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
         tk[s] = argmax(&l[s * V]);
       }
     }
-    const bool same = alone == batched;
+    bool same = alone == batched;
     printf("batched vs each slot alone, %d slots x %d steps: logits %s\n", NS, K, same ? "bit-identical" : "DIFFER");
+    if (tp.mtp_drafting()) {
+      for (int s = 0; s < NS; ++s) {
+        tp.bind(s);
+        draft_step(tk[s], after[1]);
+      }
+      const bool ok = before[0] == before[1] && after[0] == after[1];
+      printf("drafted steps before and after them, %d slots: drafts %s, verified rows %s\n", NS,
+             ok ? "the same" : "DIFFER", ok ? "bit-identical" : "DIFFER");
+      same = same && ok;
+    }
     const int reps = 16;
     for (int B = 1; B <= std::min(NS, tp.batch_rows()); ++B) {
       double best = 1e30, one = 1e30, wait = 0;
