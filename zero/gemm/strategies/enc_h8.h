@@ -2,11 +2,11 @@
 // products in H8 wide (ARC_VIT_H8). The matrix is rotated and rounded to int8, a scale a column, on the CPU at load;
 // each product rotates its f32 rows the same way (h8.cl h8r_act) and runs the text model's wide tile (gemm_xw on 16
 // lanes, gemm_xw8 on 8, there with the split DPAS on Alchemist). One pass. The tile's shape, operand orders and start
-// check are engine_xw.h's; where the text model does not use the tile, it is set up here at the encoder's first load.
+// check are h8_wide.h's; where the text model does not use the tile, it is set up here at the encoder's first load.
 // ARC_VIT_H8: 1 on, 0 off, unset the GPU kind's default (GpuDefaults::vit_h8) for the encoders it was measured with
 // (enc); 2 its DPAS emulated, on any GPU (tests)
 
-bool enc_h8_scope_ = false;  // (engine_xw.h's switches as this file needs them: within EncH8Scope only)
+bool enc_h8_scope_ = false;  // (h8_wide.h's switches as this file needs them: within EncH8Scope only)
 int enc_h8_tile_ = -1;       // (the tile for the encoders: -1 not asked yet, 0 no, 1 yes)
 cl_mem enc_h8_aq_ = nullptr, enc_h8_asc_ = nullptr;  // (a piece's rotated rows, their scales)
 size_t enc_h8_cap_ = 0;
