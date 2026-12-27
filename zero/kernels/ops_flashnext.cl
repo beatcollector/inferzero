@@ -1512,6 +1512,13 @@ inline float q8ssb_dot_c4_reg(float s, uint4 q, const float* xv) {
 #error "HC_KS4: requires HC_SHAPE, Q8/Q8S weights, HC==4, E%512==0, without HC_TAIL or HC_WAHEAD"
 #endif
 #endif
+// -DHC_LATE (ARC_HC_DEC bit 4; with HC_KS4): the stream's RMS factor after the products, not before them. The staged
+// activations are v w instead of v rr w, written before the one barrier together with the sub-groups' partial sums of
+// squares (a row of them a row of HC_RT); each half's sum is multiplied by rr at the end. One work-group barrier for
+// all rows instead of 2 a row. The same sums up to the order of the roundings: not bit for bit, KL-checked
+#if defined(HC_LATE) && (!defined(HC_KS4) || defined(HC_RINV))
+#error "HC_LATE: requires HC_KS4, not with HC_RINV (rr is known before the products there)"
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hc_down1(__global const float* res, int r0, __global const float* w, int E, int HC, float eps,
                        __global const uchar* wd, int N, __global float* part, __global float* rinv HC_CMB_ARG) {
@@ -1520,7 +1527,11 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
 #define HC_HSB (HC_SE / 512)
 #define HC_ET (HC_SE / 256)
   __local float xs[HC_RT][HC_SE];
+#ifdef HC_LATE
+  __local float lred[HC_RT][16];
+#else
   __local float lred[16];
+#endif
   const int li = get_local_id(0), c = get_group_id(1);
   const int lane = get_sub_group_local_id(), sg = get_sub_group_id();
   const int n = get_group_id(0) * 16 + sg;
@@ -1570,6 +1581,14 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
       ss += v * v;
     }
     const float sgs = sub_group_reduce_add(ss);
+#ifdef HC_LATE
+    if (lane == 0) lred[r][sg] = sgs;
+    HC_UNROLL
+    for (int t = 0; t < HC_ET; ++t) {
+      const int i = li + 256 * t;
+      xs[r][HC_XT(i)] = xv[t] * w[c * E + i];
+    }
+#else
     if (lane == 0) lred[sg] = sgs;
     barrier(CLK_LOCAL_MEM_FENCE);
     const float rr = rsqrt(sub_group_reduce_add(lred[lane]) / E + eps);
@@ -1587,9 +1606,24 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
       cw[c] = wc;
 #endif
     }
+#endif  // (HC_LATE)
 #endif
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#ifdef HC_LATE
+  float rl[HC_RT];  // (the rows' RMS factors, from the work-group's 16 partial sums)
+#pragma unroll
+  for (int r = 0; r < HC_RT; ++r) {
+    rl[r] = rsqrt(sub_group_reduce_add(lred[r][lane]) / E + eps);
+    if (get_group_id(0) == 0 && li == 0) rinv[r * HC + c] = rl[r];
+  }
+#ifdef HC_CMB
+  if (get_group_id(0) == 0 && li == 0) cw[c] = wc;
+#endif
+#define HC_RL(r) *rl[r]
+#else
+#define HC_RL(r)
+#endif
   if (n >= N) return;
   float wdb[HC_HSB];
   uint4 wqb[HC_HSB];
@@ -1623,7 +1657,7 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
 #endif
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) {
-    const float a0 = sub_group_reduce_add(acc0[r]);
+    const float a0 = sub_group_reduce_add(acc0[r]) HC_RL(r);
     if (lane == 0) part[((size_t)r * HC_KS + 2 * c) * N + n] = a0;
   }
   HC_UNROLL
@@ -1637,9 +1671,10 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
 #endif
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) {
-    const float a1 = sub_group_reduce_add(acc1[r]);
+    const float a1 = sub_group_reduce_add(acc1[r]) HC_RL(r);
     if (lane == 0) part[((size_t)r * HC_KS + 2 * c + 1) * N + n] = a1;
   }
+#undef HC_RL
 #undef HC_HSB
 #undef HC_ET
 #else

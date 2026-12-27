@@ -190,16 +190,17 @@
     static const int e = getenv("ARC_HC_UP1_QUANT") ? atoi(getenv("ARC_HC_UP1_QUANT")) : -1;
     return e >= 0 ? e != 0 : gemm_defaults().hc_up1_quant;
   }
-  // ARC_HC_DEC=0..3, else GpuDefaults::hc_dec: bit 1 stream-per-WG hc_down1 (-DHC_KS4, bit for bit with HC_KS=8),
+  // ARC_HC_DEC=0..7, else GpuDefaults::hc_dec: bit 1 stream-per-WG hc_down1 (-DHC_KS4, bit for bit with HC_KS=8),
   // bit 2 fast hc_up1 (-DHC_UP_OPT, bit for bit: stream-0 prefetch, idle-thread coalesced combine, single xs read,
-  // 16-lane parallel UPQ, weight-once multi-row); 3 both
+  // 16-lane parallel UPQ, weight-once multi-row); 3 both. Bit 4, with bit 1 only: hc_down1's RMS factor after its
+  // products, one barrier (-DHC_LATE, 2026-12-27, opt-in: another order of roundings, KL)
   int hc_dec_mode() const {
     static const char* s = getenv("ARC_HC_DEC");
     static const int e = [] {
       if (!s) return -1;
       const int v = atoi(s);
-      if (v >= 0 && v <= 3) return v;
-      zlog::eprintf("inferzero: ARC_HC_DEC=%s not supported (0..3): the default\n", s);
+      if (v >= 0 && v <= 7 && (v & 5) != 4) return v;
+      zlog::eprintf("inferzero: ARC_HC_DEC=%s not supported (0..3, 5, 7): the default\n", s);
       return -1;
     }();
     return e >= 0 ? e : gemm_defaults().hc_dec;
@@ -265,6 +266,7 @@
       const bool q_up = up.type == GGML_Q8_0 || up.type == kHcQ8S;
       // (-DHC_KS4: 1 full stream/WG (grid y = HC = 4), SLM T * E * 4 <= 32 KiB so every GPU fits >= 2 WGs/core)
       const bool ks4 = (dec & 1) != 0 && !shp.empty() && q_dn && HC == 4 && E % 512 == 0 && T * E * 4 <= 32768;
+      const bool late = ks4 && (dec & 4) != 0 && !rinv_pre;  // (-DHC_LATE: one barrier; not where rr is known)
       // (-DHC_UP_OPT: fast Q8/Q8S hc_up1 for KP == LR == 256, both 1-token and 2..8-row verification)
       const bool up_opt = (dec & 2) != 0 && !shp.empty() && q_up && KP == 256 && LR == 256 &&
                           (T > 1 || !upq || (HC == 4 && n <= 384));
@@ -273,7 +275,10 @@
         std::call_once(dec_once, [&] {
           if (ks4 || up_opt)
             zlog::eprintf("inferzero: HC mixers' fast decode forms (ARC_HC_DEC=%d):%s%s\n", dec,
-                          ks4 ? " hc_down1 (-DHC_KS4)" : "", up_opt ? " hc_up1 (-DHC_UP_OPT)" : "");
+                          late  ? " hc_down1 (-DHC_KS4 -DHC_LATE)"
+                          : ks4 ? " hc_down1 (-DHC_KS4)"
+                                : "",
+                          up_opt ? " hc_up1 (-DHC_UP_OPT)" : "");
           else
             zlog::eprintf("inferzero: ARC_HC_DEC=%d not taken for this shape/type (E=%d HC=%d LR=%d KP=%d T=%d)\n",
                           dec, E, HC, LR, KP, T);
@@ -287,7 +292,7 @@
                                 (upq ? " -DHC_UPQ" : "") + (up_opt ? " -DHC_UP_OPT" : "");
       const std::string d1 = rt + hc_weight_defs(down) + (rinv_pre ? " -DHC_RINV" : "") + shp + cmbd +
                              (tail_on ? " -DHC_TAIL=" + std::to_string(n - 16) : std::string()) +
-                             (wahead_on ? " -DHC_WAHEAD" : "") + (ks4 ? " -DHC_KS4" : "");
+                             (wahead_on ? " -DHC_WAHEAD" : "") + (ks4 ? " -DHC_KS4" : "") + (late ? " -DHC_LATE" : "");
       cl_kernel k1 = shp.empty() ? kernel("ops", d1, "hc_down1") : kernel_soft("ops", d1, "hc_down1");
       cl_kernel k2 = shp.empty() || !k1 ? nullptr : kernel_soft("ops", udefs, "hc_up1");
       if (!shp.empty() && (!k1 || !k2)) {  // (the forms without the shape, this mixer again: nothing launched yet)

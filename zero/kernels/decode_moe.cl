@@ -124,6 +124,22 @@ inline float moe_term(uint8 a8, const uint* w, float d, float dmin, int sc0, int
 #if TM == 1 && defined(MOE_VB)
 #define MOE_T1 1
 #endif
+// -DMOE_EARLY=S (ARC_MOE_T1_EARLY, 2026-12-27; one token on the vector decoders): the tile's entry, its expert's
+// address and a prefetch of the first S steps' weights and activations before the decode tables are staged, so their
+// latency runs under the staging and its work-group barrier instead of after it. With GU_RL / DN_RL the sub-group's
+// first row group only. Prefetches write no register: the same values, bit for bit
+#if defined(MOE_EARLY) && !defined(MOE_T1)
+#undef MOE_EARLY
+#endif
+#ifdef MOE_EARLY
+// (the lane's superblock of step sp and its eighth of it, as the loop's hs / ib; past the row: none)
+inline void moe_early(__global const uchar* row, int nsb) {
+  const int hs = get_sub_group_local_id() / 8, ib = get_sub_group_local_id() % 8;
+#pragma unroll
+  for (int st = 0; st < MOE_EARLY; ++st)
+    if (2 * st + hs < nsb) prefetch((__global const uint*)(row + ((2 * st + hs) * BBP + ib * (BBP / 8)) / 4 * 4), 1);
+}
+#endif
 #ifndef DN_PACK
 #define DN_PACK 1
 #endif
@@ -185,7 +201,9 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
   if (ti >= tiles[0]) return;  // (uniform over the work-group)
 #ifdef MOE_VB
   __local uint kt[VB_TABLES];
+#ifndef MOE_EARLY
   vb_tables(kt, tabs);
+#endif
 #else
   moe_stage(lgrid, laux, tabs);
 #endif
@@ -194,6 +212,29 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
   const int lane = get_sub_group_local_id(), nsb = K / 256;
   __global const uchar* eg = XBASE(rg, xog, e, F);
   __global const uchar* eu = XBASE(ru, xou, e, F);
+#ifdef MOE_EARLY
+  {
+#if defined(GU_RL) && GU_RL > 1
+    const int ne = (int)(get_global_id(0) / 16) * GU_RL * GROWS;
+#else
+    const int ne = (int)(get_global_id(0) / 16) * GROWS;
+#endif
+    if (ne < F) {
+      __global const uchar* ap = (__global const uchar*)(aq + (size_t)stok[r0] * K);
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+#ifndef MOE_NOGATE
+        moe_early(XR(eg, min(ne + r, F - 1), 0), nsb);
+#endif
+        moe_early(XR(eu, min(ne + r, F - 1), 0), nsb);
+      }
+#pragma unroll
+      for (int st = 0; st < MOE_EARLY; ++st)
+        if (512 * st + 32 * lane < K) prefetch((__global const uint*)(ap + 512 * st + 32 * lane), 1);
+    }
+  }
+  vb_tables(kt, tabs);
+#endif
   // (-DGU_RL=R: a sub-group takes R groups of GROWS rows in turn, the grid R times smaller, so a work-group stages its
   //  decode tables (a work-group barrier) once for R times the rows. Each row's terms, order and store as before:
   //  bit-identical. The host sets it for one token only (TM 1); any path takes it, so the grid always matches)
@@ -528,7 +569,9 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
   if (ti >= tiles[0]) return;
 #ifdef MOE_VB
   __local uint kt[VB_TABLES];
+#ifndef MOE_EARLY
   vb_tables(kt, tabs);
+#endif
 #else
   moe_stage(lgrid, laux, tabs);
 #endif
@@ -536,6 +579,20 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
   const int e = tp[0], r0 = tp[1], nr = tp[2];
   const int lane = get_sub_group_local_id(), nsb = K / 256;
   __global const uchar* ed = XBASE(rd, xod, e, N);
+#ifdef MOE_EARLY
+  {
+#if defined(DN_RL) && DN_RL > 1
+    const int ne = (int)(get_global_id(0) / 16) * DN_RL * GROWS;
+#else
+    const int ne = (int)(get_global_id(0) / 16) * GROWS;
+#endif
+    if (ne < N) {
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) moe_early(XR(ed, min(ne + r, N - 1), 0), nsb);
+    }
+  }
+  vb_tables(kt, tabs);
+#endif
   // (-DDN_RL=R, one token: as moe_gateup_q's GU_RL, R groups of GROWS rows a sub-group in turn, the decode tables
   //  staged once for them; each row's terms, order and store as before: bit-identical)
 #if defined(DN_RL) && DN_RL > 1

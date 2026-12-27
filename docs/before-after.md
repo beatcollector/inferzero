@@ -81,6 +81,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-27, two shorter waits in one token's small launches, opt-in, not measured yet**
+  - `ARC_HC_DEC=5` / `7` (`zero/kernels/ops_flashnext.cl` hc_down1 `-DHC_LATE`): the streams' RMS factor after the
+    products. Before (`1` / `3`): 2 work-group barriers a row and one more for each row past the first; after: one
+    barrier for all rows. The factor multiplies the finished sums, so the roundings differ: KL to run. ocloc 26.40: no
+    spill on bmg-g21 up to 8 rows; on acm-g10 none at 1 and 4 rows, at 8 rows 256-352 bytes before and 288-480 after.
+  - `ARC_MOE_T1_EARLY=1`..`4` (`zero/kernels/decode_moe.cl` `-DMOE_EARLY`): the experts' first steps prefetched before
+    their decode tables are staged. Before: tile, address, weights read one after another, all after the tables'
+    barrier. Bit for bit (prefetches write no register). ocloc 26.40: 9 / 4 prefetch messages more a step on gate / up
+    and down at 4 rows, no spill on bmg-g21; on acm-g10 IQ2_XXS's gate / up 160 -> 192 bytes, IQ4_XS none.
+  - To measure: Qwen4 fast and balanced and the 35B on a B580 and an A770, `--prof-gen`, A B B A.
 - **2026-12-27, Qwen4's experts with one scale a column on Xe-LPG iGPUs without XMX** (`ARC_MOE_ONE`, on DP4a; the
   default there in every mode; prompt chunks from 1,152 tokens). The cards' form, without their two-plane dense
   products (`GpuDefaults::moe_one_precise`, a field of its own). A Core Ultra 5 245K's iGPU, Linux, Qwen4 UD-IQ2_XXS,

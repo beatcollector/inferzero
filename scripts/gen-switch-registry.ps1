@@ -314,7 +314,8 @@ $overrides["HC_DOWN_AHEAD"] = "opt-in everywhere (bit for bit, one token's and a
   "its weights read first; the laptop 13 % slower): the B70 / B60 to measure, then the default where it wins"
 $overrides["HC_DEC"] = "the default on the B-series (3) and Alchemist (2) since 2026-12-25 " +
   "(bit for bit, hc_down1 with one stream a " +
-  "work-group, hc_up1 with its weights read first): 0..3, 0 the old forms; the other kinds to measure"
+  "work-group, hc_up1 with its weights read first): 0..3, 0 the old forms; the other kinds to measure. 5 / 7: 1 / 3 " +
+  "with hc_down1's RMS factor after its products, one barrier (KL-checked, opt-in, 2026-12-27)"
 $overrides["GEMV_PAIR64"] = "Alchemist default from 4 rows/sg (2026-12-25, #125), Xe-LPG at any " +
   "(2026-12-26; =0 off, =1 on everywhere; not bit for bit, a lane of gemv takes 64 values of " +
   "Q4_K / Q5_K; a 165U +11-16 % generation, #296; " +
@@ -330,6 +331,8 @@ $overrides["GDN_ROWS"] = "opt-in everywhere (bit for bit, 4 rows a sub-group): t
 $overrides["MOE_T1_AHEAD"] = "the default on Xe-LPG since 2026-12-19 (bit for bit: one token's expert gate / up " +
   "loop unrolled, Q4_K / Q5_K experts on the vector decoders; the laptop +1.0 % tg); on the B-series for the Q4_K " +
   "matrices alone (a B70's Q4_K gate / up -20 %, its Q5_K down +5 %, #122); =0 off, =1 every type; the A770 to measure"
+$overrides["MOE_T1_EARLY"] = "opt-in everywhere (bit for bit, 1..4: one token's expert launches prefetch their first " +
+  "steps before the decode tables are staged): every kind to measure, then the default where it wins"
 $overrides["QSA_SCAN"] = "the default on every kind since 2026-12-19 (bit for bit: qsa_select's bins counted in " +
   "runs and found by a scan; the laptop's qsa_select -55 % at 29K, generation +1.7 %); =0 off"
 $overrides["HC_UP1_QUANT"] = "the default on Xe-LPG and the B-series since 2026-12-19, on Alchemist since 2026-12-22 " +

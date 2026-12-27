@@ -242,6 +242,7 @@ struct ExpertParams {
   bool asct = false;         // the activation scales transposed first (prompt tiles, ARC_MOE_ASCT)
   bool t1_ahead = false;     // one token: gate / up's loop unrolled, Q4_K / Q5_K on vblock (ARC_MOE_T1_AHEAD)
   bool t1_ahead_dn = false;  // one token: the down's Q4_K / Q5_K on vblock (ARC_MOE_T1_AHEAD)
+  int t1_early = 0;          // one token: the first steps prefetched before the decode tables (ARC_MOE_T1_EARLY)
   bool gu2 = false;          // gate then up in passes over K (-DGU_TWO, ARC_MOE_GU2) ...
   int gu_mc = 0;             // ... with this many slots a pass (-DGU_MC, ARC_MOE_GU_MC; 0 the kernel's 4)
   bool gu_grf256 = false;    // the per-tile kernels' register file: gate / up ...
