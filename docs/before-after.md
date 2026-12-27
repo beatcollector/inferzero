@@ -81,6 +81,13 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-27, no prefetch of the MTP block's experts after a prompt chunk** (`zero/engine_stream.h`). Since 3b393dd3
+  the block's upkeep of a prompt ends once its K / V are written, so the chunk itself no longer runs its experts; the
+  prefetch of them after the last layer of every chunk of 128 tokens or more had stayed. It read up to a layer's
+  missing experts, and in its deep form (chunks of 2,048 tokens or more) took cache slots for them. The other side: the
+  first drafts after a prompt could find some of these experts loaded, and now read the ones they need themselves.
+  Models whose upkeep still runs the whole block (`mtp_kv_only` false) keep the prefetch. Which experts are cached
+  changes no result. Neither the prompt nor the first drafts have been timed.
 - **2026-12-27, one token's GEMV reads a window ahead on Alchemist's MoE models too** (`gemv_pf` 1 for `Kind::XeHPG`,
   `ARC_GEMV_DB`; lact-lab's PR #332). It was on for its dense models and Inkling 2 only. Bit for bit: the logits of
   Qwen4 fast and balanced and Qwen3.6 35B equal those with `ARC_GEMV_DB=0` on our A770, the author's SHA-256 on theirs.

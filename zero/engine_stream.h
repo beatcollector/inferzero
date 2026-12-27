@@ -1260,7 +1260,9 @@
     //  layer. I1.7 step 2, engine_inkling.h ink_forward. Other models: the next index, as before)
     const int next = hp.inkling ? ink_next_il_ : L.il + 1;
     // (the tokens that go through the next layer before the layer after it: a layer-major segment's, else the chunk's)
-    if (T >= pf_min && next >= 0 && (next < hp.n_layer || (next == hp.n_layer && mtp_block_)))
+    // (the MTP block's experts only where its upkeep runs them: it ends at its K / V else, mtp_kv_only)
+    const bool mtp_next = next == hp.n_layer && mtp_block_ && !mtp_kv_only(false, nullptr);
+    if (T >= pf_min && next >= 0 && (next < hp.n_layer || mtp_next))
       xc_->prefetch(next, seg_n_ ? seg_n_ : T);
   }
  public:
