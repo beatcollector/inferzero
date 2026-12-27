@@ -112,6 +112,7 @@
       if (!v) throw std::runtime_error("missing hparam " + k);
       return *v;
     };
+    if (!f_.table_missing.empty()) throw std::runtime_error(f_.table_missing);  // (before anything is loaded)
     hp.ds41 = hp.moe = hp.moe_std = true;
     hp.full_attn_interval = 1;  // (no recurrent layers)
     hp.n_layer = I("block_count");
@@ -270,7 +271,7 @@
         expect(S.ix_k, d.ID, D, p + "indexer.attn_k.weight");
         S.ix_knorm = load_vec(p + "indexer.k_norm.weight", d.ID);
         S.cap = ctx / S.rt + 2;
-        S.cc = buf((size_t)S.cap * D * ds_kvb());
+        S.cc = buf((size_t)S.cap * ds_key_bytes());
         S.ic = buf((size_t)S.cap * d.ID * ds_kvb());
         S.pend = buf(ds_pend_bytes(S));
       }
@@ -285,11 +286,13 @@
         expect(S.eng_kv, (d.HC + 1) * E, d.ncol * d.PD, p + "engram_kv.weight");
         S.eng_gate = load_vec(p + "engram_gate.weight", d.HC * E);
       }
-      S.ring = buf((size_t)d.W * D * ds_kvb());
+      S.ring = buf((size_t)d.W * ds_key_bytes());
       load_moe(L, p);
       clFinish(cl_.queue);
     }
-    ple_table_ = &f_.get("per_layer_token_embd.weight");
+    ple_table_ = &f_.get(GgufFile::kTable);
+    if (!f_.table_path().empty() && !opt.dry) LOG_INF("Engram table: %s\n", f_.table_path().c_str());
+    if (!f_.table_doubt.empty() && !opt.dry) LOG_WRN("%s\n", f_.table_doubt.c_str());
     plat::mapped_rows_at_random(ple_table_->data, ple_table_->nbytes);
     if ((int)ple_table_->dims[0] != d.PD) throw std::runtime_error("unexpected Engram table shape");
     for (size_t e = 0; e < d.ple_layers.size(); ++e)
@@ -307,7 +310,7 @@
   size_t ds_ctx_cache_bytes(int c) const {
     size_t n = 0;
     for (const DsLayer& S : dsl_)
-      if (S.kv_own) n += (size_t)(c / S.rt + 2) * (size_t)(hp.head_dim + ds_.ID) * ds_kvb();
+      if (S.kv_own) n += (size_t)(c / S.rt + 2) * (ds_key_bytes() + (size_t)ds_.ID * ds_kvb());
     return n;
   }
   size_t ds_ctx_buf_bytes(int c) const {
@@ -332,11 +335,13 @@
     if (!hco_) hco_ = buf(M * E * 4);
     for (int i = 0; i < 2; ++i) ds_rt_[i] = buf((M + kDsPad) * (hp.n_rot / 2) * 8);
     ds_mixA_ = buf(M * d.MIX * 4);
+    const float one[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    ds_first_ = buf(sizeof one, one);
     ds_mixF_ = buf(M * d.MIX * 4);
     ds_qa_ = buf(M * d.QL * 4);
     ds_q_ = buf(M * H * D * 4);
     ds_kv_ = buf(M * D * 4);
-    ds_kvh_ = buf(M * D * ds_kvb());  // (the chunk's keys as the caches hold them)
+    ds_kvh_ = buf(M * ds_key_bytes());  // (the chunk's keys as the caches hold them)
     ds_cv_ = buf(M * D * 4);
     ds_cg_ = buf(M * D * 4);
     ds_lat_ = buf((M + 16) * D * 4);
@@ -461,7 +466,7 @@
     clFinish(cl_.queue);
     v.clear();
     for (DsLayer& L : dsl_) {
-      v.push_back(read_buf(L.ring, (size_t)ds_.W * hp.head_dim * ds_kvb()));
+      v.push_back(read_buf(L.ring, (size_t)ds_.W * ds_key_bytes()));
       if (L.kv_own) v.push_back(read_buf(L.pend, ds_pend_bytes(L)));
     }
     h = ds_hist_;
@@ -481,6 +486,25 @@
     return v;
   }
   static int ds_kvb() { return ds_kv32() ? 4 : 2; }
+  // ARC_DS_KV8=1: the attention's key rows (the window rings, the chunk's keys, the compressed rows) in int8 with a
+  // scale per 128 values, 528 bytes a row for 1,024; the indexer's keys stay f16. The shared float attention alone
+  // reads them, so with ARC_FA_SETS=2 only. Off: not measured
+  bool ds_kv8() const {
+    static const bool on = getenv("ARC_DS_KV8") && atoi(getenv("ARC_DS_KV8")) != 0;
+    if (!on) return false;
+    const gemm::FloatAttn a{hp.n_head, hp.n_head_kv, hp.head_dim, ds_.W, ds_.W, true};
+    const bool ok = !ds_kv32() && !ds_attn1() && fa_sets_env() == 2 && hp.head_dim == 512 &&
+                    float_sets_ok(a, 1) && float_sets_ok(a, 16);
+    static std::atomic<bool> said{false};
+    if (!ok && !said.exchange(true))
+      LOG_WRN("ARC_DS_KV8=1 needs ARC_FA_SETS=2 and heads of 512: the key rows stay as they were\n");
+    return ok;
+  }
+  size_t ds_key_bytes() const { return gemm::float_set_row_bytes(hp.head_dim, !ds_kv32(), ds_kv8()); }  // (a key row)
+  static bool ds_attn1() {
+    static const bool v = getenv("ARC_DS_ATTN1") && atoi(getenv("ARC_DS_ATTN1")) != 0;
+    return v;
+  }
   static std::string ds_kv_defs() { return ds_kv32() ? std::string() : std::string(" -DDS_KVH"); }
   size_t ds_pend_bytes(const DsLayer& L) const { return (size_t)2 * hp.head_dim * 4 * std::max(1, L.rt - 1); }
 
@@ -493,7 +517,7 @@
     uint32_t c = (uint32_t)ds_.W * 31u + (uint32_t)ds_.ID;
     for (const DsLayer& L : dsl_) c = c * 7u + (L.kv_own ? 3u + (uint32_t)L.rt : 0u);
     // (f16 caches: another code, so a file saved with f32 caches does not load into them; f32: as before 2026-11-12)
-    return (int)(ds_kvb() == 4 ? c : c * 5u + 2u);
+    return (int)(ds_kv8() ? c * 5u + 3u : ds_kvb() == 4 ? c : c * 5u + 2u);
   }
   int ds_saved_hi() const {
     int hi = pos;
@@ -503,10 +527,10 @@
   std::vector<Seg> ds_segs(int hi) {
     std::vector<Seg> v;
     for (DsLayer& L : dsl_) {
-      v.push_back({L.ring, 0, (size_t)ds_.W * hp.head_dim * ds_kvb()});
+      v.push_back({L.ring, 0, (size_t)ds_.W * ds_key_bytes()});
       if (!L.kv_own) continue;
       const size_t n = (size_t)(hi / L.rt);
-      v.push_back({L.cc, 0, n * hp.head_dim * ds_kvb()});
+      v.push_back({L.cc, 0, n * ds_key_bytes()});
       v.push_back({L.ic, 0, n * ds_.ID * ds_kvb()});
       v.push_back({L.pend, 0, ds_pend_bytes(L)});
     }
@@ -594,7 +618,7 @@
     // the snapshots' copies: sizes as ds_save makes them on this model
     std::vector<size_t> sizes;
     for (const DsLayer& L : dsl_) {
-      sizes.push_back((size_t)ds_.W * hp.head_dim * ds_kvb());
+      sizes.push_back((size_t)ds_.W * ds_key_bytes());
       if (L.kv_own) sizes.push_back(ds_pend_bytes(L));
     }
     auto copies = [&](std::vector<std::vector<uint8_t>>& v) {
@@ -617,25 +641,38 @@
     return true;
   }
 
-  // (two kernels, 16 work-groups a token: ops_ds41.cl ds_mix_part / ds_mix_fin; ARC_DS_MIX1=1: the one-work-group
-  //  ds_mix of before, 0.78 ms a site and token on the laptop at the real widths)
+  StreamMix ds_late_;  // (a site's mix left to its ds_expand: up to 8 rows)
+  // (two kernels, 16 work-groups a token: ops_ds41.cl ds_mix_part / ds_mix_fin. Up to 8 rows make the mix where it is
+  //  first read, in the streams' write after the site)
   void ds_mix(cl_mem fn, cl_mem base, cl_mem scale, int T, cl_mem out) {
+    ds_late_ = {};
     int hcd = hp.hce(), it = ds_.iters, TT = T;
     float eps = hp.eps, he = ds_.hc_eps;
-    static const bool one = getenv("ARC_DS_MIX1") && atoi(getenv("ARC_DS_MIX1")) != 0;
-    if (one || hcd % 16) {
-      cl_kernel k = kernel("ops", "", "ds_mix");
-      set_args(k, 0, x_, hcd, fn, base, scale, eps, he, it, out);
+    if (!ds_mixp_) ds_mixp_ = buf((size_t)max_chunk * 16 * (ds_.MIX + 1) * 4);
+    // (ARC_DS_MIXF=1: a prompt chunk's 24 products a row through the shared f32 strategy, on XMX where the kind has it
+    //  (ARC_F32_XMX), then the norm and the weights in one launch: the sums in another order, KL-checked; off)
+    static const bool mixf = getenv("ARC_DS_MIXF") && atoi(getenv("ARC_DS_MIXF")) != 0;
+    if (mixf && T > 8) {
+      gemm::F32In a;
+      a.in = x_, a.ld_in = a.K = hcd, a.w = fn, a.wtype = GGML_F32, a.N = ds_.MIX, a.C = ds_mixp_, a.ldc = ds_.MIX;
+      a.T = T, a.Mp = T, a.tiles_from = INT_MAX;
+      linear_f32("ds_mix", a);
+      cl_kernel k = kernel("ops", stream_w_defs(), "stream_mix");
+      set_args(k, 0, x_, hcd, ds_mixp_, base, scale, eps, he, it, out);
       size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
       run("ds_mix", k, 2, gws, lws);
       return;
     }
-    if (!ds_mixp_) ds_mixp_ = buf((size_t)max_chunk * 16 * (ds_.MIX + 1) * 4);
     cl_kernel k1 = kernel("ops", "", "ds_mix_part");
     set_args(k1, 0, x_, hcd, fn, ds_mixp_);
     size_t g1[2] = {256 * 16, (size_t)T}, l1[2] = {256, 1};
     run("ds_mix", k1, 2, g1, l1);
-    cl_kernel k2 = kernel("ops", "", "ds_mix_fin");
+    if (T <= 8) {
+      ds_late_.part = ds_mixp_, ds_late_.base = base, ds_late_.scale = scale, ds_late_.ns = 16, ds_late_.iters = it;
+      ds_late_.ep = he;
+      return;
+    }
+    cl_kernel k2 = kernel("ops", stream_w_defs(), "ds_mix_fin");
     set_args(k2, 0, ds_mixp_, hcd, TT, base, scale, eps, he, it, out);
     size_t g2 = (size_t)(T + 63) / 64 * 64, l2 = 64;
     run("ds_mix", k2, 1, &g2, &l2);
@@ -643,30 +680,24 @@
   cl_mem ds_mixp_ = nullptr;  // (ds_mix_part's sums: [max_chunk][16][25])
   cl_mem ds_apart_ = nullptr;  // (ds_attn_split's partials: [8 rows][heads][8][D + 2])
   // collapse + norm of rows r0 .. r0 + n - 1 (mix rows alike): f32 into hco_, quantized into aq_ (Mp rows)
+  cl_mem ds_first_ = nullptr;  // (layer 0's attention reads stream 0 alone: one row of weights 1, 0, 0, 0)
   void ds_collapse(cl_mem mix, int first, cl_mem normw, int r0, int n, int Mp) {
-    cl_kernel k = kernel("ops", "", "ds_collapse");
-    int ro = r0, fi = first, E = hp.n_embd, MM = Mp, nn = n, a32 = 1;
-    float eps = hp.eps;
-    set_args(k, 0, x_, ro, mix, fi, E, normw, eps, MM, nn, aq_, asc_, absum_, hco_, a32);
-    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-    run("ds_collapse", k, 2, gws, lws);
+    stream_read_rows("ds_collapse", first ? ds_first_ : mix, first ? 0 : ds_.MIX, normw, r0, n, Mp, hco_);
   }
   void ds_expand(cl_mem f, cl_mem mix, int T) {
-    cl_kernel k = kernel("ops", "", "ds_expand");
-    int E = hp.n_embd;
-    set_args(k, 0, x_, f, mix, E);
-    size_t gws[2] = {(size_t)E, (size_t)T};
-    run("ds_expand", k, 2, gws, nullptr);
+    stream_write_rows("ds_expand", f, mix, ds_.MIX, T, ds_late_.part ? &ds_late_ : nullptr);
+    ds_late_ = {};
   }
   // (drow0: the first destination row: a cache's next rows without a view per position; to_kv: dst is a key cache,
-  //  f16 or f32 as ds_kv_defs says)
+  //  f16 or f32 as ds_kv_defs says; key_row: the attention's, ds_kv8 too)
   void ds_norm_rope(cl_mem src, cl_mem dst, int K, int nrows, cl_mem w, int ty, int rpp, int pmul, int poff, float sign,
-                    int drow0 = 0, bool to_kv = false) {
+                    int drow0 = 0, bool to_kv = false, bool key_row = false) {
     if (nrows <= 0) return;
     // (audit 2026-11-12 #6: the kernel holds a row in float v[32] per lane, 16 lanes, in pairs: K / 16 values a lane,
     //  at most 32 and even. Callers pass 512 and 128, both checked at load; this keeps a new caller from overflowing)
     if (K <= 0 || K > 512 || K % 32) throw std::logic_error("ds_norm_rope: rows of " + std::to_string(K) + " (must be <= 512, a multiple of 32)");
-    cl_kernel k = kernel("ops", to_kv ? ds_kv_defs() + " -DDS_DST_KV" : std::string(), "ds_norm_rope");
+    const std::string dst_kv = key_row && ds_kv8() ? " -DDS_DST_I8" : " -DDS_DST_KV";
+    cl_kernel k = kernel("ops", to_kv ? ds_kv_defs() + dst_kv : std::string(), "ds_norm_rope");
     int d0 = drow0, KK = K, un = w ? 1 : src == dst && !to_kv ? 2 : 0, R = hp.n_rot, rp = rpp, pm = pmul, po = poff;
     float eps = hp.eps, sg = sign;
     set_args(k, 0, src, dst, d0, KK, w ? w : src, un, eps, ds_rt_[ty], R, rp, pm, po, sg);
@@ -709,8 +740,17 @@
     rmsnorm_quant(ds_qa_, 0, L.q_a_norm, d.QL, Mp, T, 1);
     linear("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
     if (L.ix_own) linear("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
-    ds_norm_rope(ds_kv_, ds_kvh_, D, T, L.kv_norm, ty, 1, 1, kDsPad, 1.0f, 0, true);
-    ds_norm_rope(ds_q_, ds_q_, D, T * H, nullptr, ty, H, 1, kDsPad, 1.0f);
+    // (to_slot: one token's key into its window slot now. The key it replaces is W positions back, out of the window)
+    const bool to_slot = T == 1 && !ds_attn1();
+    {
+      cl_kernel k = kernel("ops", ds_kv_defs() + (ds_kv8() ? " -DDS_DST_I8" : " -DDS_DST_KV") + " -DDS_ROPE_QK",
+                           "ds_rope_qk");
+      int d0 = to_slot ? pos % d.W : 0, KK = D, R = hp.n_rot, po = kDsPad, nk = T, HH = H;
+      float eps = hp.eps;
+      set_args(k, 0, ds_kv_, to_slot ? L.ring : ds_kvh_, d0, KK, L.kv_norm, eps, ds_rt_[ty], R, po, nk, ds_q_, HH);
+      size_t gws[2] = {16, (size_t)T * (H + 1)}, lws[2] = {16, 1};
+      run("ds_rope", k, 2, gws, lws);
+    }
     // the compressor: the groups completed in this chunk become compressed rows n0 .. n1 - 1 of this layer's caches
     if (L.kv_own) {
       const int rt = L.rt, n0 = pos / rt, n1 = (pos + T) / rt, nn = n1 - n0;
@@ -737,7 +777,7 @@
         ds_matmul_rows("ds_ix_k", L.ix_k, nn, ds_ik_, d.ID);
         const int po = n0 * rt - pos + kDsPad;
         ds_norm_rope(ds_ik_, L.ic, d.ID, nn, L.ix_knorm, 1, 1, rt, po, 1.0f, n0, true);
-        ds_norm_rope(ds_lat2_, L.cc, D, nn, nullptr, 1, 1, rt, po, 1.0f, n0, true);
+        ds_norm_rope(ds_lat2_, L.cc, D, nn, nullptr, 1, 1, rt, po, 1.0f, n0, true, true);
       }
       if (rt > 1 && (pos + T) % rt) {  // the tokens of the group not complete yet
         cl_kernel k = kernel("ops", "", "ds_pend_store");
@@ -799,23 +839,32 @@
     }
     // attention over the window and the selected compressed rows
     // (1-8 rows: the keys of each (row, head) split over 8 sub-groups, combined after: ds_attn_split / ds_attn_comb;
-    //  ARC_DS_ATTN1=1: ds_attn, one sub-group per (row, head), for every pass; prompt chunks: ds_attn_gh below)
-    static const bool attn1 = getenv("ARC_DS_ATTN1") && atoi(getenv("ARC_DS_ATTN1")) != 0;
-    static const bool attn_gh = !getenv("ARC_DS_ATTN_GH") || atoi(getenv("ARC_DS_ATTN_GH")) != 0;
+    //  ARC_DS_ATTN1=1: ds_attn, one sub-group per (row, head), for every pass; prompt chunks: float_sets)
+    const bool attn1 = ds_attn1();
     constexpr int kRows = 8, S = 8;  // (rows of the split path, splits per (row, head))
     // (heads per work-group: the 64 heads share one KV head, so a work-group of several heads of a row keeps its key
     //  reads on one Xe core; ARC_DS_ATTN_HPW=n, default 16; the same arithmetic per head at any n)
     static const int hpw0 = getenv("ARC_DS_ATTN_HPW") ? atoi(getenv("ARC_DS_ATTN_HPW")) : 16;
     int hpw = std::clamp(hpw0, 1, 32);  // (at most 512 work-items)
     while (H % hpw) --hpw;
-    if (T <= kRows && !attn1) {
+    const DsLayer* Kv = L.rt ? &dsl_[L.kvs] : nullptr;
+    FloatSets fs;
+    fs.a = {H, hp.n_head_kv, D, d.W, d.W, ds_kvb() == 2};
+    fs.keys = {d.W + (L.rt ? d.TOPK : 0), ds_kv8()};
+    fs.rows = ds_kvh_, fs.rows_from = to_slot ? pos + 1 : pos, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
+    if (!attn1 && float_sets_ok(fs.a, T)) {  // (ARC_FA_SETS: the shared float attention)
+      fs.q = ds_q_;
+      fs.sel = ds_sel_, fs.nsel = ds_nsel_, fs.ldsel = std::max(1, d.TOPK), fs.sinks = L.sinks;
+      fs.tab = ds_rt_[ty], fs.nrot = hp.n_rot, fs.toff = kDsPad, fs.groups = d.G;
+      float_sets(fs, T, Mp, pos, ds_att_);
+    } else if (T <= kRows && !attn1) {
       if (!ds_apart_) ds_apart_ = buf((size_t)kRows * H * S * (D + 2) * 4);
       const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
       {
         cl_kernel k = kernel("ops", ds_kv_defs(), "ds_attn_split");
-        int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), p0 = pos, HH = H, SS = S;
-        set_args(k, 0, ds_q_, ds_kvh_, L.ring, W, K ? K->cc : L.ring, ds_sel_, ds_nsel_, us, ls, L.sinks, p0, HH, SS,
-                 ds_apart_);
+        int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), p0 = pos, HH = H, SS = S, pn = fs.rows_from;
+        set_args(k, 0, ds_q_, ds_kvh_, L.ring, W, K ? K->cc : L.ring, ds_sel_, ds_nsel_, us, ls, L.sinks, p0, pn, HH,
+                 SS, ds_apart_);
         size_t gws[3] = {(size_t)16 * H, (size_t)T, (size_t)S}, lws[3] = {(size_t)16 * hpw, 1, 1};
         run("ds_attn", k, 3, gws, lws);
       }
@@ -826,16 +875,6 @@
         size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {16, 1};
         run("ds_attn", k, 2, gws, lws);
       }
-    } else if (H % 16 == 0 && hp.n_rot % 4 == 0 && !attn1 && attn_gh) {
-      // (prompt chunks: 16 heads a work-group, lane = key, ops_ds41.cl ds_attn_gh; ARC_DS_ATTN_GH=0: ds_attn)
-      cl_kernel k = kernel("ops", ds_kv_defs() + " -cl-intel-256-GRF-per-thread", "ds_attn_gh");
-      const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
-      int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), R = hp.n_rot, po = kDsPad, p0 = pos, HH = H,
-          hpg = H / d.G, MM = Mp;
-      set_args(k, 0, ds_q_, ds_kvh_, L.ring, W, K ? K->cc : L.ring, ds_sel_, ds_nsel_, us, ls, L.sinks, ds_rt_[ty], R, po,
-               p0, HH, hpg, MM, ds_att_);
-      size_t gws[3] = {(size_t)16 * 8, (size_t)H / 16, (size_t)T}, lws[3] = {(size_t)16 * 8, 1, 1};
-      run("ds_attn", k, 3, gws, lws);
     } else {
       cl_kernel k = kernel("ops", ds_kv_defs(), "ds_attn");
       const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
@@ -846,18 +885,31 @@
       size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {(size_t)16 * hpw, 1};
       run("ds_attn", k, 2, gws, lws);
     }
-    {
-      cl_kernel k = kernel("ops", ds_kv_defs(), "ds_ring_store");
-      int W = d.W, DD = D, p0 = pos, TT = T;
-      set_args(k, 0, ds_kvh_, L.ring, W, DD, p0, TT);
-      size_t gws[2] = {(size_t)D, (size_t)std::min(T, d.W)};
-      run("ds_ring_store", k, 2, gws, nullptr);
-    }
+    if (!to_slot) float_ring_store(fs, pos, T);
     // grouped output LoRA, then the output projection
     {
       const int GK = H / d.G * D;
+      // (the groups' int8 rows side by side in the activation buffers, aq_max_k covers all heads; not where a second
+      //  copy of the rows follows them there: two int8 passes, H8's float rows)
+      const bool one = !q2mm_ && h8f_defs_.empty() && GK % 256 == 0;
+      if (one) {
+        cl_kernel k = kernel("ops", "", "quant_groups");
+        int F = GK, MM = Mp, TT = T;
+        set_args(k, 0, ds_att_, F, MM, TT, aq_, asc_, absum_);
+        size_t gws[3] = {256, (size_t)Mp, (size_t)d.G}, lws[3] = {256, 1, 1};
+        run("quant", k, 3, gws, lws);
+      }
+      struct Rows {
+        Engine& e;
+        cl_mem a, s, b;
+        ~Rows() { e.aq_ = a, e.asc_ = s, e.absum_ = b, e.h8_last_K_ = -1; }
+      };
       for (int g = 0; g < d.G; ++g) {
-        quant_rows(from(ds_att_, (size_t)g * Mp * GK * 4), GK, Mp, T, 1);
+        const Rows back{*this, aq_, asc_, absum_};
+        const size_t at = (size_t)g * Mp * GK;
+        if (one) aq_ = from(aq_, at), asc_ = from(asc_, at / 32 * 4), absum_ = from(absum_, at / 16 * 2);
+        else quant_rows(from(ds_att_, at * 4), GK, Mp, T, 1);
+        h8_last_K_ = -1;
         linear("ds_out_a", L.out_a[g], Mp, ds_oa_, d.G * d.OL, g * d.OL, 0, true);
       }
       quant_rows(ds_oa_, d.G * d.OL, Mp, T, 1);

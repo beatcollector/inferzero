@@ -19,7 +19,11 @@
 //
 // --q5_1-down: the down experts in Q5_1, as Unsloth's UD-Q4_K_XL Qwen3.8 Flash Next has them (2026-11-14, issue #23).
 //
+// --engram-apart: the Engram table in a file of its own beside the model, OUT-Engram.gguf, with the keys of the GSQ-RCO
+// 1214 files' (split.no / count / tensors.count); every tensor is the same as without it.
+//
 // usage: make_tiny_deepseek41 OUT.gguf [--seed N] [--nu N] [--heads N] [--real] [--unsloth] [--q5_1-down]
+//                             [--engram-apart]
 //
 // The C++ port of the former tools/make_tiny_deepseek41.py (2026-11-21, no Python in the repository): the same keys,
 // tensors, shapes, types and encoders (each rounds as the .py's NumPy code did). The random numbers come from this
@@ -312,6 +316,14 @@ struct Model {
     t.nbytes = t.data.size();
     ts.push_back(std::move(t));
   }
+  // (a tensor taken out of the list, for a file of its own)
+  Tensor take(const std::string& name) {
+    const auto it = std::find_if(ts.begin(), ts.end(), [&](const Tensor& t) { return t.name == name; });
+    if (it == ts.end()) throw std::runtime_error("no tensor " + name);
+    Tensor t = std::move(*it);
+    ts.erase(it);
+    return t;
+  }
   void write(const std::string& path) {
     zpack::Writer w(path);
     w.put(std::string("GGUF").data(), 4);
@@ -364,12 +376,13 @@ std::vector<int64_t> primes_from(int64_t start, int n, std::set<int64_t>& used) 
 int main(int argc, char** argv) {
   if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
     printf("usage: make_tiny_deepseek41 OUT.gguf [--seed N] [--nu N] [--heads N] [--real] [--unsloth] [--q5_1-down]\n"
+           "       [--engram-apart]  (the Engram table in a file of its own, OUT-Engram.gguf)\n"
            "       [--exps-type q4_1|q5_0|q8_1|q5_1]  (every expert matrix in that type: the GPU decode's tests, #88)\n");
     return argc < 2 ? 1 : 0;
   }
   const std::string out = argv[1];
   uint64_t seed = 41;
-  bool real = false, uns = false, q51 = false;
+  bool real = false, uns = false, q51 = false, apart = false;
   uint32_t xt = 0;  // (--exps-type: the experts' type, 0: as before)
   int heads = -1, nu = -1;
   for (int i = 2; i < argc; ++i) {
@@ -380,10 +393,11 @@ int main(int argc, char** argv) {
     };
     if (a == "--seed") seed = strtoull(next(), nullptr, 10);
     else if (a == "--real") real = true;
-    else if (a == "--heads") heads = atoi(next());  // (q heads; 16 or more for the 16-head prompt attention, ds_attn_gh)
+    else if (a == "--heads") heads = atoi(next());  // (q heads; 16 or more for the 16-head prompt form, float_sets)
     else if (a == "--nu") nu = atoi(next());  // (experts per token; --nu 16 = every expert, no selection to flip on near-ties)
     else if (a == "--unsloth") uns = true;
     else if (a == "--q5_1-down") q51 = true;
+    else if (a == "--engram-apart") apart = true;
     else if (a == "--exps-type") {
       const std::string t = next();
       xt = t == "q4_1" ? GGML_Q4_1 : t == "q5_0" ? GGML_Q5_0 : t == "q8_1" ? GGML_Q8_1 : t == "q5_1" ? GGML_Q5_1 : 0;
@@ -593,6 +607,18 @@ int main(int argc, char** argv) {
         w.tensor(b + "engram_kv.weight", mat(E * (HC + 1), ncol * PD), Q8, S{uE * (HC + 1), (uint64_t)ncol * PD});
         w.tensor(b + "engram_gate.weight", normw(HC * E), F32, S{(uint64_t)HC, uE});
       }
+    }
+    if (apart) {
+      const int64_t all = (int64_t)w.ts.size();
+      const std::string stem = out.substr(0, out.rfind(".gguf"));
+      Model t;
+      t.str("general.name", "tiny Engram tables");
+      t.u32("split.no", 1);
+      t.u32("split.count", 2);
+      t.i32("split.tensors.count", all);
+      t.ts.push_back(w.take("per_layer_token_embd.weight"));
+      t.write(stem + "-Engram.gguf");
+      w.i32("split.tensors.count", all - 1);
     }
     w.write(out);
     printf("%s: %zu tensors, %zu keys, Engram rows %lld\n", out.c_str(), w.ts.size(), w.kv.size(), (long long)n_rows);

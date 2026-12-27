@@ -83,14 +83,14 @@ std::string gv_words_def(const GpuWeight& w) const {
   static const bool on = getenv("ARC_GV_WORDS") && atoi(getenv("ARC_GV_WORDS")) != 0;
   return on && !cl_.sg8 && w.type == GGML_IQ3_S && !w.iq3t ? " -DGV_WORDS" : "";
 }
-// ARC_GEMV_PAIR64=1 / 0 (else the kind's, gemm::GpuDefaults::gemv_pair64: Alchemist >= 4 rows a sub-group since
-// 2026-12-25, #125, the 140T too; Xe-LPG at any row count since 2026-12-26; off on the other kinds):
+// ARC_GEMV_PAIR64=1 / 0 (else the kind's, gemm::GpuDefaults::gemv_pair64: Xe-LPG at any row count since 2026-12-26;
+// off on the other kinds, on Alchemist and the 140T again since 2026-12-27):
 // the one-token gemv of Q4_K and Q5_K reads four superblocks a step in block reads, and a lane takes both nibbles of
 // the 32 code bytes it loads (decode.cl -DGEMV_PAIR64), where the window loop loads each code byte for two lanes. The
 // same integer sums, the float math grouped differently: not bit for bit. In place of the kind's reads ahead (g.pf),
-// not of one turned on by its switch. Not gemv_v, the fused two-pass form (-DQ2F), gemv_gu, split-K, rows below 1024
-// values, or Q5_K below 4 rows a sub-group: they keep their loops. The conditions are decode.cl's PAIR64's; the start
-// line comes when such a kernel is made (gemv1_defs)
+// not of one turned on by its switch. Not gemv_v, the fused two-pass form (-DQ2F), split-K, rows below 1024 values, or
+// Q5_K below 4 rows a sub-group: they keep their loops. 2-8 rows follow one token's choice (pair64_rows below). The
+// conditions are decode.cl's PAIR64's; the start line comes when such a kernel is made (gemv1_defs)
 int gemv_pair64_min_rows(const GpuWeight& w) const {
   if (w.type != GGML_Q4_K && w.type != GGML_Q5_K) return 0;
   static const int env = getenv("ARC_GEMV_PAIR64") ? (atoi(getenv("ARC_GEMV_PAIR64")) != 0 ? 1 : 0) : -1;
@@ -120,6 +120,22 @@ void plan_pair64(const GpuWeight& w, gemm::GemvParams& g) const {
                     : g.srows < min_r ? "below 4 rows a sub-group" : nullptr;
   if (why) return pair64_left_out(w, why);
   g.pair64 = true, g.pf = 0;
+}
+// 2-8 rows of w take the 64-value step exactly where one token's GEMV of these rows takes it (gemv_mt -DMT_PAIR64):
+// a row's sum then has one rounding, whatever runs beside it (several conversations, drafts), as with every other
+// form of the GEMVs. One token's launch decides: over the whole stack where there is one (qkv + z), and never with the
+// two-pass activations, which it reads in one fused launch
+bool pair64_rows(const GpuWeight& w) const {
+  if (!gemv_pair64_on(w) || q2_fuse_ || (q2mm_ && !q2_off_)) return false;
+  gemm::GemvParams g;
+  if (w.stack_n > w.N) {
+    GpuWeight s = w.unplanned();
+    s.N = s.stack_n;
+    plan_gemv(s, g);
+  } else {
+    plan_gemv(w, g);
+  }
+  return g.pair64;
 }
 // ARC_GV_SGNMASK=1 (2026-12-07, opt-in): gemv_v / gemv_mt_v of the codebook types with signs (IQ2_XXS / IQ2_XS / IQ2_S /
 // IQ3_XXS / IQ3_S) take each 32-block's byte masks from a table in local memory (decode.cl -DSGN_MASKS: 128 or 256
@@ -354,7 +370,15 @@ bool gemv_gu(const GpuWeight& g, const GpuWeight& u, int Mp, cl_mem C,
     g.gurows = grows;
     g.guvk = vk;
     if (g.N % grows) return false;  // (the up rows must start a sub-group of their own: never kernel'd)
-    if (gemv_pair64_on(g)) pair64_left_out(g, "gemv_gu");
+    // (its kernel has no 64-value step: where one token's launch takes it, two launches, the same bits as 2-8 rows)
+    gemm::GemvParams one;
+    plan_gemv(g, one);
+    if (one.pair64) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_INF("inferzero: ARC_GEMV_GU: left out for %s matrices (ARC_GEMV_PAIR64's step)\n", ggml_type_name(g.type));
+      return false;
+    }
     const std::string grf = gemv_grf256() ? "-cl-intel-256-GRF-per-thread " : "";
     g.guk = kernel("decode", grf + "-DQT=" + std::to_string(g.type) + " -DGROWS=" + std::to_string(grows) +
                                  head_defs(false) + (vk ? std::string() : gemv_pf_opt()) + " -DGU2" + iq3t_def(g) +
@@ -587,7 +611,7 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
 // length and token count, then by the GPU's thread count on discrete cards (gemv_mt_rows_by_threads).
 // 27B, 8 rows (bench/gemv_bench): IQ3_XXS gate 23.4 -> 42.9 GB/s with 4 rows per sub-group, IQ3_S down (now gemv_mt_v)
 // 22.6 -> 38.9 with 2; Q6_K one row (it spills with more)
-// ARC_GEMV_MT_Q2F (-1 / unset: kind default, on on Alchemist; 0: off; 1: on): fuse both passes in gemv_mt (-DQ2F)
+// ARC_GEMV_MT_Q2F (-1 / unset: the kind's default; 0: off; 1: on): fuse both passes in gemv_mt (-DQ2F)
 // for non-codebook two-pass weights at T = 2..4.
 bool gemv_mt_q2f_default() const {
   static const int env = getenv("ARC_GEMV_MT_Q2F") ? atoi(getenv("ARC_GEMV_MT_Q2F")) : -1;
@@ -633,6 +657,10 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
   // (the drafter's 9-16 rows, mt16_: one row a sub-group, its 16 accumulators; the laptop's Glimmer drafter, Q8_0,
   //  64 ms a step against 75 with 2 rows, 2026-12-21)
   if (cur_T_ > 8) m.rows = 1;
+  // (the 64-value step: at most 2 rows a sub-group and 256 registers on the kinds that have it, whose registers are
+  //  32 bytes: at 128 every shape spills, at 256 none up to 2 rows, 4 rows do; ocloc 26.40, mtl-h, 2026-12-27)
+  m.pair64 = !m.vk && !m.fused && pair64_rows(w);
+  if (m.pair64) m.rows = std::min(m.rows, 2);
   // (the fused form at rows x slots >= 32 spills with the B-series' 128, ocloc 26.24 bmg-g31: 4 rows and 4 tokens 14-50
   //  scratch messages a thread, 2 rows and 8 tokens 21-55; 16 or fewer none. Kept at 128 until a B60 / B70 MTP A B with
   //  ARC_GEMV_MT_GRF=256 decides: 128 measured faster for MTP there (2026-12-07, docs/spills.md))
@@ -644,6 +672,7 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
     const int from = m.vk ? (m.fused ? 0 : gemm_defaults().gemv_mt_v_grf256_from) : gemm_defaults().gemv_mt_grf256_from;
     if (from > 0 && m.rows * m.tb >= from && !(e && std::string(e) == "128")) m.grf256 = true;
   }
+  if (m.pair64) m.grf256 = true;
   m.head = &w == &lm_head_;  // (its softcap in the epilogue, head_defs)
   m.stack = mt_stack_default();
 }
@@ -825,7 +854,7 @@ void mm_gemv_mt(const char* name, const GpuWeight& w, const gemm::GemvMtParams& 
                                      std::to_string(w.type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
                                      std::to_string(m.tb) + head_defs(m.head) +
                                      (fuse ? " -DQ2F" + q2_defs_ : std::string()) + iq3t_def(w) + gv_mask_def(w, vk) +
-                                     gv_sgn_def() + (sp ? " -DMT_SPLIT" : ""),
+                                     gv_sgn_def() + (sp ? " -DMT_SPLIT" : "") + (m.pair64 ? " -DMT_PAIR64" : ""),
                        vk ? "gemv_mt_v" : "gemv_mt");
   q2_fused_ = fuse;
   int N = w.N, K = w.K, M = Mp, T = cur_T_;

@@ -136,7 +136,12 @@
 #define TP 8
 #endif
 #elif defined(W8)
+#if defined(FOUR_SEQ)  // (ARC_MOE_FOUR_SEQ, the DP4a expert tile of four scales a 64: one part of 16 values after the
+                       //  other, so a token has one live sum, not 4, and 16 tokens fit without spills)
+#define TP 16
+#else
 #define TP (SC32 && TM >= 16 ? 16 : 8)  // 27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills)
+#endif
 #else
 #define TP 1  // native types: Q8_0 is already scheduled well, the K types spill with TP > 1
 #endif
@@ -849,6 +854,22 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
           c0[p] += DOT(BCASTA(aw[p], w), lo[w]);
           c1[p] += DOT(BCASTA(aw[p], w + 8), hi[w]);
         }
+#elif defined(FOUR_SEQ)
+      // (each part's sums are finished and scaled before the next part's start: the same integers, 16 tokens at a time)
+      int plq[TP], phq[TP];
+#define FOUR_PART(A0, wd, W0, STORE)                                                                   \
+  {                                                                                                    \
+    int cq[TP];                                                                                        \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] = DOT(BCAST(aw[p], A0), wd[W0]);              \
+    _Pragma("unroll") for (int w = 1; w < 4; ++w)                                                      \
+      _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] += DOT(BCAST(aw[p], (A0) + w), wd[(W0) + w]); \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) STORE;                                              \
+  }
+      FOUR_PART(0, lo, 0, plq[p] = MULS(cq[p], sc0))
+      FOUR_PART(4, lo, 4, plq[p] += MULS(cq[p], sc1))
+      FOUR_PART(8, hi, 0, phq[p] = MULS(cq[p], sc2))
+      FOUR_PART(12, hi, 4, phq[p] += MULS(cq[p], sc3))
+#undef FOUR_PART
 #else
       int c0[TP], c1[TP], c2[TP], c3[TP];
 #pragma unroll
@@ -897,6 +918,9 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         res[m] = fma(al * dq0, (float)c0[p], fma(al * dq1, (float)c1[p],
                  fma(ah * dq2, (float)c2[p], fma(ah * dq3, (float)c3[p], res[m]))));
 #else
+#if defined(FOUR_SEQ)
+        const int plo = plq[p], phi = phq[p];
+#else
         const int acc0 = c0[p], acc1 = c1[p], acc2 = c2[p], acc3 = c3[p];
 #ifdef TILE_FSC
         const float plo = fma((float)acc1, (float)sc1, (float)acc0 * (float)sc0);
@@ -904,6 +928,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #else
         const int plo = MULS(acc0, sc0) + MULS(acc1, sc1), phi = MULS(acc2, sc2) + MULS(acc3, sc3);
 #endif
+#endif  // FOUR_SEQ
 #endif
 #if !F32S
 #if defined(DBG_NOPOST)

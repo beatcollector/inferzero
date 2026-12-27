@@ -302,7 +302,8 @@ struct KindEntry {
   // (the larger dense prompt products of Inkling 2 and of Qwen4's fast mode in H8 on the XMX wide tile,
   //  zero/gemm/switches.h h8p_mode, ARC_H8_DENSE; H8's rounding, KL-checked. The B-series since 2026-12-18: a Pro
   //  B70, Inkling 2 pp4096 / 16K +3.9 / +3.5 %, Qwen4 fast +5.4 / +5.6 % (#122); Alchemist since 2026-12-23, set in
-  //  defaults_for (#125, an A770, Qwen4 UD-IQ4_XS fast pp4096, f32-ref KL checked))
+  //  defaults_for (#125, an A770, Qwen4 UD-IQ4_XS fast pp4096, f32-ref KL checked); Qwen3.6 35B-A3B on both since
+  //  2026-12-26 (UD-IQ4_XS pp4096: an A770 +12 to +15 %, a B580 +7 %))
   bool h8_dense = false;
   // (one-pass MoE models with Q8_0 experts through moe_rg, expert.h moe_gemm_q8, ARC_MOE_GEMM_Q8's value. The
   //  B-series since 2026-12-18: a Pro B70, Qwen4 Q8_0 fast pp4096 1,644 -> 1,903 tok/s (+15.8 %, #122))
@@ -400,6 +401,7 @@ struct GpuDefaults {
   // Inkling's f32 products (the router, the sinks), as ARC_INK_F32SG: 0 a work-item an output, 1 a sub-group an output,
   // 2 prompt chunks through the shared layer's f32 strategy. Each another sum order: KL-checked
   int ink_f32sg = 1;
+  bool ink_f32_ahead = false;  // ... a sub-group an output: its row read ahead and in blocks, as ARC_INK_F32_AHEAD=1
   // Inkling's small prompt steps with a sub-group a row, as ARC_INK_SG: 1 the row clips and the K / V store, 2 the
   // controllers' gates, 3 both; bit for bit. 0 until a card of the kind measures it (below)
   int ink_sg = 0;
@@ -425,7 +427,7 @@ struct GpuDefaults {
   bool hc_cnorm_vec = false;  // (set in defaults_for)
   // Qwen4's fast mode: the mixers' down projection of prompt chunks in one int8 pass with scales per 32 values
   // (ARC_HC_W8_ONE, engine_flashnext.h; KL-checked): on Alchemist since 2026-12-25, every XeHPG card with DPAS
-  // since 2026-12-26 (set in defaults_for)
+  // since 2026-12-26, Xe-LPG without XMX since 2026-12-27 (set in defaults_for)
   bool hc_w8_one = false;
   int gdn_rows = 8;  // (gdn_state's state rows a sub-group, 8 or 4, ARC_GDN_ROWS; set in defaults_for)
   // ARC_GDN_FAST (bitmask, opt-in, off on every kind): fast SLM-staged forms of gdn_ahead.cl's three kernels (bit 1:
@@ -441,6 +443,11 @@ struct GpuDefaults {
   // where it is not measured, and on the laptop's 125H (at ~95 % of its bandwidth there: hc_cnorm 422 -> 429-440 ms)
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
+  // a prompt chunk's DeltaNet gates in a launch of their own (gdn_gates) before gdn_recur, not in it (bit for bit): in
+  // the recurrence they cost each head's sweep an exp and a log a token. A box's A770 and 245K iGPU, 2026-12-25, pp4096
+  bool gdn_gates_apart = false;
+  // the DeltaNet and attention outputs rotated by the kernels that make them (ARC_H8_OUT, engine_h8.h; bit for bit)
+  bool h8_out = false;
   bool vit_xmx = false, vit_attn_xmx = false;  // (KindEntry's)
   // (by architecture in defaults_for, kinds_xmx8 / kinds_xmx16, once measured:)
   // (the float attention's prompt chunks on XMX, attn_fx16.cl: strategies/attn_float.h, ARC_FA_XMX; KL-checked, not
@@ -464,6 +471,7 @@ struct GpuDefaults {
   bool moe_lean = false, h8_dense = false, moe_lean_q8 = false;  // (KindEntry's)
   bool moe_w8_inline = false;  // moe_gemm's tiles decode their own weights, as ARC_MOE_W8_INLINE=1 (every kind off)
   bool moe_xunpack = false;    // ... into registers, as ARC_MOE_XUNPACK=1 (every kind off)
+  bool moe_four_seq = false;   // the DP4a expert tile of the four-scale types 16 tokens at a time (ARC_MOE_FOUR_SEQ)
   int moe_xgroup = 0;          // moe_gemm's tile reading decode_w8's words once for this many tiles (every kind 0)
   // (ARC_H8_DENSE's default for Inkling 2 alone, zero/gemm/switches.h h8p_env: where h8_dense is on (the B-series,
   //  and Alchemist since 2026-12-23 for Qwen4 fast too), plus the 140T since 2026-12-19: Inkling 2 pp4096 323 ->
@@ -519,6 +527,8 @@ struct GpuDefaults {
   // owner's list that took the 27B's pp4096 1,831 -> 1,940 tok/s, their own part not measured; the third took Qwen4's
   // hc_mix 78.7 -> 68.7 ms precise, 74.6 -> 62.6 fast (#125)
   bool w8dec_grf256 = false, chunk_grf256 = false;
+  // decode_w8_sl's rows of an expert a work-group (16 / 32 / 64), as ARC_W8_ROWS; bit for bit
+  int w8_sl_rows = 16;
   // ARC_W8_FAST=0..3 (set in defaults_for): bit 1 header-first coalesced SLM decode_w8_sl for
   // requantized Q4_K / Q5_K / Q2_K (no wv[8][8], 0 spills at 128 GRF); bit 2 skip empty MoE experts via mtstart;
   // bit 3 both. Bit for bit with the default decode_w8.
@@ -691,6 +701,10 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.hc_cnorm = e.hc_cnorm;
   d.hc_cnorm_vec = k == Kind::XeLPG || x8 || x16;
   d.gdn_ahead = e.gdn_ahead;
+  // (the iGPUs with XMX by architecture: the 140T / 130T as the A770; Lunar and Panther Lake as a B580 without
+  //  gdn_ahead, 2026-12-26: Qwen3.5 4B +6 %, Qwen4 fast +2.5 %. Not on the B-series, which makes the gates ahead)
+  d.gdn_gates_apart = k == Kind::XeLPG || x8 || k == Kind::Xe2LPG || k == Kind::Xe3LPG;
+  d.h8_out = (x8 || x16) && dpas;
   d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = x16;
   // (2026-12-24: at the 1,280 threads of the B580 and B60; 2026-12-25: also at the 1,024 threads of a Pro B50,
@@ -703,7 +717,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.precise_one = one_x16 || (x8 && dpas);
   d.moe_one_precise = d.precise_one || k == Kind::XeLPG;
   // (2026-12-25, Qwen4 UD-IQ4_XS fast, a 4,096-token chunk's GPU time 2,351 -> 2,241 ms on an A770, the KL level)
-  d.hc_w8_one = x8 && dpas;
+  // (Xe-LPG, on DP4a: a Core Ultra 5 245K's iGPU, 2026-12-26, Qwen4 fast pp4096 433 / 435 -> 441 / 453 tok/s)
+  d.hc_w8_one = (x8 && dpas) || k == Kind::XeLPG;
   d.moe_lean = e.moe_lean && dpas;
   d.h8_dense = (e.h8_dense || x8) && dpas;
   d.moe_gemm_q8 = dpas ? e.moe_gemm_q8 : 0;
@@ -817,8 +832,10 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  UD-IQ4_XS fast, --mtp, 256 tokens, code 42.3 -> 48.0 tok/s, chat 26.7 -> 30.2, tool call 33.4 -> 40.7, the same
   //  drafts accepted (#128). The 140T / 130T and the B390 / B370 since 2026-12-26 (the user), with drafting about
   //  110 MB (the 35B models; Qwen3.5 9B 210): a 140T +12.6 % in fast mode, +6.7 % in the default one (pengsolaris,
-  //  #127), the B390 not measured. The other kinds unmeasured: the full head)
-  d.mtp_vocab = x16 || k == Kind::XeLPG || k == Kind::XeLPGPlus ? 65536 : 0;
+  //  #127), the B390 not measured. Alchemist (2x A770, Windows driver 32.0.101.9261, 2026-12-27): Tiel-Coder-35B-A3B
+  //  MTP code 112.1 -> 128.8 tok/s (+14.9 %), story 83.6 -> 92.7 (+10.9 %), Qwen3.8-27B MTP code 47.5 -> 51.1 (+7.7 %),
+  //  identical tokens. The other kinds unmeasured: the full head)
+  d.mtp_vocab = k == Kind::XeLPG || x8 || x16 ? 65536 : 0;
   // (gdn_state's state rows a sub-group, ARC_GDN_ROWS: 4 doubles its sub-groups, the same bits; 8 on every kind until a
   //  card times 4, 2026-12-19: a B70 ran gdn_state at 25 % of its bandwidth on a 4K prompt, 512 sub-groups, #122)
   d.gdn_rows = 8;
@@ -851,6 +868,12 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
     d.ink_ctrl_rt = x16 ? 6 : 8, d.ink_ctrl_re = x16 ? 4 : 3;
   }
 
+  // (Inkling's one-token router and sinks with their row read ahead, 2026-12-27, bit for bit. A B580, UD-IQ4_XS, 128
+  //  tokens, off / on / on / off: ink_router 44.7 / 27.3 / 27.3 / 44.7 ms, ink_sink 43.0 / 17.9 / 17.9 / 42.8, the
+  //  median step 18.2 / 17.9 / 17.8 / 18.3. Every 16-lane XMX kind takes it by architecture. Off on Alchemist: an
+  //  A770's ink_router 188 -> 198 ms, ink_sink 85 -> 93; not measured on the kinds without XMX)
+  d.ink_f32_ahead = x16;
+
   // (Inkling's small prompt steps, 2026-12-16, the laptop's 125H, a 2,048-token prompt, 0 / 3 / 3 / 0 / 0 / 3: the
   //  controllers 617-641 -> 152-156 ms, the rows 137-183 -> 65-74 ms, the prompt 245-276 -> 290-300 tok/s)
   // (the B-series and Alchemist the same day, pp4096 A B B A, equal logits: a B70, #122, 2,051 -> 2,163 tok/s, the rows
@@ -860,8 +883,16 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.w8sb_unroll = e.lanes16;
   d.w8sb_q4k256 = e.lanes16 && k != Kind::Xe3LPG;
   d.w8dec_grf256 = k == Kind::XeHPG || k == Kind::XeLPGPlus;
+  // (2026-12-27: the box's A770, Qwen4 UD-IQ2_XXS fast pp4096, 16 / 32 / 64 / 64 / 32 / 16 rows: decode_w8 137.0 /
+  //  127.2 / 124.8 / 124.9 / 127.1 / 137.2 ms, the experts' tiles the same. The 140T / 130T by architecture. The other
+  //  kinds not measured)
+  d.w8_sl_rows = x8 ? 64 : 16;
   d.chunk_grf256 = k == Kind::XeHPG;
 
+  // (2026-12-26, bit for bit: an A770, Qwen4 UD-IQ2_XXS fast, a 4K prompt: moe_gateup 297 -> 234 ms, moe_down
+  //  200 -> 113; the 140T / 130T by architecture, not measured. Not on the iGPUs without XMX: a 245K's was 1 and
+  //  2.5 % slower with it)
+  d.moe_four_seq = x8;
   d.moe_small256 = k == Kind::XeHPG;
   d.moe_small256_chunks = k == Kind::XeLPGPlus;
   d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG || k == Kind::XeHPG;
@@ -966,14 +997,15 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  tok/s, +6.3 %, the same output. The other kinds until their owners' runs (#121, #125, #131))
   d.gdn_spec_fuse = k == Kind::XeHPG || k == Kind::XeLPGPlus;
 
-  d.gemv_mt_q2f = x8;  // (two A770s: +5.5-6.6 % Qwen4 precise MTP, 0 spills, #241)
+  // (two A770s: +5.5-6.6 % Qwen4 precise MTP, 0 spills, #241; Xe-LPG without XMX: a Core Ultra 5 245K's iGPU, Qwen4
+  //  UD-IQ2_XXS and UD-IQ4_XS with MTP +9 to +11 %, the same text, 2026-12-26)
+  d.gemv_mt_q2f = x8 || k == Kind::XeLPG;
 
-  // (2026-12-25, KL-checked: Q4_K / Q5_K one-token GEMV from 4 rows a sub-group; A770 Windows #125, A B B A:
-  //  9B code +3.0 % / story +2.8 % (+0.5 % over unguarded =1), Qwen4 fast 2G +1.3 % / 1G +3.4 %, 27B +0.2 %;
-  //  0 new spills)
   // (2026-12-26: Xe-LPG at any row count, as measured on a Core Ultra 5 245K's iGPU, A B B A: generation of the 9B
   //  +24 %, the 4B +11 %; KL as before; the 27B, two rows a sub-group, not slower)
-  d.gemv_pair64 = x8 ? 4 : k == Kind::XeLPG ? 1 : 0;
+  // (Alchemist and the 140T: off since 2026-12-27. One token gained up to 3 % there (#125), but 2-8 rows must round as
+  //  one row does, and with this step 3-4 of them, a check of drafts or several chats, are 4-5 % slower on an A770)
+  d.gemv_pair64 = k == Kind::XeLPG ? 1 : 0;
   return d;
 }
 

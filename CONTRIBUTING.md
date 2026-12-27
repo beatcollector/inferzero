@@ -162,7 +162,8 @@ saves a round trip; most items take a minute on a small change.
   - a kernel launched without a local size (`run(..., nullptr)`) must not depend on `get_local_size()` beyond
     size-agnostic loops;
   - no barriers in divergent control flow;
-  - a new kernel has its row in [docs/routes.md](docs/routes.md) (`tests/test_route_table.ps1`);
+  - a new kernel has its row in [docs/routes.md](docs/routes.md) (`tests/test_route_table.ps1`, which also finds a
+    removed kernel that is still asked for by name). After removing one, `gemm_check --quick` starts on a small model;
   - local memory sized for an explicit work-group size;
   - register spills counted (ocloc 26.40, `tools/kernel_isa.sh`, for DG2 and BMG) and named in the description; a form
     that spills is fine where it measures faster ([docs/spills.md](docs/spills.md), "The rule");
