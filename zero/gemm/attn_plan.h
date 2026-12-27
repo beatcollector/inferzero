@@ -164,6 +164,8 @@ struct AttnIn {
   bool window = false;      // some layers with a sliding window (AttnLayer::window: attn_q8 and the decode take it)
   bool ring = false;        // ... their K / V in a ring (AttnLayer::ring: attn_prep -DPREP_RING)
   AttnGate gate = AttnGate::Joined;  // the output gate's form (none: no matter to the routes)
+  bool fx_sized = false;     // attn_fx is the kind's default at the sized prep too: a model whose KL and speed with it
+                             // were measured (Nanbeige4.3, 128 dims)
   bool rope_halves = false;  // NEOX RoPE over each layer's own count of dims (Spark-X)
 #ifdef _WIN32
   bool os_linux = false;    // Linux (a kind's fa_gq_linux; the driver differs by OS)
@@ -441,8 +443,8 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   //      windows and rings, the gate a matrix of its own), whose routes are attn_q8 on DP4a and the decode kernels,
   //      built for the head size, both with the window; attn_ps (256 dims) left out. The XMX forms, at the head size
   //      and with the window, only where asked for (route fx / q8x, ARC_ATTN_FX=1, ARC_ATTN_XMX=1): no kind's default
-  //      until the KL and speed of these models are measured. Gemma 4, Inkling 2 and Qwen3 dense have their own: not
-  //      read
+  //      until the KL and speed of these models are measured (in.fx_sized: Nanbeige4.3's attn_fx was).
+  //      Gemma 4, Inkling 2 and Qwen3 dense have their own: not read
   if (!in.gemma && !in.inkling && !in.qwen3 &&
       (in.hd != 256 || in.rope_norm || in.rope_halves || in.nope || in.window || in.ring ||
        in.gate == AttnGate::Own || in.gate == AttnGate::Head)) {
@@ -451,8 +453,9 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
       note("route attn_ps left out: the sized prep's routes are attn_q8, attn_q8x, attn_fx and the decode");
       p.route = AttnRoute::Q8;
     }
-    p.fx = std::max(p.fx, 0), p.q8x = std::max(p.q8x, 0);
-    p.fx_kind = p.q8x_kind = p.qfx = false, p.ps_pns = 0;
+    if (!in.fx_sized) p.fx = std::max(p.fx, 0), p.fx_kind = false;
+    p.q8x = std::max(p.q8x, 0);
+    p.q8x_kind = p.qfx = false, p.ps_pns = 0;
   }
 
   // ---- attn_fa's q heads a sub-group: the kind's cap (2 on Xe-LPG without DPAS: spills at 4; on Linux its

@@ -31,6 +31,7 @@ const gemm::AttnPlan& attn_plan() const {
     in.qwen4 = q4_forms();
     in.qwen3 = hp.qwen3, in.rope_norm = hp.rope_norm, in.gate = hp.attn_gate;
     in.rope_halves = hp.rope_halves;
+    in.fx_sized = hp.arch == "nanbeige";
     for (const gemm::AttnLayer& a : hp.attn_layers)
       in.nope = in.nope || !a.rope, in.window = in.window || a.window > 0, in.ring = in.ring || a.ring;
     const gemm::AttnEnv env = gemm::attn_env_read();

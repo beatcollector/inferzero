@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Nanbeige4.3 reads prompts faster on Arc B-series cards:** its prompt attention runs on XMX by default. On a B580 a
+  prompt of 4,096 tokens went from about 3,900 to 5,750 tok/s and one of 2,048 from 5,200 to 6,600.
+  `ARC_ATTN_FX=0` turns it off.
 - **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
   keys rotated before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8
   (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and

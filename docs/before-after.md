@@ -95,6 +95,21 @@ That property is what every speed change is held to:
   The slower Q8_0 run was the first of its two each time,
   so the higher one is the fair comparison: Q4_0 is 0.9-5 % faster by it. GPU memory 0.25-0.26 GiB less. The share of
   drafts taken moves by 4 points at most. Not measured on the iGPUs.
+- **2026-12-27, Nanbeige4.3's prompt attention on XMX by default on 16-lane cards** (`attn_fx`, flash attention, at its
+  128-dim heads; `zero/gemm/attn_plan.h` `AttnIn::fx_sized`). Before: `attn_q8` on DP4a, whatever the kind's default,
+  as every model on the sized prep. Nanbeige4.3 3B Q6_K on a B580 under Linux (2026-12-26, an int8 cache with V rotated,
+  `ARC_KV_V8R=2`), three runs each:
+
+  | B580 | before | after |
+  |---|---|---|
+  | prompt of 2,048 tokens, tok/s | 5,201-5,231 | 6,505-6,621 |
+  | prompt of 4,096 tokens, tok/s | 3,801-3,947 | 5,743-5,785 |
+  | attention in the 4,096-token prompt | 548 ms | 217 ms |
+  | KL, 480 tokens of code | 0.00708, 97.6 % the same top token | 0.00672, 96.9 % |
+
+  Not bit for bit. Still to run before it is merged: the KL on 2,048 tokens of prose and code in the default mode. A
+  32,768-token prompt spent 90 % of its time in this attention before; it is not measured after. `ARC_ATTN_FX=0` turns
+  it off. The A770 (8 lanes) keeps `attn_q8`. Muse Glimmer and Spark-X2.6 keep it opt-in: no KL yet.
 - **2026-12-25, Nanbeige4.3: fewer launches a layer, with H8 too (`ARC_DENSE_FOLD`, on; feat/nanbeige-h8-fold).** One
   token takes 10 launches a layer instead of 14: 619 -> 445 a token on the 3B Q6_K. Default mode, `runz --bench-pp 2048
   --n 128`, off / on / on / off, Linux:

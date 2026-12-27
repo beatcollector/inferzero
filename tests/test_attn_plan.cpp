@@ -667,6 +667,19 @@ int main() {
                     (ps ? notes.find("route ps left out") != std::string::npos : notes.empty()),
                 std::string("the sized prep with ARC_ATTN_PLAN=") + r + ", " + at + " (notes: " + notes + ")");
         }
+        // (Nanbeige4.3, fx_sized: attn_fx the kind's default at 128 dims, as at 256; off by hand as elsewhere)
+        {
+          gemm::AttnIn nb = norm;
+          nb.hd = 128, nb.fx_hd = 128, nb.gate = gemm::AttnGate::None, nb.fx_sized = true;
+          const gemm::AttnPlan p = gemm::plan_attention(nb, env_of(Sw{}));
+          Sw s;
+          s.plan = "q8";
+          const gemm::AttnPlan off = gemm::plan_attention(nb, env_of(s));
+          check(p.prep == gemm::AttnPrep::Sized && p.fx == q.fx && p.fx_kind == q.fx_kind && p.fx_nt == q.fx_nt &&
+                    p.fx_nh == q.fx_nh && p.q8x == 0 && !p.q8x_kind && !p.qfx && p.ps_pns == 0 && off.fx == 0 &&
+                    gemm::attn_prompt_route(p, 512, 20000, true, false) == gemm::AttnRoute::Fx,
+                "Nanbeige's attn_fx by the kind, " + at);
+        }
         gemm::AttnIn gem = g128, ink = g128, q3 = g128, q4 = g128;
         gem.gemma = true, ink.inkling = true, q3.qwen3 = true, q4.qwen4 = true;
         check(gemm::plan_attention(gem, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&
