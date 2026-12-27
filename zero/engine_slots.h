@@ -769,12 +769,10 @@
   void keep_draft_rows(int slot, int row, int tok, int Mp) {
     SlotHost& h = slot_host_[slot];
     point_to(slot);
-    if (hlast_ && (mtp_block_ || !hp.streams())) {
+    if (mtp_block_) {  // (token `tok` pairs with the hidden state of the row before it)
       const size_t W4 = mtp_hw() * 4;
-      if (mtp_block_) {  // (token `tok` pairs with the hidden state of the row before it)
-        CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hlast_, hpend_, 0, h.pend.size() * W4, W4, 0, nullptr, nullptr));
-        h.pend.push_back(tok);
-      }
+      CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hlast_, hpend_, 0, h.pend.size() * W4, W4, 0, nullptr, nullptr));
+      h.pend.push_back(tok);
       if (hp.streams()) {  // (Flash Next, Qwen4, QUEUE F34: the row's residual streams as they are)
         CL_CHECK(clEnqueueCopyBuffer(cl_.queue, x_, hlast_, (size_t)row * W4, 0, W4, 0, nullptr, nullptr));
       } else {  // (as head() leaves it: the row's normed hidden state)
