@@ -807,6 +807,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     ple_warm_join();  // (ARC_PLE_WARM's thread reads the model's mapping: stopped within one 64 MB range)
     if (ple_ahead_.valid()) ple_ahead_.wait();  // (it reads the model's mapping)
     plan_summary();  // (ARC_GEMM_PLAN=1: the model's routes and fused forms, zero/gemm_plan.h)
+    ahead_save();
     release_all();
   }
   Engine(const Engine&) = delete;
@@ -1028,11 +1029,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     q2_init();
     // (also in a dry run, --ctx auto's memory plan: H8's buffers and the float copy in aq_ are counted then; self audit
     //  2026-11-08, ~0.35 GB on the 27B)
-    p140_ = p140_wanted();  // (the Arc 140T preset, zero/xe2/engine_xe2.h: it needs H8)
+    p140_ = p140_wanted();  // (the Arc 140T preset, zero/gemm/switches.h: it needs H8)
     if (!p140_ && p140_off_resident() && !opt.dry)  // (why it is off where it would apply: issue #35, an A770's 4B)
       zlog::eprintf("inferzero: XMX + H8 preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
                     "--budget 0 decodes them just in time and turns it on\n", opt.w8_budget_gb);
-    h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/xe2/engine_xe2.h)
+    h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/gemm/switches.h)
     // (replay, the generation steps from recorded mutable command lists, was removed on 2026-12-05 (the user): neutral
     //  or slower than the immediate list on every card measured. A user's ARC_REPLAY gets one line, not silence;
     //  ARC_REPLAY_PROBE, named in the 2026.12.05.03 notes, points to ARC_LAUNCH_STATS, which keeps its measurement)
@@ -1050,8 +1051,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                       "gives its GPU idle time after host waits)\n");
       });
     }
-    h8_dp4a_ = !p140_ && !h8_auto_ && h8_dp4a_wanted();  // (every prompt chunk on iGPUs without XMX: engine_xe2.h)
-    h8p_ = !p140_ && !h8_auto_ && h8p_wanted();  // (ARC_H8_DENSE, some products of a MoE model: engine_xe2.h)
+    h8_dp4a_ = !p140_ && !h8_auto_ && h8_dp4a_wanted();  // (every prompt chunk on iGPUs without XMX: switches.h)
+    h8p_ = !p140_ && !h8_auto_ && h8p_wanted();  // (ARC_H8_DENSE, some products of a MoE model: switches.h)
     h8_init();  // (H8 prompt GEMMs, ARC_H8=1: zero/engine_h8.h; after q2_init, before alloc_buffers)
     p140_ = p140_ && h8_;
     h8p_ = h8p_ && h8_;
@@ -1667,7 +1668,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #endif
     std::vector<std::string> arc;
     for (char** e = env; e && *e; ++e)
-      if (std::strncmp(*e, "ARC_", 4) == 0) arc.emplace_back(*e);
+      if (std::strncmp(*e, "ARC_", 4) == 0 && std::strncmp(*e, "ARC_KERNEL_THREADS=", 19) != 0)  // (it picks no kernel)
+        arc.emplace_back(*e);
     std::sort(arc.begin(), arc.end());
     std::string s = "|head=" + (mtp_file_ ? mtp_file_->path : opt.mtp_model);
     for (const auto& kv : arc) s += "|" + kv;
@@ -1822,6 +1824,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       reset();
       warm_batch();
       dsp_stats_reset();
+      ahead_warm_ = true;
+      ahead_save();  // (the kernels made so far, for the next start after an update: zero/kernel_ahead.h)
       return false;
     }
     std::vector<int> t(std::max(nwarm, 8), tok);  // (the 2-8 row passes below read up to 8: a context under 20 made nwarm < 8)
@@ -1853,6 +1857,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       std::filesystem::create_directories(dir, ec);
       if (FILE* f = plat::fopen_path(marker, "wb")) fclose(f);
     }
+    ahead_warm_ = true;
+    ahead_save();
     return true;
   }
 
@@ -2026,6 +2032,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     lb_xmx_ = false, lb_kind_ = 0;
   }
 #include "gemm_plan.h"  // (ARC_GEMM_PLAN=1: the log of each launch's kernel and options)
+#include "kernel_ahead.h"  // (a start after an update: its kernels compiled ahead on several threads)
 #include "kernel_kit.h"  // (runz --kernel-kit: each kernel's forms timed alone at its real launch)
 #include "gemm/layer.h"  // (the shared GEMM layer's calls: linear, gemm_run; ARC_GEMM_SHARED, Phase 1)
   void collect_profile() {
@@ -2819,16 +2826,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 
 #include "engine_qwen.h"  // (Qwen layers)
 #include "mgpu/engine_tp_shard.h"  // (multi-GPU, zero/mgpu/: this engine as one shard of a model split over GPUs)
-#include "xe2/engine_xe2.h"  // (tuning switches for GPUs with XMX, zero/xe2/; off on the iGPUs)
+#include "gemm/switches.h"  // (the switches' defaults per GPU kind, the presets, the attention on XMX)
 #include "engine_outch.h"  // (the residual's outlier channel kept exact, ARC_OUTCH=1, opt-in)
 #include "engine_h8.h"  // (H8 prompt GEMMs, QUEUE 31.12: Hadamard-rotated int8, ARC_H8=1)
 #include "cpu/engine_hostcpu.h"  // (the weights in host memory computed by the CPU for one token, ARC_HOST_CPU=1)
 #include "cpu/engine_xcpu.h"  // (one token's expert-cache misses computed by the CPU, ARC_XCPU)
-#include "xe2/engine_xw.h"  // (the H8R GEMM on XMX with wider tiles, QUEUE 33.4: by default with h8_auto_ / the 140T preset; ARC_GEMM_XW)
+// (the H8R GEMM on XMX with wider tiles, QUEUE 33.4: by default with h8_auto_ / the 140T preset; ARC_GEMM_XW)
+#include "gemm/strategies/h8_wide.h"
 
 #include "npu/engine_npu.h"  // (the NPU experiment: a share of the Qwen FFN's gate / up on the NPU, ARC_NPU=1)
 
-#include "xe2/engine_moe_xw.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
+#include "gemm/strategies/expert_x.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
 #include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
 #include "engine_moe_seg.h"  // (ARC_MOE_SEG: the experts' gate / up decoded once per layer-major segment)

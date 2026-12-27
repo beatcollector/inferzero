@@ -455,8 +455,11 @@
     return v;
   }
   // (a saved state loads only into the same layout: 4 | 8: the float attention's K / V rows; 16: the two-pass experts;
-  //  128: ARC_KV_V4R's rotated 4-bit V, which a state saved without it, or loaded without it, must not be mixed with)
-  int state_flags() const { return (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0); }
+  //  128: ARC_KV_V4R's rotated 4-bit V, which a state saved without it, or loaded without it, must not be mixed with;
+  //  512, 1024: ARC_KV_V8R's rotated V, its rotated K, the same way)
+  int state_flags() const {
+    return (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0) | kv8r() << 9;
+  }
   // header and device ranges of save_state()
   void save_layout(int keep_from, std::vector<int32_t>& hdr, std::vector<Seg>& segs, bool host_snapshot = true) {
     const auto kl = kv_layers();

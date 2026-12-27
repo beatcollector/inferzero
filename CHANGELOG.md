@@ -12,15 +12,42 @@
   XMX form slower than none there. Off until an A770 measures them.
 - **The encoders' products in H8 on the wide XMX tile, opt-in (`ARC_VIT_H8=1`):** the pictures of Qwen, Inkling 2 and
   Muse Glimmer, Qwen3-ASR's audio and Whisper's; one int8 pass, on Alchemist with the split DPAS. Off until measured.
+- **Qwen4's Balanced mode reads long prompts faster on every GPU with XMX**, about as accurate as before: a 14K prompt
+  +9 % on a B580 (2,565 to 2,804 tokens/s) and +3 % on an A770, a 4K prompt +5 % and +1 %. After 14K tokens an A770
+  also generates 5 % faster. A conversation saved by an earlier version is read again from its text once.
+  `ARC_KV_V8R=0` turns it off.
+- **Qwen4's long prompts are faster on Intel iGPUs without XMX** (Core Ultra 100 H series, Core Ultra 200S), in every
+  mode: a 4K prompt on a Core Ultra 5 245K from about 150 to 185-210 tokens/s in the balanced and precise modes, and
+  from 390 to 430 in the fast one (UD-IQ2_XXS). `ARC_MOE_ONE=0` turns it off.
+- **Flash Next starts in Balanced.** It is about 5 % faster on long prompts than Precise, its default before, takes about
+  half the memory for keys and values, and saves conversations and system prompts. On an A770 it stays close to full
+  precision: KL 0.0005 on code and 0.0049 on prose, against 0.0004 and 0.0030 (#308, thanks to lact-lab). A mode you
+  chose in the launcher or the web UI is kept; `--mode precise` brings the other back.
+- **`ARC_HC_EXACT=1` (opt-in, Arc 140T / 130T): Qwen4's mixer rows keep their file's own steps** (#127). For files such
+  as UD-IQ2_XXS, whose rows were requantized there: precise mode's KL on 2,048 tokens of code goes from 0.0093 to
+  0.0050. Measured on an A770 taken as a 140T, not on a 140T yet.
 - **The launch budget covers a model's features too** (for contributors): a picture, 30 s of audio, Whisper's encoder
   and decoder, a draft and a check of 2, 4 and 8 rows with each drafter, a card's token in both splits, 2 and 4 chats in
   one step, a prompt chunk that reads experts, and the fast and precise modes. `tests/launch_budget.txt` names each
   one's run and `tests/test_launch_budget.ps1` / `.sh` compare its count (`-Feature` / `--feature` for one alone).
   `ARC_LAUNCH_STATS=1` prints these counts in runz, vision_testz, asr_testz and transcribez.
+- **Laptops and desktops with an Arc iGPU without XMX (Core Ultra 100 and 200S) generate faster with Q4_K and Q5_K
+  files.** On a Core Ultra 5 245K Qwen3.5 9B UD-Q4_K_XL went from 9.8 to 12.1 tokens/s and the 4B from 17.6 to 19.5,
+  as accurate as before. `ARC_GEMV_PAIR64=0` turns it off.
+- **`ARC_XRAM_PLAIN=1` (opt-in): experts that fit neither the GPU nor the pinned RAM tier stay in ordinary RAM** (#131).
+  On discrete cards, where the free RAM holds all of them; they came from the SSD or the OS file cache on every use.
+  Meant for split MoE models on Windows, which limits the RAM that GPUs may map: DeepSeek-V4.1 1017 Q8_K_XL on four
+  B60s had a tier 11.5 GiB a GPU short with 973 GiB free. Not measured there yet.
+- **The folder `zero/xe2/` is gone** (for contributors): its three files are parts of the shared layer now,
+  `zero/gemm/switches.h`, `strategies/h8_wide.h` and `strategies/expert_x.h`. Moved as they were; nothing computes or
+  runs differently.
 - **Long prompts are faster on MoE files with MXFP4 experts in the fast mode.** Their experts took the slower per-tile
   kernels, which the start of the server said ("slower expert kernels"). They now take the same path as the other types
   with one scale per 32 values. NemoChonk UD-Q4_K_XL on a B60 and four B50s (`--split layer`): a 12K prompt from 449 to
   762 tokens/s. `ARC_MOE_GEMM_Q8=0` turns it off. The precise mode is as before.
+- **`ARC_MOE_DPASW=1` now works in the older expert kernels of the A-series cards** (`ARC_MOE_X8=1`,
+  `ARC_MOE_RG_XMX=1`). Before, the start check always found it wrong and kept DP4a. It is about 20 % faster than those
+  kernels without it on an A770, but slower than the default, so the default does not change.
 - **Laptops with XMX get the graphics cards' faster kernels by default:** the Arc 140T / 130T those of Alchemist, the
   Arc 140V / 130V and the B390 / B370 those of the B-series, for prompts, generation and drafting of Qwen4 and the
   other MoE models, Inkling 2 and dense models. These defaults follow the architecture and were **not measured on these
@@ -53,6 +80,12 @@
   on lact-lab's two A770s Qwen4 in balanced mode reads a 16K prompt at 2,156 tokens/s instead of 1,435, and on a B580
   with an A770 it is 2,064 instead of 1,535. It needs exactly two cards and a model whose experts all fit in their
   memory; elsewhere the prompt is read as before, and the start says why.
+- **The first start after an update compiles its kernels on several threads.** They were compiled one after another,
+  each when it was first needed. inferzero now remembers which kernels a model used and, after an update of itself or of
+  the driver, compiles those first on up to 8 threads (`ARC_KERNEL_THREADS`; 1 turns it off). On a Linux PC with an
+  A770 and a B580: Qwen3.5 4B 49-51 s to 10 s, Qwen4 35B 220-228 s to 56-57 s. A model's very first start, and the
+  first start of this version, take as long as before (#123). With less than 6.5 GiB of RAM free it uses fewer
+  threads, and after a start that ended in the middle of this the next one compiles them one after another.
 - **A change in a chat of a few thousand tokens no longer reads it all again on a card the model barely fits.** Where a
   Qwen model's weights are decoded just in time (the 27B on a 12 GB card), the points the server can go back to were
   8,192 to 16,384 tokens apart, so a shorter prompt had none: another last question in a 5,100-token chat read 5,072
