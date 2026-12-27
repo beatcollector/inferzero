@@ -81,6 +81,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-27, every generating chat in one batched step** (`Server::gen_step`, `ARC_BATCH_WAIT_MS`, 20 by default;
+  catduckgnaf's PR #324). A step that found another one waiting led at once, so a pass took two chats, however many were
+  generating. Now a step without drafts leads when every chat is at one or 8 are, and waits up to 20 ms for the rest. No
+  GPU memory. Tokens/s of all chats together, `ARC_BATCH_WAIT_MS=0` -> the default:
+
+  | chats | Qwen3.5 9B, a Pro B60 (author) | NemoChonk, B60 + 4x B50 (author) | Qwen3.6 35B, a B580 | the same, an A770 | Qwen3.5 4B, a 245K's iGPU |
+  |---|---|---|---|---|---|
+  | 1 | 52-53 -> 52-53 | 29 -> 29 | 67-71 -> 67-79 | 65-70 -> 68-70 | 19-20 -> 18-20 |
+  | 2 | 92 -> 92-93 | 47-49 -> 48-49 | 80-87 -> 86-99 | 87-93 -> 91-93 | 27-28 -> 22-28 |
+  | 3 | 91-92 -> 117-118 | 47-48 -> 60-61 | | | |
+  | 4 | 91-92 -> 130-132 | 48-49 -> 73 | 81-83 -> 96-114 | 83-87 -> 111-115 | 26-28 -> 42 |
+  | 6 | 91-92 -> 157 | 50 -> 87 | | | |
+
+  - The author's: 400 tokens of code a chat, only the time while all generate, two starts a setting. Ours: 200 tokens a
+    chat, the prompts in the time, two starts of three rounds. On the B580 one of the two starts with the default was
+    faster at every count, one chat included; the other gives 96-98 with four.
+  - The texts are the same as alone, but for the 245K, where `ARC_GEMV_PAIR64` rounds one row and several differently,
+    with 0 too.
+  - With a drafter a step does not wait. Two chats in one pass (8 rows) write no more than one chat alone: 78 / 78-79 on
+    a B580 and 63 / 63 on an A770 (Qwen4 UD-IQ2_XXS, balanced, MTP); with the wait the A770 wrote 46-59 in one start.
 - **2026-12-25, Spark-X2.6's DSpark drafter in Q4_0 rows, not Q8_0, by default (`ARC_DFL_Q4`).** Generation of 256
   tokens, tok/s, Linux, in the order plain, Q8_0, Q4_0, Q4_0, Q8_0, plain (lower, higher reading); every
   text is the same as without the drafter.

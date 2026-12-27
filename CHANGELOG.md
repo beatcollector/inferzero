@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Three or more chats at once are answered faster by the server.** Every chat that is generating now shares one pass
+  of the GPU, up to eight; before, only two did. In all, Qwen3.5 9B on a Pro B60 goes from 91 to 131 tokens/s with four
+  chats and to 157 with six; with four, Qwen3.6 35B goes from 81-83 to 96 on a B580 and from 86 to 113 on an A770, and
+  Qwen3.5 4B from 27 to 42 on a 245K's iGPU. One or two chats are as fast as before. With a drafter nothing changes.
+  `ARC_BATCH_WAIT_MS=0` turns it off (catduckgnaf, PR #324).
 - **Nanbeige4.3 reads prompts faster on Arc B-series cards:** its prompt attention runs on XMX by default. On a B580 a
   prompt of 4,096 tokens went from about 3,900 to 5,800 tok/s and one of 32,768 from 848 to 1,934.
   `ARC_ATTN_FX=0` turns it off.
