@@ -677,6 +677,8 @@
   // so the weights are read once per step instead of once per slot; the parts that follow a sequence (DeltaNet conv
   // and recurrence, RoPE and the K/V write, attention) run per slot on its rows with its state (point_to). Then each
   // slot's MTP block KV / hidden state and DFlash2 context take their row. Returns the logits rows (row b: slot b).
+  // Inkling 2 and DeepSeek-V4.1 since 2026-12-27 (batch_seqs: Inkling's convolutions, K / V and attention, its DSpark
+  // context; DeepSeek's RoPE tables, Engram ids, compressor, indexer and attention per sequence).
   // Dense and MoE Qwen models and Flash Next (Flash Next without a drafter: its PLE token ids, conv and history and its
   // QSA blocks per sequence too); every slot's drafts settled; up to 1 + max(drafts, slots - 1) rows.
   // The bound slot stays bound.
@@ -694,7 +696,8 @@
   // (not the QSA 27B yet: its tails would need the roll-back per row of the batched pass)
   // (nor a model of residual streams, Flash Next / Qwen4 and NemoChonk: hp.streams)
   bool batch_verify_ok() const {
-    return batch_ok() && has_mtp && !hp.streams() && !hp.qsa_own && !pp_front_;
+    // (nor DSpark's yet: its taps' rows wait for verify_done in one buffer, engine_dspark.h)
+    return batch_ok() && has_mtp && !dsp_ && !hp.streams() && !hp.qsa_own && !pp_front_;
   }
   const std::vector<float>& forward_batch(const std::vector<int>& slots, const std::vector<int>& toks) {
     TP_MIRROR_ROWS(forward_batch(slots, toks), TpMirror::kBatch, (int)slots.size());
@@ -707,6 +710,7 @@
       bind(slots[b]);
       if (has_mtp) flush_mtp_pending();
       att_guard(1);
+      if (hp.inkling && pp_seg_first_) ink_ring_guard(1);
     }
     bind(guard.bound);
     clFinish(cl_.queue);
@@ -718,10 +722,11 @@
       batch_.push_back({slots[b], b, 1, h.pos, h.rope_shift});
     }
     const int Mp = 16;
-    if (pp_first()) embed(toks.data(), B, Mp);
+    if (pp_emb()) embed(toks.data(), B, Mp);
     else {
       pp_enter(0, B, Mp);  // (a layer split's later stage: the stage before's rows, zero/mgpu/engine_pp.h)
       if (has_ple()) ple_embed(toks.data(), B);
+      if (hp.ds41) ds_prepare(toks.data(), B);
     }
     // (DFlash2: every row's features go to the first accumulator; each slot's ring takes its row below)
     pos = 0;
@@ -730,16 +735,17 @@
     for (auto& L : layers_) run_layer(L, B, Mp);
     fail_point();
     const std::vector<BatchSeq> seqs = batch_;
+    if (!pp_end()) {  // (a stage before the last: its rows to the next one, no head; each sequence's with its state)
+      pp_out_->assign((size_t)B * pp_w_out(), 0.0f);
+      pp_save(0, B, x_);
+    }
     batch_.clear();
-    if (pp_last()) {
+    if (pp_end()) {
       head_rows(0, B, out_norm_, nullptr);
       if (batch_logits_host_.size() < (size_t)hp.n_vocab * B) batch_logits_host_.resize((size_t)hp.n_vocab * batch_rows_);
       // (rows of n_logits(): the vocabulary, or a split model's shard of it)
       CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * B * 4, batch_logits_host_.data(), 0,
                                    nullptr, nullptr));
-    } else {  // (a stage before the last: its rows to the next one, no head)
-      pp_out_->assign((size_t)B * hp.hce(), 0.0f);
-      pp_save(0, B, x_);
     }
     for (const BatchSeq& q : seqs) {
       point_to(q.slot);
@@ -776,6 +782,9 @@
     clFinish(cl_.queue);
     for (const BatchSeq& q : seqs) {  // (the slots advance once the pass is done; their rings' slots taken)
       SlotHost& h = slot_host_[q.slot];
+      h.written_hi = std::max(h.written_hi, q.pos + 1);
+      // (an Inkling stage's segment before its last of this pass: the next one starts at the same positions)
+      if (!pp_seg_final_) continue;
       h.pos = q.pos + 1;
       h.att_hi = std::max(h.att_hi, h.pos);
       note_mtp_vocab_tokens(&toks[q.row], 1, h.mtp_tier);
@@ -986,6 +995,30 @@
   // a batched pass: each sequence's rows (slot, first row, rows, position, rotary shift); empty otherwise
   struct BatchSeq { int slot, row, n, pos, rs; };
   std::vector<BatchSeq> batch_;
+  // f(first row, rows, position) for the pass's one sequence, or for each of a batched pass with its slot's state
+  template <typename Fn> void batch_seqs(int T, Fn&& f) {
+    if (batch_.empty()) return f(0, T, pos);
+    for (const BatchSeq& q : batch_) {
+      point_to(q.slot);
+      f(q.row, q.n, q.pos);
+    }
+  }
+  // working buffers named from a sequence's first row on while it is in scope (from(); nothing at row 0)
+  struct RowsAt {
+    Engine& e;
+    std::vector<std::pair<cl_mem*, cl_mem>> was;
+    explicit RowsAt(Engine& e_) : e(e_) {}
+    RowsAt(const RowsAt&) = delete;
+    ~RowsAt() {
+      for (auto& [p, b] : was) *p = b;
+    }
+    void at(cl_mem& b, size_t off) {
+      if (!off || !b) return;
+      const cl_mem v = e.from(b, off);
+      was.push_back({&b, b});
+      b = v;
+    }
+  };
   bool vrows_ = false;            // the pending verification is a batched one: its DFlash2 rows in dfl_vrows_
   int dfl_vrows_rows_ = 0;
   cl_mem dfl_vrows_ = nullptr;    // (slots with DFlash2: a slot's rows of a batched verification pass)

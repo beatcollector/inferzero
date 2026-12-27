@@ -611,10 +611,10 @@ with the MTP block (mtp), two conversations batched against each alone (slots), 
 | Inkling 2 Mini | base / short | works | `8C9B0CF29F635EFC` / `3501F8CDC91475A1` |
 | Inkling 2 Mini | MTP / DFlash2 drafters, `--gpus N` | refused | `engine_inkling.h:188` (it drafts with DSpark, `--dspark`) |
 | Inkling 2 Mini | `--split layer` | refused | `engine_load.h:740` |
-| Inkling 2 Mini | `--slots N` (N > 1) | works since 2026-12-26, the slots taking turns | `engine_inkling.h` `ink_state` |
+| Inkling 2 Mini | `--slots N` (N > 1) | works since 2026-12-26, in one pass since 2026-12-27 | `engine_inkling.h` `ink_state`, `ink_seq` |
 | Inkling 2 Mini | weights in host memory | unknown | not in the golden set (MoE) |
-| DeepSeek-V4.1 | `--split layer` | works since 2026-12-26 | `engine_ds41.h` `ds_pp_io` |
-| DeepSeek-V4.1 | slots | work since 2026-12-26, taking turns | `engine_ds41.h` `ds_state` |
+| DeepSeek-V4.1 | `--split layer` | works since 2026-12-26 | `engine_ds41.h` `ds_pp_rows` |
+| DeepSeek-V4.1 | slots | work since 2026-12-26, in one pass since 2026-12-27 | `engine_ds41.h` `ds_state`, `ds_seq` |
 | DeepSeek-V4.1 | drafters | refused | `engine_ds41.h` `load_hparams_ds41` |
 | Gemma 4, Flash Next, DeepSeek-V4.1 | everything else | unknown | no file on the laptop: their own runs (the kit, J) |
 

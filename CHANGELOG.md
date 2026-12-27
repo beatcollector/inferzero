@@ -53,8 +53,8 @@
   Qwen3.5 4B on a B580 went from about 10,960 to 11,440 tokens/s, the 27B from 2,095 to 2,150; on an A770 the 35B from
   2,600 to 2,640. On for the Arc 140T, 140V and B390 too, not measured there.
 - **DeepSeek-V4.1 holds several conversations and splits by layers.** `--slots 2` (up to 8) keeps several chats at
-  once, their answers taking turns; `--split layer` gives each GPU a range of its layers, at any cut. Both were
-  refused before.
+  once and writes their answers in one pass; `--split layer` gives each GPU a range of its layers, at any cut. Both
+  were refused before.
 - **DeepSeek-V4.1 runs on more of the shared kernels.** Its prompt attention (the last 128 keys and the compressed rows
   chosen for each token) is now a form of the shared float attention (Qwen3, Nemotron-H), and its four residual streams
   are read and written by NemoChonk's kernels. The arithmetic is the same, in the same order
@@ -86,8 +86,9 @@
   there and is as before. No more memory. The Arc 140T / 130T take it too, by architecture; it was not measured on
   them. `ARC_MOE_FOUR_SEQ=0` turns it off.
 - **Inkling 2 keeps its conversations.** They are saved to disk as the other models' are, so a chat goes on after a
-  restart or another chat without its prompt being read again, and `--slots 2` (up to 8) holds several at once, their
-  answers taking turns. Each further slot takes the context's memory again.
+  restart or another chat without its prompt being read again, and `--slots 2` (up to 8) holds several at once and
+  writes their answers in one pass (with DSpark, a chat's drafts are checked alone). Each further slot
+  takes the context's memory again.
 - **The launch budget covers a model's features too** (for contributors): a picture, 30 s of audio, Whisper's encoder
   and decoder, a draft and a check of 2, 4 and 8 rows with each drafter, a card's token in both splits, 2 and 4 chats in
   one step, a prompt chunk that reads experts, and the fast and precise modes. `tests/launch_budget.txt` names each

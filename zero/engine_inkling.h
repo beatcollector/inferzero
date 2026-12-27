@@ -1409,6 +1409,130 @@
     set_args(km, 0, parts, ink_g_, ink_att_, NCH, n);
     ink_run1("ink_attn_merge", km, (size_t)n);
   }
+  // rows [r0, r0 + T) of the pass, one sequence at position p0 (its slot's buffers named: batch_seqs): K's and V's
+  // convolutions, the clips and the cache rows, the attention
+  void ink_seq(const InkLayer& L, const InkSlot& S, int r0, int T, int p0) {
+    const InkHp& k = ink_;
+    const int D = hp.head_dim, H = hp.n_head, HKV = hp.n_head_kv, KG = HKV * D, ip = S.ip;
+    RowsAt at(*this);
+    for (cl_mem* b : {&ink_k0_, &ink_v0_, &ink_kc_, &ink_vc_}) at.at(*b, (size_t)r0 * KG * 4);
+    at.at(ink_q_, (size_t)r0 * L.q.N * 4), at.at(ink_r_, (size_t)r0 * L.rel.N * 4);
+    at.at(ink_s_, (size_t)r0 * L.sink.N * 4), at.at(ink_g_, (size_t)r0 * L.gate.N * 4);
+    if (L.glob) at.at(ink_kd_, (size_t)r0 * L.kcp.N * 4), at.at(ink_vd_, (size_t)r0 * L.vcp.N * 4);
+    at.at(ink_att_, (size_t)r0 * H * D * 4);
+    static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;
+    if (T == 1 && !unfused && !dsp_save(S, 0) && !dsp_save(S, 1)) {
+      // (one token: K's and V's convolutions in one launch, ink_conv1x2, each as its own ink_conv1: 48 fewer a token)
+      cl_kernel k2 = ink_k("ink_conv1x2");
+      int has = L.glob ? 1 : 0, nh = hp.n_head_kv, NC = ink_.nc, C = KG;
+      float sc = 1.0f / std::sqrt((float)((L.glob ? 2 : 1) * NC + 1));
+      set_args(k2, 0, ink_k0_, L.k_conv, L.glob ? ink_kd_ : ink_dummy_, S.conv[0], ink_kc_, ink_v0_, L.v_conv,
+               L.glob ? ink_vd_ : ink_dummy_, S.conv[1], ink_vc_, has, nh, C, NC, sc);
+      ink_run1("ink_conv1", k2, (size_t)2 * C);  // (the same profile name: --prof compares them directly)
+    } else {
+      ink_conv(ink_k0_, L.k_conv, L.glob ? ink_kd_ : nullptr, S.conv[0], ink_kc_, KG, T, nullptr, dsp_save(S, 0));
+      ink_conv(ink_v0_, L.v_conv, L.glob ? ink_vd_ : nullptr, S.conv[1], ink_vc_, KG, T, nullptr, dsp_save(S, 1));
+    }
+    // clips (q, r: per-head scales; global: the log-length factor), K's clip, V's RMS norm
+    if (!unfused) {
+      // (I2 step 1: the four row passes below and the cache store in one launch, ink_rows_kv)
+      const auto pow2x16 = [](int n) { return n % 16 == 0 && n <= 256 && (n / 16 & (n / 16 - 1)) == 0; };
+      const bool sg = (ink_sg_steps() & 1) && T > 8 && pow2x16(D) && pow2x16(k.nrel);
+      cl_kernel kr = sg ? ink_k("ink_rows_kv_sg", " -DINK_SGF -DINK_NREL=" + std::to_string(k.nrel))
+                        : ink_k("ink_rows_kv");
+      int HH = H, HK = HKV, DD = D, NR = k.nrel, gt = L.glob ? 1 : 0, cap = S.cap, TT = T;
+      float qt = k.qk_clip, rt = k.rel_clip, al = k.log_alpha, lf = k.log_floor, eps = hp.eps;
+      set_args(kr, 0, ink_q_, ink_r_, ink_kc_, ink_vc_, HH, HK, DD, NR, L.q_clip, L.rel_clip, qt, rt, gt, al, lf, p0,
+               eps, S.kc, S.vc, cap, TT);
+      if (sg)
+        ink_run_sg("ink_rows_kv", kr, (size_t)T * (2 * H + 2 * HKV));
+      else
+        ink_rung("ink_rows_kv", kr, (size_t)T * (2 * H + 2 * HKV), 256);
+    } else {
+      cl_kernel kr = ink_k("ink_rows");
+      const int gt = L.glob ? 1 : 0;  // (llama: tau on q and r of the global layers, whatever alpha's sign)
+      auto rows = [&](cl_mem x, int nrow, int n, cl_mem sc, float thr, int tau, int mode) {
+        int nr = nrow, nn = n, hs = sc ? 1 : 0, md = mode, ut = tau;
+        float th = thr, al = k.log_alpha, lf = k.log_floor, eps = hp.eps;
+        set_args(kr, 0, x, nr, nn, sc ? sc : ink_dummy_, hs, th, ut, al, lf, p0, md, eps);
+        ink_rung("ink_rows", kr, (size_t)T * nrow, 256);
+      };
+      rows(ink_q_, H, D, L.q_clip, k.qk_clip, gt, 0);
+      rows(ink_r_, H, k.nrel, L.rel_clip, k.rel_clip, gt, 0);
+      rows(ink_kc_, HKV, D, nullptr, k.qk_clip, 0, 0);
+      rows(ink_vc_, HKV, D, nullptr, 0.0f, 0, 1);
+    }
+    ink_dump("q", ip, ink_q_, (size_t)T * H * D, T);
+    ink_dump("r", ip, ink_r_, (size_t)T * H * k.nrel, T);
+    ink_dump("kc", ip, ink_kc_, (size_t)T * KG, T);
+    ink_dump("vc", ip, ink_vc_, (size_t)T * KG, T);
+    {  // the slot's cache, then the attention over it (gated)
+      int cap = S.cap;
+      if (unfused) {  // (fused: ink_rows_kv stored them)
+        cl_kernel ks = ink_k("ink_kv_store");
+        int kg = KG, TT = T;
+        set_args(ks, 0, ink_kc_, ink_vc_, S.kc, S.vc, kg, TT, p0, cap);
+        ink_run1("ink_kv_store", ks, (size_t)KG * T);
+      }
+      int ext = L.ext, nrel = k.nrel, HH = H, HK = HKV, win = L.glob ? 0 : k.swa;
+      if (ink_attn_dec_on(T)) {
+        ink_attn_dec(L, S, T, p0, win, cap);
+      } else {
+        {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
+           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written; the
+           //  same for ink_attn_pp, the one launch below either way)
+          const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
+          launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
+        }
+        // (ARC_INK_ATTN_PP, 2026-11-29: chunks of more than 8 rows through ink_attn_pp, one sub-group a (row, query head),
+        //  the bias of each key's distance where it is used; zero/kernels/ops_inkling.cl. KL-checked, not bit for bit.
+        //  ARC_INK_ATTN_PP_TT: rows a work-group, default 4)
+        // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, pp512 102.5 ->
+        //  128.7 tok/s, pp4096 60.0 -> 109.0; against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00447, max 0.149 ->
+        //  0.268 (both at position 126, where the per-tile experts' error is too), the same top token without near-ties
+        //  98.1 % both. =0 off; =1 on discrete cards too, not measured there yet)
+        static const int attn_pp_env = getenv("ARC_INK_ATTN_PP") ? (atoi(getenv("ARC_INK_ATTN_PP")) != 0 ? 1 : 0) : -1;
+        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && (zrt::integrated() || ink_disc4()));
+        const int G = H / HKV;
+        static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
+        // (the attention plan's q heads a sub-group, ARC_ATTN_PLAN=gq=3: their K / V loads shared, bit for bit)
+        //  (and its rows a sub-group, rows=2 / 3: a work-group's rows are then a multiple of them)
+        const int pp_nh = attn_plan().ink_gq, pp_nr = attn_plan().ink_rows, pp_sgr = G / pp_nh;
+        const int pp_tt = std::clamp((pp_tt_env + pp_nr - 1) / pp_nr, 1, std::max(1, 16 / pp_sgr)) * pp_nr;
+        if (attn_pp && T > 8 && D == 128 && nrel <= 32 && pp_sgr * pp_tt <= 16 * pp_nr) {
+          if (!ink_attn_pp_said_ && (ink_attn_pp_said_ = true))
+            zlog::eprintf("inferzero: Inkling 2: the prompt attention one sub-group for %s and %s, %d rows a "
+                          "work-group%s (%s)\n", pp_nr == 1 ? "a row" : (std::to_string(pp_nr) + " rows").c_str(),
+                          pp_nh == 1 ? "a head" : (std::to_string(pp_nh) + " heads").c_str(), pp_tt,
+                          ink_x_planned() ? ", where not on XMX"
+                          : attn_plan().ink_tile == 0 ? "" : attn_plan().ink_tile == 1 ? ", 16 keys a tile"
+                                                           : ", 16 keys a tile, V fetched ahead",
+                          attn_pp_env == 1 ? "ARC_INK_ATTN_PP=1"
+                                           : (std::string(ink_kind()) + "; ARC_INK_ATTN_PP=0 off").c_str());
+          std::string pd;
+          if (pp_nh > 1) pd += " -DIAP_NH=" + std::to_string(pp_nh);
+          if (pp_nr > 1) pd += " -DIAP_NR=" + std::to_string(pp_nr);
+          if (attn_plan().ink_kb != 2) pd += " -DIAP_KB=" + std::to_string(attn_plan().ink_kb);
+          if (attn_plan().ink_grf256) pd += " -cl-intel-256-GRF-per-thread";
+          if (attn_plan().ink_tile >= 2 && !attn_plan().ink_x8) pd += " -DIAT_PF";
+          cl_kernel kp = ink_k(attn_plan().ink_tile > 0 ? "ink_attn_pt" : "ink_attn_pp", pd);
+          const auto pp_run = [&](const char* name, int TN) {
+            int tt = pp_tt;
+            set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0,
+                     win, cap, TN, tt);
+            ink_rung(name, kp, (size_t)HKV * ((TN + pp_tt - 1) / pp_tt), (size_t)16 * pp_sgr * pp_tt / pp_nr);
+          };
+          if (ink_x_takes(L, S, T, p0, win, cap, pp_run)) ink_x_run("ink_attn", L, S, T, p0, win, cap);
+          else pp_run("ink_attn", T);
+        } else {
+          cl_kernel ka = ink_k("ink_attn");
+          set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win,
+                   cap);
+          ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
+        }
+      }
+    }
+  }
   void ink_layer(int slot, int T, int Mp, bool msgs, int& nb) {
     const InkSlot& S = inks_[slot];
     const int ip = S.ip;
@@ -1545,117 +1669,7 @@
     }
     lg.reset();
     h8s.reset();
-    static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;
-    if (T == 1 && !unfused && !dsp_save(S, 0) && !dsp_save(S, 1)) {
-      // (one token: K's and V's convolutions in one launch, ink_conv1x2, each as its own ink_conv1: 48 fewer a token)
-      cl_kernel k2 = ink_k("ink_conv1x2");
-      int has = L.glob ? 1 : 0, nh = hp.n_head_kv, NC = ink_.nc, C = KG;
-      float sc = 1.0f / std::sqrt((float)((L.glob ? 2 : 1) * NC + 1));
-      set_args(k2, 0, ink_k0_, L.k_conv, L.glob ? ink_kd_ : ink_dummy_, S.conv[0], ink_kc_, ink_v0_, L.v_conv,
-               L.glob ? ink_vd_ : ink_dummy_, S.conv[1], ink_vc_, has, nh, C, NC, sc);
-      ink_run1("ink_conv1", k2, (size_t)2 * C);  // (the same profile name: --prof compares them directly)
-    } else {
-      ink_conv(ink_k0_, L.k_conv, L.glob ? ink_kd_ : nullptr, S.conv[0], ink_kc_, KG, T, nullptr, dsp_save(S, 0));
-      ink_conv(ink_v0_, L.v_conv, L.glob ? ink_vd_ : nullptr, S.conv[1], ink_vc_, KG, T, nullptr, dsp_save(S, 1));
-    }
-    // clips (q, r: per-head scales; global: the log-length factor), K's clip, V's RMS norm
-    if (!unfused) {
-      // (I2 step 1: the four row passes below and the cache store in one launch, ink_rows_kv)
-      const auto pow2x16 = [](int n) { return n % 16 == 0 && n <= 256 && (n / 16 & (n / 16 - 1)) == 0; };
-      const bool sg = (ink_sg_steps() & 1) && T > 8 && pow2x16(D) && pow2x16(k.nrel);
-      cl_kernel kr = sg ? ink_k("ink_rows_kv_sg", " -DINK_SGF -DINK_NREL=" + std::to_string(k.nrel))
-                        : ink_k("ink_rows_kv");
-      int HH = H, HK = HKV, DD = D, NR = k.nrel, gt = L.glob ? 1 : 0, p0 = pos, cap = S.cap, TT = T;
-      float qt = k.qk_clip, rt = k.rel_clip, al = k.log_alpha, lf = k.log_floor, eps = hp.eps;
-      set_args(kr, 0, ink_q_, ink_r_, ink_kc_, ink_vc_, HH, HK, DD, NR, L.q_clip, L.rel_clip, qt, rt, gt, al, lf, p0, eps,
-               S.kc, S.vc, cap, TT);
-      if (sg)
-        ink_run_sg("ink_rows_kv", kr, (size_t)T * (2 * H + 2 * HKV));
-      else
-        ink_rung("ink_rows_kv", kr, (size_t)T * (2 * H + 2 * HKV), 256);
-    } else {
-      cl_kernel kr = ink_k("ink_rows");
-      const int gt = L.glob ? 1 : 0;  // (llama: tau on q and r of the global layers, whatever alpha's sign)
-      auto rows = [&](cl_mem x, int nrow, int n, cl_mem sc, float thr, int tau, int mode) {
-        int nr = nrow, nn = n, hs = sc ? 1 : 0, p0 = pos, md = mode, ut = tau;
-        float th = thr, al = k.log_alpha, lf = k.log_floor, eps = hp.eps;
-        set_args(kr, 0, x, nr, nn, sc ? sc : ink_dummy_, hs, th, ut, al, lf, p0, md, eps);
-        ink_rung("ink_rows", kr, (size_t)T * nrow, 256);
-      };
-      rows(ink_q_, H, D, L.q_clip, k.qk_clip, gt, 0);
-      rows(ink_r_, H, k.nrel, L.rel_clip, k.rel_clip, gt, 0);
-      rows(ink_kc_, HKV, D, nullptr, k.qk_clip, 0, 0);
-      rows(ink_vc_, HKV, D, nullptr, 0.0f, 0, 1);
-    }
-    ink_dump("q", ip, ink_q_, (size_t)T * H * D, T);
-    ink_dump("r", ip, ink_r_, (size_t)T * H * k.nrel, T);
-    ink_dump("kc", ip, ink_kc_, (size_t)T * KG, T);
-    ink_dump("vc", ip, ink_vc_, (size_t)T * KG, T);
-    {  // the slot's cache, then the attention over it (gated)
-      int p0 = pos, cap = S.cap;
-      if (unfused) {  // (fused: ink_rows_kv stored them)
-        cl_kernel ks = ink_k("ink_kv_store");
-        int kg = KG, TT = T;
-        set_args(ks, 0, ink_kc_, ink_vc_, S.kc, S.vc, kg, TT, p0, cap);
-        ink_run1("ink_kv_store", ks, (size_t)KG * T);
-      }
-      int ext = L.ext, nrel = k.nrel, HH = H, HK = HKV, win = L.glob ? 0 : k.swa;
-      if (ink_attn_dec_on(T)) {
-        ink_attn_dec(L, S, T, p0, win, cap);
-      } else {
-        {  // (--prof's bytes: the half K and V of the positions in range, each kv head's once (the window's on a sliding
-           //  layer, from 0 on a global one), the rows' q / r / sink / gate floats read, the output floats written; the
-           //  same for ink_attn_pp, the one launch below either way)
-          const int lo = win ? std::max(0, p0 - win + 1) : 0, npos = p0 + T - lo;
-          launch_bytes((uint64_t)std::max(0, npos) * KG * 2 * 2 + (uint64_t)T * H * ((uint64_t)D + nrel + 2 + D) * 4);
-        }
-        // (ARC_INK_ATTN_PP, 2026-11-29: chunks of more than 8 rows through ink_attn_pp, one sub-group a (row, query head),
-        //  the bias of each key's distance where it is used; zero/kernels/ops_inkling.cl. KL-checked, not bit for bit.
-        //  ARC_INK_ATTN_PP_TT: rows a work-group, default 4)
-        // (on by default on an integrated GPU, 2026-12-01: the laptop's 125H, Inkling 2 Mini UD-IQ4_XS, pp512 102.5 ->
-        //  128.7 tok/s, pp4096 60.0 -> 109.0; against f32 over 480 prompt tokens KL mean 0.00370 -> 0.00447, max 0.149 ->
-        //  0.268 (both at position 126, where the per-tile experts' error is too), the same top token without near-ties
-        //  98.1 % both. =0 off; =1 on discrete cards too, not measured there yet)
-        static const int attn_pp_env = getenv("ARC_INK_ATTN_PP") ? (atoi(getenv("ARC_INK_ATTN_PP")) != 0 ? 1 : 0) : -1;
-        const bool attn_pp = attn_pp_env == 1 || (attn_pp_env < 0 && (zrt::integrated() || ink_disc4()));
-        const int G = H / HKV;
-        static const int pp_tt_env = getenv("ARC_INK_ATTN_PP_TT") ? atoi(getenv("ARC_INK_ATTN_PP_TT")) : 4;
-        // (the attention plan's q heads a sub-group, ARC_ATTN_PLAN=gq=3: their K / V loads shared, bit for bit)
-        //  (and its rows a sub-group, rows=2 / 3: a work-group's rows are then a multiple of them)
-        const int pp_nh = attn_plan().ink_gq, pp_nr = attn_plan().ink_rows, pp_sgr = G / pp_nh;
-        const int pp_tt = std::clamp((pp_tt_env + pp_nr - 1) / pp_nr, 1, std::max(1, 16 / pp_sgr)) * pp_nr;
-        if (attn_pp && T > 8 && D == 128 && nrel <= 32 && pp_sgr * pp_tt <= 16 * pp_nr) {
-          if (!ink_attn_pp_said_ && (ink_attn_pp_said_ = true))
-            zlog::eprintf("inferzero: Inkling 2: the prompt attention one sub-group for %s and %s, %d rows a "
-                          "work-group%s (%s)\n", pp_nr == 1 ? "a row" : (std::to_string(pp_nr) + " rows").c_str(),
-                          pp_nh == 1 ? "a head" : (std::to_string(pp_nh) + " heads").c_str(), pp_tt,
-                          ink_x_planned() ? ", where not on XMX"
-                          : attn_plan().ink_tile == 0 ? "" : attn_plan().ink_tile == 1 ? ", 16 keys a tile"
-                                                           : ", 16 keys a tile, V fetched ahead",
-                          attn_pp_env == 1 ? "ARC_INK_ATTN_PP=1"
-                                           : (std::string(ink_kind()) + "; ARC_INK_ATTN_PP=0 off").c_str());
-          std::string pd;
-          if (pp_nh > 1) pd += " -DIAP_NH=" + std::to_string(pp_nh);
-          if (pp_nr > 1) pd += " -DIAP_NR=" + std::to_string(pp_nr);
-          if (attn_plan().ink_kb != 2) pd += " -DIAP_KB=" + std::to_string(attn_plan().ink_kb);
-          if (attn_plan().ink_grf256) pd += " -cl-intel-256-GRF-per-thread";
-          if (attn_plan().ink_tile >= 2 && !attn_plan().ink_x8) pd += " -DIAT_PF";
-          cl_kernel kp = ink_k(attn_plan().ink_tile > 0 ? "ink_attn_pt" : "ink_attn_pp", pd);
-          const auto pp_run = [&](const char* name, int TN) {
-            int tt = pp_tt;
-            set_args(kp, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0,
-                     win, cap, TN, tt);
-            ink_rung(name, kp, (size_t)HKV * ((TN + pp_tt - 1) / pp_tt), (size_t)16 * pp_sgr * pp_tt / pp_nr);
-          };
-          if (ink_x_takes(L, S, T, p0, win, cap, pp_run)) ink_x_run("ink_attn", L, S, T, p0, win, cap);
-          else pp_run("ink_attn", T);
-        } else {
-          cl_kernel ka = ink_k("ink_attn");
-          set_args(ka, 0, ink_q_, ink_r_, ink_s_, ink_g_, S.kc, S.vc, L.rel_bias, ext, nrel, ink_att_, HH, HK, p0, win, cap);
-          ink_rung("ink_attn", ka, (size_t)T * H, (size_t)D);
-        }
-      }
-    }
+    batch_seqs(T, [&](int r0, int n, int p0) { ink_seq(L, S, r0, n, p0); });
     ink_dump("att", ip, ink_att_, (size_t)T * H * D, T);
     // a block's first layer: the stream before it joins the blocks, the attention output starts a new one; else the
     // output is added to the stream (in the conv's launch, ink_conv's add)
@@ -1690,15 +1704,23 @@
       // (2026-12-03: the stream pushed to block nb and the conv's output made the stream in the conv's launch, where
       //  two copies followed it; a later pass's bank block moved out before its first overwrite, ink_chain_nb_)
       const bool chain = nb == ink_chain_nb_;
-      ink_conv_push(ink_ao_, L.post_conv, S.conv[2], ink_cur_, E, T, cur_in, ink_blockv_[nb], chain ? ink_bank_ : nullptr,
-                    dsp_save(S, 2));
+      batch_seqs(T, [&](int r0, int n, int) {
+        const size_t o = r0 * rowE;
+        ink_conv_push(from(ink_ao_, o), L.post_conv, S.conv[2], from(ink_cur_, o), E, n, from(cur_in, o),
+                      from(ink_blockv_[nb], o), chain ? from(ink_bank_, o) : nullptr, dsp_save(S, 2));
+      });
       if (chain) ink_chain_nb_ = -2;  // (the bank is in ink_bank_ from here on)
       ink_sin_ = nullptr;
       ink_dump("ao", ip, ink_cur_, (size_t)T * E, T);
       ++nb;
     } else {
       if (ink_sin_) throw std::logic_error("inkling2: the stream's start outside a block's first layer");
-      if (!o_conv) ink_conv(ink_ao_, L.post_conv, nullptr, S.conv[2], ink_tmp_, E, T, ink_cur_, dsp_save(S, 2));
+      if (!o_conv)
+        batch_seqs(T, [&](int r0, int n, int) {
+          const size_t o = r0 * rowE;
+          ink_conv(from(ink_ao_, o), L.post_conv, nullptr, S.conv[2], from(ink_tmp_, o), E, n, from(ink_cur_, o),
+                   dsp_save(S, 2));
+        });
       ink_dump("ao", ip, ink_tmp_, (size_t)T * E, T);
     }
     // the MoE: its input a mix over the blocks (with the new one) and the stream, the controller, ffn_norm
@@ -1761,7 +1783,11 @@
       ink_dump("mo", ip, ink_mo_, (size_t)T * E, T);
     } else {
       ink_dump("mo", ip, ink_mo_, (size_t)T * E, T);
-      ink_conv(ink_mo_, L.ffn_conv, nullptr, S.conv[3], ink_tmp_, E, T, ink_cur_, dsp_save(S, 3));
+      batch_seqs(T, [&](int r0, int n, int) {
+        const size_t o = r0 * rowE;
+        ink_conv(from(ink_mo_, o), L.ffn_conv, nullptr, S.conv[3], from(ink_tmp_, o), E, n, from(ink_cur_, o),
+                 dsp_save(S, 3));
+      });
     }
     ink_dump("out", ip, ink_cur_, (size_t)T * E, T);
   }
@@ -1864,7 +1890,8 @@
     //  same forward find the rings guarded and the forward counted by its first)
     const int v0 = std::max(0, pp_seg_lo_), v1 = std::min(pp_seg_hi_, V);
     const auto in = [&](int v) { return v >= v0 && v < v1; };
-    if (pp_seg_first_) ink_ring_guard(T);  // (a snapshot's window copied before this pass overwrites it)
+    // (a snapshot's window copied before this pass overwrites it; a batched pass: forward_batch, each slot bound)
+    if (pp_seg_first_ && batch_.empty()) ink_ring_guard(T);
     const int E = hp.n_embd;
     const size_t rowE = (size_t)E * 4, blockB = (size_t)max_chunk * rowE;
     // (a forward that stopped midway (an exception) may have left the loop's stream swapped, or its start set)
@@ -1955,7 +1982,8 @@
     ink_mix(ink_blocks_, nb, ink_cur_, ink_out_res_q_, 1, x_, T);
     ink_dump("fin", 99, x_, (size_t)T * E, T);
     if (dsp_) dsp_after_forward(T);  // (DSpark: the last tap, the head's input; outside verification the context)
-    written_hi_ = std::max(written_hi_, pos + T);  // (the rings' slots written: ink_ring_intact)
+    // (the rings' slots written: ink_ring_intact; a batched pass: in the slots' records, forward_batch)
+    if (batch_.empty()) written_hi_ = std::max(written_hi_, pos + T);
   }
 
   // the tokens' count (vocab_size_unpadded): the logits that are tokens, the head's first rows (runz --kl-ref)

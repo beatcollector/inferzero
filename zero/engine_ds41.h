@@ -250,30 +250,39 @@
     return hp.hce() + ds_.MIX + (c.kvs >= 0 ? (int)((ds_key_bytes() + ds_ix_key_bytes()) / 4) : 0) +
            (c.sel ? 1 + ds_.TOPK : 0) + (c.cand ? 1 + ds_.cand_k : 0);
   }
-  // rows [t0, t0 + T) of the call's hand-off at the cut, the chunk at position p0: out of the buffers into pp_out_, or
-  // from pp_in_ into them (load; the streams' rows T .. Mp zero, as embed leaves them)
-  void ds_pp_io(int cut, int t0, int T, int Mp, int p0, cl_mem x, bool load) {
+  // the pass's rows, [t0, t0 + T) of the call's hand-off: one sequence at p0, or each of a batched pass with its slot's
+  // caches (its rows are the whole call: t0 = 0)
+  void ds_pp_rows(int cut, int t0, int T, int Mp, int p0, cl_mem x, bool load) {
+    if (batch_.empty()) return ds_pp_io(cut, t0, 0, T, Mp, p0, x, load);
+    for (const BatchSeq& q : batch_) {
+      point_to(q.slot);
+      ds_pp_io(cut, t0 + q.row, q.row, q.n, q.row + q.n == T ? Mp - q.row : q.n, q.pos, x, load);
+    }
+  }
+  // rows [t0, t0 + T) of the call's hand-off at the cut, the chunk's rows from r0 on, at position p0: out of the
+  // buffers into pp_out_, or from pp_in_ into them (load; the streams' rows T .. Mp zero, as embed leaves them)
+  void ds_pp_io(int cut, int t0, int r0, int T, int Mp, int p0, cl_mem x, bool load) {
     const DsCut c = ds_cut_at(cut);
     const size_t W = (size_t)ds_pp_width(cut) * 4;
     uint8_t* const base = load ? (uint8_t*)pp_in_ + (size_t)t0 * W : (uint8_t*)pp_out_->data() + (size_t)t0 * W;
     size_t at = 0;
-    // (n rows of rb bytes from row r0 of b on, side by side there, in the hand-off's columns from `at` on)
-    auto part = [&](cl_mem b, size_t rb, int r0, int n, int pad = 0) {
+    // (n rows of rb bytes from row b0 of b on, side by side there, in the hand-off's columns from `at` on)
+    auto part = [&](cl_mem b, size_t rb, int b0, int n, int pad = 0) {
       if (n > 0) {
         std::vector<uint8_t> v((size_t)(n + pad) * rb);
-        if (!load) CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, r0 * rb, n * rb, v.data(), 0, nullptr, nullptr));
+        if (!load) CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, b0 * rb, n * rb, v.data(), 0, nullptr, nullptr));
         for (int i = 0; i < n; ++i) {
           uint8_t *h = base + (size_t)i * W + at, *d = v.data() + (size_t)i * rb;
           if (load) memcpy(d, h, rb);
           else memcpy(h, d, rb);
         }
         if (load)
-          CL_CHECK(clEnqueueWriteBuffer(cl_.queue, b, CL_TRUE, r0 * rb, v.size(), v.data(), 0, nullptr, nullptr));
+          CL_CHECK(clEnqueueWriteBuffer(cl_.queue, b, CL_TRUE, b0 * rb, v.size(), v.data(), 0, nullptr, nullptr));
       }
       at += rb;
     };
-    part(x, (size_t)hp.hce() * 4, 0, T, load ? Mp - T : 0);
-    part(ds_mixF_, (size_t)ds_.MIX * 4, 0, T);
+    part(x, (size_t)hp.hce() * 4, r0, T, load ? Mp - T : 0);
+    part(ds_mixF_, (size_t)ds_.MIX * 4, r0, T);
     if (c.kvs >= 0) {
       const DsLayer& S = dsl_[c.kvs];
       const int n0 = p0 / S.rt, nn = (p0 + T) / S.rt - n0;
@@ -282,15 +291,15 @@
       part(S.ic, ds_ix_key_bytes(), n0, nn);
     }
     if (c.sel) {
-      part(ds_nsel_, 4, 0, T);
-      part(ds_sel_, (size_t)ds_.TOPK * 4, 0, T);
+      part(ds_nsel_, 4, r0, T);
+      part(ds_sel_, (size_t)ds_.TOPK * 4, r0, T);
     }
     if (!c.cand) return;
     const bool any = (p0 + T) / dsl_[ds_.cand_src].rt > 0;  // (no compressed row yet: no candidates, ds_layer)
-    if (load) zero_k(ds_cand_, ((size_t)T * ds_nbmax_ + 3) / 4 * 4, "DS4.1 candidates: fill");
-    part(ds_nbsel_, 4, 0, any ? T : 0);
-    part(ds_bsel_, (size_t)ds_.cand_k * 4, 0, any ? T : 0);
-    if (load && any) ds_cand_map(0, T);
+    if (load) zero_k(from(ds_cand_, (size_t)r0 * ds_nbmax_), (size_t)T * ds_nbmax_, "DS4.1 candidates: fill");
+    part(ds_nbsel_, 4, r0, any ? T : 0);
+    part(ds_bsel_, (size_t)ds_.cand_k * 4, r0, any ? T : 0);
+    if (load && any) ds_cand_map(r0, T);
   }
   // the candidate map's rows [q0, q0 + n) from their blocks
   void ds_cand_map(int q0, int n) {
@@ -426,13 +435,15 @@
       if (S.kv_here || (S.here && S.kv_own)) n += (size_t)(c / S.rt + 2) * (ds_key_bytes() + ds_ix_key_bytes());
     return n;
   }
+  // the candidate map's blocks over so many compressed rows: a multiple of 4, so each token's bytes start on a word
+  size_t ds_cand_blocks(size_t rows) const { return ((rows + ds_.cand_bs - 1) / ds_.cand_bs + 3) / 4 * 4; }
   size_t ds_ctx_buf_bytes(int c) const {
     const size_t M = max_chunk;
     int min_rt = 2;
     for (const DsLayer& L : dsl_) if (L.rt) min_rt = std::min(min_rt, L.rt);
     const size_t rows = (size_t)c / min_rt + 64;
     const size_t q = std::max<size_t>(1, std::min<size_t>(M, ((size_t)64 << 20) / rows));
-    const size_t nb = (rows + ds_.cand_bs - 1) / ds_.cand_bs;
+    const size_t nb = ds_cand_blocks(rows);
     size_t n = q * rows * 4 + q * nb * 4 + (M * nb + 3) / 4 * 4;  // ds_sc_, ds_bsc_, ds_cand_
     if (ds_lm_on()) {  // (ARC_DS_LM: the segment's residual streams and a set of DsChunkBufs a further chunk view)
       const size_t seg = lm_seg_for(c), views = (seg + M) / M;
@@ -446,7 +457,9 @@
     const size_t M = max_chunk;
     const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head;
     if (!hco_) hco_ = buf(M * E * 4);
-    for (int i = 0; i < 2; ++i) ds_rt_[i] = buf((M + kDsPad) * (hp.n_rot / 2) * 8);
+    // (a batched pass: a table a slot, one after the other, up to kMaxSlots of kDsPad + 1 rows)
+    const size_t rt_rows = std::max(M + kDsPad, opt.slots > 1 ? (size_t)kMaxSlots * (kDsPad + 1) : 0);
+    for (int i = 0; i < 2; ++i) ds_rt_[i] = buf(rt_rows * (hp.n_rot / 2) * 8);
     ds_mixA_ = buf(M * d.MIX * 4);
     const float one[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     ds_first_ = buf(sizeof one, one);
@@ -468,7 +481,7 @@
     const size_t rows = (size_t)ctx / min_rt + 64;
     ds_sc_q_ = (int)std::max<size_t>(1, std::min<size_t>(M, ((size_t)64 << 20) / rows));
     ds_sc_ = buf((size_t)ds_sc_q_ * rows * 4);
-    ds_nbmax_ = (int)((rows + d.cand_bs - 1) / d.cand_bs);
+    ds_nbmax_ = (int)ds_cand_blocks(rows);
     ds_bsc_ = buf((size_t)ds_sc_q_ * ds_nbmax_ * 4);
     ds_sel_ = buf(M * std::max(1, d.TOPK) * 4);
     ds_nsel_ = buf(M * 4);
@@ -500,10 +513,20 @@
   }
 
   // Per chunk (from embed): the RoPE tables of positions pos - kDsPad .. pos + T - 1 (window layers plain, compressed
-  // layers with YaRN's frequency interpolation), and the Engram rows of the chunk's tokens.
+  // layers with YaRN's frequency interpolation), and the Engram rows of the chunk's tokens. A batched pass: each
+  // sequence's table of its own positions one after the other (ds_rt_row), its tokens after its slot's history.
+  // (the first table row of sequence seq, whose first row in the pass is r0)
+  int ds_rt_row(int seq, int r0) const { return seq * kDsPad + r0; }
   void ds_prepare(const int* tokens, int T) {
     const DsHp& d = ds_;
-    const int R = hp.n_rot, n = T + kDsPad;
+    struct Seq {
+      int row, n, pos;
+      std::vector<int>* hist;
+    };
+    std::vector<Seq> seqs;
+    if (batch_.empty()) seqs.push_back({0, T, pos, &ds_hist_});
+    for (const BatchSeq& q : batch_) seqs.push_back({q.row, q.n, q.pos, &slot_host_[q.slot].ds_hist});
+    const int R = hp.n_rot, n = T + kDsPad * (int)seqs.size();
     for (int ty = 0; ty < 2; ++ty) {
       const double theta = ty ? d.base1 : d.base0;
       std::vector<double> f(R / 2);
@@ -517,13 +540,15 @@
         }
       }
       std::vector<float> tab((size_t)n * R);
-      for (int r = 0; r < n; ++r) {
-        const double p = (double)pos - kDsPad + r;
-        for (int i = 0; i < R / 2; ++i) {
-          tab[(size_t)r * R + 2 * i] = (float)std::cos(p * f[i]);
-          tab[(size_t)r * R + 2 * i + 1] = (float)std::sin(p * f[i]);
+      for (size_t s = 0; s < seqs.size(); ++s)
+        for (int r = 0; r < seqs[s].n + kDsPad; ++r) {
+          const double p = (double)seqs[s].pos - kDsPad + r;
+          float* t = &tab[(size_t)(ds_rt_row((int)s, seqs[s].row) + r) * R];
+          for (int i = 0; i < R / 2; ++i) {
+            t[2 * i] = (float)std::cos(p * f[i]);
+            t[2 * i + 1] = (float)std::sin(p * f[i]);
+          }
         }
-      }
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ds_rt_[ty], CL_TRUE, 0, tab.size() * 4, tab.data(), 0, nullptr, nullptr));
     }
     // Engram: per token, its compressed id and those of the ngram - 1 before it (missing or out of range: the pad id)
@@ -532,15 +557,14 @@
     std::vector<const uint8_t*> a((size_t)T * nc);  // (the rows, asked for in one list before they are read)
     for (size_t e = 0; e < d.ple_layers.size(); ++e) {
       if (!dsl_[d.ple_layers[e]].here) continue;  // (another stage's)
-      for (int t = 0; t < T; ++t) {
+      for (const Seq& s : seqs) for (int t = s.row; t < s.row + s.n; ++t) {
         uint64_t tk[8];
         // (as llama.cpp's engram_hash, the DeepSeek reference: once a shift is blocked, by the sequence start or a dead
         //  token (outside the map, or mapped below 0), every longer one is the pad too. The same rows as before on any
         //  text without a dead token inside it; audit 2026-11-18)
         bool blocked = false;
         for (int k = 0; k < ng; ++k) {
-          const int j = t - k;
-          const int id = j >= 0 ? tokens[j] : (-j - 1 < (int)ds_hist_.size() ? ds_hist_[-j - 1] : -1);
+          const int id = ds_token(tokens + s.row, t - s.row - k, *s.hist);
           const bool dead = id < 0 || id >= (int)d.tmap.size() || d.tmap[id] < 0;
           blocked = blocked || dead;
           tk[k] = (uint64_t)(blocked ? d.pad_c : d.tmap[id]);
@@ -564,12 +588,15 @@
                                     nullptr, nullptr));
     }
     // the history after the chunk (newest first)
-    std::vector<int> h;
-    for (int k = 0; k < ng - 1; ++k) {
-      const int j = T - 1 - k;
-      h.push_back(j >= 0 ? tokens[j] : (-j - 1 < (int)ds_hist_.size() ? ds_hist_[-j - 1] : -1));
+    for (const Seq& s : seqs) {
+      std::vector<int> h;
+      for (int k = 0; k < ng - 1; ++k) h.push_back(ds_token(tokens + s.row, s.n - 1 - k, *s.hist));
+      *s.hist = h;
     }
-    ds_hist_ = h;
+  }
+  // token j of the rows (j < 0: of the history before them, newest first; -1 before the text's start)
+  static int ds_token(const int* tokens, int j, const std::vector<int>& hist) {
+    return j >= 0 ? tokens[j] : -j - 1 < (int)hist.size() ? hist[-j - 1] : -1;
   }
 
   // A snapshot of what a step leaves besides the position-indexed compressed rows and index keys (rows below
@@ -830,40 +857,25 @@
     cur_T_ = saved;
   }
 
-  void ds_layer(Layer& L0, int T, int Mp) {
-    DsLayer& L = dsl_[L0.il];
+  // rows [r0, r0 + T) of the pass, its seq-th sequence, at position `at` (its slot's buffers named: batch_seqs): the
+  // rotations and the window's key, the compressor, the indexer, the attention
+  void ds_seq(const DsLayer& L, int il, int seq, int r0, int T, int Mp, int at) {
     const DsHp& d = ds_;
-    const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head, il = L0.il, ty = L.rt ? 1 : 0;
-    // Engram before the block
-    if (L.eng >= 0) {
-      quant_rows(ds_eng_[L.eng], d.ncol * d.PD, Mp, T, 1);
-      linear("ds_engram_kv", L.eng_kv, Mp, ds_ekv_, (d.HC + 1) * E, 0, 0, true);
-      cl_kernel k = kernel("ops", "", "ds_engram");
-      float eps = hp.eps;
-      int EE = E;
-      set_args(k, 0, x_, ds_ekv_, L.eng_gate, EE, eps);
-      size_t gws[2] = {256, (size_t)T * d.HC}, lws[2] = {256, 1};
-      run("ds_engram", k, 2, gws, lws);
-    }
-    // attention site
-    ds_mix(L.hc_fn[0], L.hc_base[0], L.hc_scale[0], T, ds_mixA_);
-    ds_collapse(ds_mixF_, il == 0 ? 1 : 0, L0.attn_norm, 0, T, Mp);
-    linear("ds_q_a", L.q_a, Mp, ds_qa_, d.QL, 0, 0, true);
-    linear("ds_kv", L.kv, Mp, ds_kv_, D, 0, 0, true);
-    if (L.kv_own) {
-      linear("ds_comp_kv", L.comp_kv, Mp, ds_cv_, D, 0, 0, true);
-      if (L.rt > 1) linear("ds_comp_gate", L.comp_gate, Mp, ds_cg_, D, 0, 0, true);
-    }
-    if (L.ix_own) linear("ds_ix_proj", L.ix_proj, Mp, ds_iw_, d.IH, 0, 0, true);
-    rmsnorm_quant(ds_qa_, 0, L.q_a_norm, d.QL, Mp, T, 1);
-    linear("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
-    if (L.ix_own) linear("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
+    const int D = hp.head_dim, H = hp.n_head, ty = L.rt ? 1 : 0;
+    RowsAt v(*this);
+    for (cl_mem* b : {&ds_kv_, &ds_cv_, &ds_cg_}) v.at(*b, (size_t)r0 * D * 4);
+    v.at(ds_kvh_, r0 * ds_key_bytes()), v.at(ds_q_, (size_t)r0 * H * D * 4);
+    v.at(ds_iq_, (size_t)r0 * d.IH * d.ID * 4), v.at(ds_iw_, (size_t)r0 * d.IH * 4);
+    v.at(ds_nsel_, (size_t)r0 * 4), v.at(ds_sel_, (size_t)r0 * std::max(1, d.TOPK) * 4);
+    v.at(ds_nbsel_, (size_t)r0 * 4), v.at(ds_bsel_, (size_t)r0 * std::max(1, d.cand_k) * 4);
+    v.at(ds_cand_, (size_t)r0 * ds_nbmax_), v.at(ds_att_, (size_t)r0 * (H / d.G) * D * 4);
+    v.at(ds_rt_[ty], (size_t)ds_rt_row(seq, r0) * hp.n_rot * 4);
     // (to_slot: one token's key into its window slot now. The key it replaces is W positions back, out of the window)
     const bool to_slot = T == 1 && !ds_attn1();
     {
       cl_kernel k = kernel("ops", ds_kv_defs() + (ds_kv8() ? " -DDS_DST_I8" : " -DDS_DST_KV") + " -DDS_ROPE_QK",
                            "ds_rope_qk");
-      int d0 = to_slot ? pos % d.W : 0, KK = D, R = hp.n_rot, po = kDsPad, nk = T, HH = H;
+      int d0 = to_slot ? at % d.W : 0, KK = D, R = hp.n_rot, po = kDsPad, nk = T, HH = H;
       float eps = hp.eps;
       set_args(k, 0, ds_kv_, to_slot ? L.ring : ds_kvh_, d0, KK, L.kv_norm, eps, ds_rt_[ty], R, po, nk, ds_q_, HH);
       size_t gws[2] = {16, (size_t)T * (H + 1)}, lws[2] = {16, 1};
@@ -871,12 +883,12 @@
     }
     // the compressor: the groups completed in this chunk become compressed rows n0 .. n1 - 1 of this layer's caches
     if (L.kv_own) {
-      const int rt = L.rt, n0 = pos / rt, n1 = (pos + T) / rt, nn = n1 - n0;
+      const int rt = L.rt, n0 = at / rt, n1 = (at + T) / rt, nn = n1 - n0;
       if (n1 > L.cap) throw std::runtime_error("deepseek41: compressed cache full");
       if (nn > 0) {
         {
           cl_kernel k = kernel("ops", "", "ds_compress");
-          int DD = D, r = rt, p0 = pos, a = n0;
+          int DD = D, r = rt, p0 = at, a = n0;
           set_args(k, 0, ds_cv_, ds_cg_, L.pend, DD, r, p0, a, ds_lat_);
           size_t gws[2] = {(size_t)D, (size_t)nn};
           run("ds_compress", k, 2, gws, nullptr);
@@ -893,26 +905,26 @@
           cur_T_ = saved;
         }
         ds_matmul_rows("ds_ix_k", L.ix_k, nn, ds_ik_, d.ID);
-        const int po = n0 * rt - pos + kDsPad;
+        const int po = n0 * rt - at + kDsPad;
         ds_norm_rope(ds_ik_, L.ic, d.ID, nn, L.ix_knorm, 1, 1, rt, po, 1.0f, n0, true);
         ds_norm_rope(ds_lat2_, L.cc, D, nn, nullptr, 1, 1, rt, po, 1.0f, n0, true, true);
       }
-      if (rt > 1 && (pos + T) % rt) {  // the tokens of the group not complete yet
+      if (rt > 1 && (at + T) % rt) {  // the tokens of the group not complete yet
         cl_kernel k = kernel("ops", "", "ds_pend_store");
-        int DD = D, r = rt, p0 = pos, b = n1;
+        int DD = D, r = rt, p0 = at, b = n1;
         set_args(k, 0, ds_cv_, ds_cg_, L.pend, DD, r, p0, b);
-        size_t gws[2] = {(size_t)D, (size_t)((pos + T) % rt)};
+        size_t gws[2] = {(size_t)D, (size_t)((at + T) % rt)};
         run("ds_pend", k, 2, gws, nullptr);
       }
     }
     // the indexer: per query, the top-k of the visible compressed rows of its KV source
     if (L.ix_own) {
       const DsLayer& K = dsl_[L.kvs];
-      const int rt = L.rt, nrows = (pos + T) / rt, ld = (nrows + 63) / 64 * 64;
+      const int rt = L.rt, nrows = (at + T) / rt, ld = (nrows + 63) / 64 * 64;
       const bool is_cand = il == d.cand_src && d.cand_k > 0;
       const bool use_cand = !is_cand && d.cand_src >= 0 && il > d.cand_src && d.cand_k > 0 && L.kvs == dsl_[d.cand_src].kvs;
       ds_norm_rope(ds_iq_, ds_iq_, d.ID, T * d.IH, nullptr, ty, d.IH, 1, kDsPad, 1.0f);
-      if (is_cand) zero_k(ds_cand_, ((size_t)T * ds_nbmax_ + 3) / 4 * 4, "DS4.1 candidates: fill");  // (a kernel: no wait)
+      if (is_cand) zero_k(ds_cand_, (size_t)T * ds_nbmax_, "DS4.1 candidates: fill");  // (a kernel: no wait)
       for (int q0 = 0; q0 < T; q0 += ds_sc_q_) {
         const int Tq = std::min(ds_sc_q_, T - q0);
         if (nrows > 0) {
@@ -921,7 +933,7 @@
           const bool ix16 = !ix1 && d.IH <= 32 && d.ID % 16 == 0;
           cl_kernel k = ix16 ? kernel("ops", ds_kv_defs() + " -DDS_IH=" + std::to_string(d.IH), "ds_ix_scores16")
                              : kernel("ops", ds_kv_defs(), "ds_ix_scores");
-          int ih = d.IH, id = d.ID, nr = nrows, p0 = pos, r = rt, tq = q0, l2 = ld, uc = use_cand ? 1 : 0,
+          int ih = d.IH, id = d.ID, nr = nrows, p0 = at, r = rt, tq = q0, l2 = ld, uc = use_cand ? 1 : 0,
               nb = ds_nbmax_, bs = d.cand_bs;
           set_args(k, 0, ds_iq_, ds_iw_, K.ic, ih, id, nr, p0, r, tq, ds_sc_, l2, ds_cand_, uc, nb, bs);
           size_t gws[2] = {(size_t)ld, (size_t)Tq}, lws[2] = {64, 1};
@@ -929,7 +941,7 @@
         }
         auto topk = [&](cl_mem sc, int ldsc, int kk, int bs_div, cl_mem sel, cl_mem nsel, int ldsel) {
           cl_kernel k = kernel("ops", "", "ds_topk");
-          int l2 = ldsc, n = 0, k2 = kk, p0 = pos, r = rt, tq = q0, pq = 1, bd = bs_div, ls = ldsel;
+          int l2 = ldsc, n = 0, k2 = kk, p0 = at, r = rt, tq = q0, pq = 1, bd = bs_div, ls = ldsel;
           set_args(k, 0, sc, l2, n, k2, p0, r, tq, pq, bd, sel, nsel, ls);
           size_t gws[2] = {256, (size_t)Tq}, lws[2] = {256, 1};
           run("ds_topk", k, 2, gws, lws);
@@ -937,7 +949,7 @@
         if (is_cand && nrows > 0) {
           {
             cl_kernel k = kernel("ops", "", "ds_block_max");
-            int l2 = ld, p0 = pos, r = rt, tq = q0, bs = d.cand_bs, nb = ds_nbmax_;
+            int l2 = ld, p0 = at, r = rt, tq = q0, bs = d.cand_bs, nb = ds_nbmax_;
             set_args(k, 0, ds_sc_, l2, p0, r, tq, bs, ds_bsc_, nb);
             size_t gws[2] = {(size_t)ds_nbmax_, (size_t)Tq};
             run("ds_block_max", k, 2, gws, nullptr);
@@ -963,18 +975,18 @@
     FloatSets fs;
     fs.a = {H, hp.n_head_kv, D, d.W, d.W, ds_kvb() == 2};
     fs.keys = {d.W + (L.rt ? d.TOPK : 0), ds_kv8()};
-    fs.rows = ds_kvh_, fs.rows_from = to_slot ? pos + 1 : pos, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
+    fs.rows = ds_kvh_, fs.rows_from = to_slot ? at + 1 : at, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
     if (!attn1 && float_sets_ok(fs.a, T)) {  // (ARC_FA_SETS: the shared float attention)
       fs.q = ds_q_;
       fs.sel = ds_sel_, fs.nsel = ds_nsel_, fs.ldsel = std::max(1, d.TOPK), fs.sinks = L.sinks;
       fs.tab = ds_rt_[ty], fs.nrot = hp.n_rot, fs.toff = kDsPad, fs.groups = d.G;
-      float_sets(fs, T, Mp, pos, ds_att_);
+      float_sets(fs, T, Mp, at, ds_att_);
     } else if (T <= kRows && !attn1) {
       if (!ds_apart_) ds_apart_ = buf((size_t)kRows * H * S * (D + 2) * 4);
       const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
       {
         cl_kernel k = kernel("ops", ds_kv_defs(), "ds_attn_split");
-        int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), p0 = pos, HH = H, SS = S, pn = fs.rows_from;
+        int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), p0 = at, HH = H, SS = S, pn = fs.rows_from;
         set_args(k, 0, ds_q_, ds_kvh_, L.ring, W, K ? K->cc : L.ring, ds_sel_, ds_nsel_, us, ls, L.sinks, p0, pn, HH,
                  SS, ds_apart_);
         size_t gws[3] = {(size_t)16 * H, (size_t)T, (size_t)S}, lws[3] = {(size_t)16 * hpw, 1, 1};
@@ -990,14 +1002,46 @@
     } else {
       cl_kernel k = kernel("ops", ds_kv_defs(), "ds_attn");
       const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
-      int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), R = hp.n_rot, po = kDsPad, p0 = pos, HH = H,
+      int W = d.W, us = L.rt ? 1 : 0, ls = std::max(1, d.TOPK), R = hp.n_rot, po = kDsPad, p0 = at, HH = H,
           hpg = H / d.G, MM = Mp;
       set_args(k, 0, ds_q_, ds_kvh_, L.ring, W, K ? K->cc : L.ring, ds_sel_, ds_nsel_, us, ls, L.sinks, ds_rt_[ty], R, po,
                p0, HH, hpg, MM, ds_att_);
       size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {(size_t)16 * hpw, 1};
       run("ds_attn", k, 2, gws, lws);
     }
-    if (!to_slot) float_ring_store(fs, pos, T);
+    if (!to_slot) float_ring_store(fs, at, T);
+  }
+
+  void ds_layer(Layer& L0, int T, int Mp) {
+    DsLayer& L = dsl_[L0.il];
+    const DsHp& d = ds_;
+    const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head, il = L0.il;
+    // Engram before the block
+    if (L.eng >= 0) {
+      quant_rows(ds_eng_[L.eng], d.ncol * d.PD, Mp, T, 1);
+      linear("ds_engram_kv", L.eng_kv, Mp, ds_ekv_, (d.HC + 1) * E, 0, 0, true);
+      cl_kernel k = kernel("ops", "", "ds_engram");
+      float eps = hp.eps;
+      int EE = E;
+      set_args(k, 0, x_, ds_ekv_, L.eng_gate, EE, eps);
+      size_t gws[2] = {256, (size_t)T * d.HC}, lws[2] = {256, 1};
+      run("ds_engram", k, 2, gws, lws);
+    }
+    // attention site
+    ds_mix(L.hc_fn[0], L.hc_base[0], L.hc_scale[0], T, ds_mixA_);
+    ds_collapse(ds_mixF_, il == 0 ? 1 : 0, L0.attn_norm, 0, T, Mp);
+    linear("ds_q_a", L.q_a, Mp, ds_qa_, d.QL, 0, 0, true);
+    linear("ds_kv", L.kv, Mp, ds_kv_, D, 0, 0, true);
+    if (L.kv_own) {
+      linear("ds_comp_kv", L.comp_kv, Mp, ds_cv_, D, 0, 0, true);
+      if (L.rt > 1) linear("ds_comp_gate", L.comp_gate, Mp, ds_cg_, D, 0, 0, true);
+    }
+    if (L.ix_own) linear("ds_ix_proj", L.ix_proj, Mp, ds_iw_, d.IH, 0, 0, true);
+    rmsnorm_quant(ds_qa_, 0, L.q_a_norm, d.QL, Mp, T, 1);
+    linear("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
+    if (L.ix_own) linear("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
+    int seq = 0;
+    batch_seqs(T, [&](int r0, int n, int p0) { ds_seq(L, il, seq++, r0, n, Mp, p0); });
     // grouped output LoRA, then the output projection
     {
       const int GK = H / d.G * D;

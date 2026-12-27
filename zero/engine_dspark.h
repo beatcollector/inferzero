@@ -473,7 +473,9 @@
   void dsp_after_forward(int T) {
     if (!dsp_block_here()) return;  // (a tensor split's GPU 1..: no taps, no context)
     if (dsp_taps_.back() == dsp_nvis_) ink_rmsnorm(x_, hp.n_embd, out_norm_, dsp_tapsub_.back(), T);
-    if (!spec_) dsp_commit(0, T, pos);
+    if (spec_) return;
+    batch_seqs(T, [&](int r0, int n, int p0) { dsp_commit(r0, n, p0); });
+    for (const BatchSeq& q : batch_) slot_host_[q.slot].dsp_cn = q.pos + q.n;  // (a batched pass: the slots are parked)
   }
   // rows r0 .. r0 + n - 1 of the taps (positions p0 ..) into the drafter's caches, 8 at a time, and the feature row of
   // the last one

@@ -313,7 +313,9 @@ Developer cuts them.
        tools, the system messages and the effort message, which a change of thinking effort changes).
      - **Saved conversations and `--slots` (2026-12-26):** `ink_state` names the buffers that hold a conversation (the
        48 slots' K / V, the conv arena, the drafter's caches, its feature row and a verification's conv inputs). A slot
-       has its own of each; the slots take turns, a pass each, not yet one pass for several. A saved conversation
+       has its own of each. Their next tokens run in one pass (2026-12-27): the mixers, products and experts once for
+       all rows, the convolutions, clips, K / V and attention (`ink_seq`) and the drafter's context per conversation.
+       A check of DSpark's drafts is still a pass each. A saved conversation
        (`ink_save_state`) holds the global slots' K / V up to the position, the sliding ones' window, the conv arena
        and the snapshots; it is stored by position, so a run with another `--ctx` or `--chunk` reads it while its rings
        hold the window.

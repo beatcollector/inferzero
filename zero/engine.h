@@ -1292,7 +1292,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       ink_pp_t0_ = t0;
       return;
     }
-    if (hp.ds41) return ds_pp_io(pp_lo(), t0, T, Mp, pos, dst, true);
+    if (hp.ds41) return ds_pp_rows(pp_lo(), t0, T, Mp, pos, dst, true);
     const size_t W = hp.hce();
     std::fill(x_host_.begin(), x_host_.begin() + (size_t)Mp * W, 0.0f);
     std::copy(pp_in_ + (size_t)t0 * W, pp_in_ + (size_t)(t0 + T) * W, x_host_.begin());
@@ -1303,7 +1303,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // (after the rows' pass: pos past them)
   void pp_save(int t0, int T, cl_mem src) {
     if (hp.inkling) return ink_pp_io(pp_seg_hi_, t0, T, false);  // (the hand-off after this segment)
-    if (hp.ds41) return ds_pp_io(pp_hi(), t0, T, T, pos - T, src, false);
+    if (hp.ds41) return ds_pp_rows(pp_hi(), t0, T, T, pos - T, src, false);
     const size_t W = hp.hce();
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, src, CL_TRUE, 0, (size_t)T * W * 4, pp_out_->data() + (size_t)t0 * W, 0, nullptr,
                                  nullptr));
