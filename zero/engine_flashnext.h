@@ -262,12 +262,14 @@
       // (a verification pass's hc_up1 without the shape: its local array sized to KP anyway, -DHC_SKPC; bit for bit)
       const int dec = hc_dec_mode();
       const bool q_dn = down.type == GGML_Q8_0 || down.type == kHcQ8S;
-      const bool q_up = up.type == GGML_Q8_0 || up.type == kHcQ8S;
+      const bool q_up = up.type == GGML_Q8_0 || up.type == kHcQ8S || up.type == kHcQ6S;
       // (-DHC_KS4: 1 full stream/WG (grid y = HC = 4), SLM T * E * 4 <= 32 KiB so every GPU fits >= 2 WGs/core)
       const bool ks4 = (dec & 1) != 0 && !shp.empty() && q_dn && HC == 4 && E % 512 == 0 && T * E * 4 <= 32768;
-      // (-DHC_UP_OPT: fast Q8/Q8S hc_up1 for KP == LR == 256, both 1-token and 2..8-row verification)
-      const bool up_opt = (dec & 2) != 0 && !shp.empty() && q_up && KP == 256 && LR == 256 &&
-                          (T > 1 || !upq || (HC == 4 && n <= 384));
+      // (-DHC_UP_OPT: fast Q8/Q8S/Q6S hc_up1 for KP == LR == 256, both 1-token and 2..8-row verification;
+      //  Q4S rows since 2026-12-27: one token that is quantized there, bit for bit)
+      const bool one_q = T == 1 && upq && HC == 4 && n <= 384;
+      const bool up_opt = (dec & 2) != 0 && !shp.empty() && KP == 256 && LR == 256 &&
+                          (up.type == kHcQ4S ? one_q : q_up && (T > 1 || !upq || one_q));
       if (dec > 0) {
         static std::once_flag dec_once;
         std::call_once(dec_once, [&] {

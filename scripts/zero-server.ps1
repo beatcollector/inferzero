@@ -1005,6 +1005,8 @@ switch ($Action) {
       $lo, $sh = if ($a.Length -ge $b.Length) { $a, $b } else { $b, $a }
       $lo.StartsWith($sh, [StringComparison]::Ordinal) -and ($lo.Length -eq $sh.Length -or $lo[$sh.Length] -eq '-' -or $lo[$sh.Length] -eq '_') }
     $models = @(Get-ChildItem -LiteralPath $dirOf -File -Filter *.gguf | Where-Object { $_.Name -notmatch '(?i)mmproj' -and $_.Name -notmatch '(?i)^mtp-' -and ($_.Name -notmatch '-\d{5}-of-\d{5}\.gguf$' -or $_.Name -match '-00001-of-') })
+    # (DeepSeek-V4.1's Engram table alone in a file is no model)
+    $models = @($models | Where-Object { $_.Name -notmatch '(?i)engram' -or $_.Name -match '-00001-of-' })
     $own = $models.Count -le 1 -or $dirOf -match '\\snapshots\\'
     $mk = & $key $leaf
     $copied = @()
