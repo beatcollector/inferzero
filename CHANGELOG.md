@@ -8,6 +8,10 @@
   Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
   pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
   (PR #268), led here.
+- **Arc A-series cards write a little faster with MoE models** (lact-lab, PR #332). One token's matrix products now
+  read the next weights ahead there too, as they did for dense models: Qwen4's fast mode 46 -> 51 tokens/s on one A770
+  whose memory does not hold every expert, 60.8 -> 62.2 on two; the balanced mode and Qwen3.6 35B 0 to 3 %. The
+  answers are the same. `ARC_GEMV_DB=0` goes back.
 - **Arc A770 and A750: Qwen4 reads long prompts faster in the balanced and precise modes, and answers with a drafter
   come 8 to 12 % faster** (lact-lab's PRs #326, #327, #330, #331). A 4K prompt: 1,697 -> 1,929 tokens/s on two A770s
   under Windows, 1,344 -> 1,383 on one under Linux. With MTP, on two A770s: Qwen3.6 35B 112 -> 125 tokens/s, Qwen3.8
@@ -76,6 +80,10 @@
 - **Qwen4 with its drafter (`--mtp`) writes about 10 % faster on Intel iGPUs without XMX** in the balanced and precise
   modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s. `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
   mode also reads a 4K prompt 2 to 4 % faster there, as accurate as before (`ARC_HC_W8_ONE=0` turns that off).
+- **Weights in Q1_0 (one bit a value) load, a MoE's experts included.** ISTA-DASLab's DeepSeek-V4.1-Flash-1214 GSQ-RCO
+  IQ1_S has 52 expert matrices of this type and stopped with "unsupported ggml type 41" (reported by manoreken2, #131).
+  The GPU reads them as they are, exactly, at 1.25 bits a value; the expert file, the RAM tier and the CPU's share of
+  the experts take them too.
 - **Flash Next starts in Balanced.** It is about 5 % faster on long prompts than Precise, its default before, takes about
   half the memory for keys and values, and saves conversations and system prompts. On an A770 it stays close to full
   precision: KL 0.0005 on code and 0.0049 on prose, against 0.0004 and 0.0030 (#308, thanks to lact-lab). A mode you

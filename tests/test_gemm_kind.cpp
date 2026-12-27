@@ -274,8 +274,8 @@ int main() {
           d(K::XeHPG, 4096).moe_q2_down == 2 && d(K::XeLPG, 896).moe_q2_down == 0 &&
           d(K::XeLPGPlus, 1024).moe_q2_down == 2 && d(K::Xe2LPG, 0).moe_q2_down == 2 &&
           d(K::Xe3LPG, 0).moe_q2_down == 2 && d(K::XeLP, 0).moe_q2_down == 0);
-  def("the GEMV's window ahead on Alchemist's dense models, not its MoE models or the iGPUs",
-      d(K::XeHPG, 4096).gemv_pf == 1 && gemm::defaults_for(K::XeHPG, true, 4096, true).gemv_pf == 0 &&
+  def("the GEMV's window ahead on Alchemist's dense and MoE models, not the iGPUs",
+      d(K::XeHPG, 4096).gemv_pf == 1 && gemm::defaults_for(K::XeHPG, true, 4096, true).gemv_pf == 1 &&
           d(K::Xe2HPG, 2048).gemv_pf == 1 && gemm::defaults_for(K::Xe2HPG, true, 2048, true).gemv_pf == 2 &&
           d(K::XeLPG, 896).gemv_pf == 0 && d(K::XeLPGPlus, 1024).gemv_pf == 0);
   def("hc_down at 128 registers on the 140T alone (2026-12-19)",

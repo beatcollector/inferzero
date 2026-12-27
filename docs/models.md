@@ -35,7 +35,7 @@ head sizes, FFN width and vocabulary. Drafts are verified, so the output stays t
 are accepted depends on how far the fine-tune moved from its base.
 
 Weight types: `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`,
-`IQ4_NL`, `IQ4_XS`, `MXFP4`, `NVFP4` (mixed per tensor, e.g. Unsloth dynamic or ISTA-DASLab GSQ-RCO quants), plus `F32/F16/BF16`
+`IQ4_NL`, `IQ4_XS`, `MXFP4`, `NVFP4`, `Q1_0` (mixed per tensor, e.g. Unsloth dynamic or ISTA-DASLab GSQ-RCO quants), plus `F32/F16/BF16`
 matrices (requantized to Q8_0 at load); GSQ 2-bit experts (`tools/convert_gsq.cpp`); `Q4_0` drafter matrices (requantized to Q8_0 at load). A MoE
 model's experts must be in a quantized type: a BF16 MoE GGUF is refused before its expert file is written
 (2026-11-17; Inkling 2 is the exception: its files load in every type, BF16 / F16 / F32 experts included, since

@@ -83,7 +83,7 @@
     std::vector<uint32_t> types = {GGML_Q8_0, GGML_Q4_0, GGML_Q4_1, GGML_Q5_0, GGML_Q5_1, GGML_Q8_1, GGML_Q2_K, GGML_Q3_K,
                                    GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_IQ2_XXS, GGML_IQ2_XS, GGML_IQ2_S, GGML_IQ3_XXS,
                                    GGML_IQ3_S, GGML_IQ1_S, GGML_IQ1_M, GGML_IQ4_NL, GGML_IQ4_XS, GGML_MXFP4, GGML_NVFP4,
-                                   GGML_Q2_0, GGML_BF16, GGML_F16};
+                                   GGML_Q2_0, GGML_Q1_0, GGML_BF16, GGML_F16};
     if (!o.types.empty()) {
       std::vector<uint32_t> keep;
       for (uint32_t t : types)
@@ -245,7 +245,7 @@
               p[j] = c;
             }
           break;
-        case GGML_Q4_0: case GGML_Q5_0: case GGML_Q8_0: case GGML_IQ4_NL:
+        case GGML_Q4_0: case GGML_Q5_0: case GGML_Q8_0: case GGML_IQ4_NL: case GGML_Q1_0:
         case GGML_IQ2_XXS: case GGML_IQ2_XS: case GGML_IQ2_S: case GGML_IQ3_XXS: case GGML_IQ3_S: case GGML_IQ1_S:
         case GGML_IQ4_XS:
           f16(p, true);

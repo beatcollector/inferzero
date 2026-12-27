@@ -103,6 +103,20 @@ That property is what every speed change is held to:
     `--attn-f32`, 1 GiB of weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs; the drafts before and
     after the shared passes the same.
   - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
+- **2026-12-27, one token's GEMV reads a window ahead on Alchemist's MoE models too** (`gemv_pf` 1 for `Kind::XeHPG`,
+  `ARC_GEMV_DB`; lact-lab's PR #332). It was on for its dense models and Inkling 2 only. Bit for bit: the logits of
+  Qwen4 fast and balanced and Qwen3.6 35B equal those with `ARC_GEMV_DB=0` on our A770, the author's SHA-256 on theirs.
+  No memory. Plain decoding, tokens/s, before -> after:
+
+  | | the author: two A770s, a layer split, Windows, 128 tokens | one A770, Linux, 256 tokens, four runs each |
+  |---|---|---|
+  | Qwen4 UD-IQ4_XS, fast | 60.75 -> 62.15 | 45.2-47.2 -> 49.1-54.0 (the quickest step 14.5 -> 13.4 ms) |
+  | Qwen4 UD-IQ4_XS, balanced | 52.83 -> 52.98 | 35.6-44.8 -> 36.3-45.2 (the mean 38.5 -> 39.3) |
+  | a Qwen3.6 35B-A3B | 74.84 -> 77.18 | 58.6-60.2 -> 58.7-60.4 |
+  | the same with `--mtp` | 123.09 -> 122.56 | |
+
+  - On the one card the experts do not all fit, so a part of each step is their reads; another job used the B580 in
+    some of the runs.
 - **2026-12-27, Alchemist: four changes by lact-lab** (PRs #326, #327, #330, #331; the expert tile and `hc_up1` for the
   140T / 130T too, not timed there; the choice's loop for every GPU). Bit for bit: the logits of 2,048 tokens and 16
   more equal main's on an A770, a B580 and a Core Ultra 5 245K's iGPU (Qwen4 balanced and fast, Qwen3.6 35B), the text
