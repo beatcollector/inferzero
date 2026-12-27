@@ -150,6 +150,9 @@
 - **Arc A770 and A750: generation up to 3 % faster with Q4_K and Q5_K weights** (`ARC_GEMV_PAIR64`, lact-lab's #315, now
   the default there). Qwen3.5 9B on an A770 under Windows writes 57.7 tokens a second instead of 56.0; Qwen4 in fast
   mode gains 1.3-3.4 %, on Linux too. The last digits of the results change, the accuracy does not. `=0` turns it off.
+- **`runz --bench-pp` says when it waits for Qwen4's or Flash Next's per-layer embedding table** to be read from the
+  SSD (11.5 GB for Qwen4) before it starts timing. On a busy SSD that takes minutes, and it looked like a hung GPU.
+  `ARC_PLE_WARM=0` skips it. The server never waited for it.
 
 ## 2026-12-25: released as 2026.12.25.01
 

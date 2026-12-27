@@ -739,6 +739,7 @@
   // of a split warms the file; a table not mapped from the file is left alone
   std::thread ple_warm_;
   std::atomic<bool> ple_warm_stop_{false};
+  std::atomic<uint64_t> ple_warm_at_{0};  // (the table's bytes read so far, for ple_warm_wait's line)
   static int ple_warm_env() {
     static const int v = getenv("ARC_PLE_WARM") ? (atoi(getenv("ARC_PLE_WARM")) != 0 ? 1 : 0) : -1;
     return v;
@@ -763,7 +764,7 @@
                     avail / G, plan / G, tier_left / G, ckpt / G, need / G);
       return;
     }
-    ple_warm_stop_ = false;
+    ple_warm_stop_ = false, ple_warm_at_ = 0;
     try {
       ple_warm_ = std::thread([this, p, nb] {
         plat::io_background_this_thread();
@@ -785,6 +786,7 @@
               return;
             }
           }
+          ple_warm_at_.store(o + n, std::memory_order_relaxed);
         }
         zlog::eprintf("inferzero: PLE table warmed: %.1f GB in %.1f s (ARC_PLE_WARM)\n", nb / 1e9, hms(t0) / 1e3);
       });
@@ -799,11 +801,16 @@
   //  the table from the SSD overlapped them and a token's own cold rows queued behind them: the box's B580, Qwen4
   //  UD-IQ2_XXS precise tg128, one step 387 ms against a 15 ms median, 54.3 tok/s against 64.2 in the run before.
   //  Linux's idle I/O class does not hold it back on NVMe, whose scheduler has none. The server keeps it in the
-  //  background. Returns the ms waited, 0 with no warm-up running)
+  //  background. Returns the ms waited, 0 with no warm-up running. Said before the wait since 2026-12-27: on a box
+  //  whose SSD other programs kept busy it lasted minutes, and three killed runs were taken for a hung GPU)
  public:
   double ple_warm_wait() {
     if (!ple_warm_.joinable()) return 0;
     const auto t0 = hclk::now();
+    if (const uint64_t at = ple_warm_at_.load(std::memory_order_relaxed); at < ple_table_->nbytes)
+      zlog::eprintf("inferzero: waiting for the PLE table's warm-up before timing: %.1f of %.1f GB read from the SSD "
+                    "(ARC_PLE_WARM=0 skips it)\n",
+                    at / 1e9, ple_table_->nbytes / 1e9);
     ple_warm_.join();
     return hms(t0);
   }
