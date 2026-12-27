@@ -686,13 +686,11 @@
   // Dense and MoE Qwen models, Qwen4 and Flash Next (their PLE token ids, conv and history and QSA blocks per sequence
   // too), with a drafter loaded or not; every slot's drafts settled; up to 1 + max(drafts, slots - 1) rows.
   // The bound slot stays bound.
-  // (float attention: Qwen4 / Flash Next's precise mode, hp.hc with attn_int8 off, engine.h. The batched pass runs it
-  //  per sequence (qsa_float_attention, layer_attn's batch_ branch, since the precise repair of 2026-11-13), but this
-  //  gate kept int8 only, so Qwen4's slots, precise by default, ran one at a time: zchef2k's 2 x A770, serverz --split
-  //  layer, 1 / 2 / 4 slots 44.6 / 42.5 / 44.9 tok/s in all, #151, 2026-12-10. Checked as every batched model is: runz
-  //  --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
+  // (every attention form runs per sequence in the pass, the float ones too: layer_attn's batch_ branch. A gate here
+  //  kept Qwen4's precise mode out until #151 and NemoChonk's until 2026-12-27: their chats took turns. Checked for every
+  //  model with runz --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
   bool batch_ok() const {
-    return (opt.attn_int8 || (hp.hc && fn_precise())) && slot_ptrs_.size() > 1;
+    return slot_ptrs_.size() > 1;
   }
   // (streamed experts: the host reads each token's routing from the GPU to pick the cache's hits; runz --spill-scan's
   //  passes without kernels (launch_dry) need the routing real, so not with these)

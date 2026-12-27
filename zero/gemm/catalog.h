@@ -46,7 +46,7 @@ constexpr uint32_t kDense = op_bit(OpKind::Dense), kGateUp = op_bit(OpKind::Gate
 //  attn_fa for the float attention, the decode for up to 8 rows; the 16-lane XMX kinds add AttnQ8x,
 //  AttnFx and AttnFxq)
 #define GEMM_COMMON_ENTRIES                                                                                            \
-  {Route::HostCpuGemv, "the CPU (zero/cpu/engine_hostcpu.h)", kDense, T1},                                             \
+  {Route::HostCpuGemv, "the CPU (zero/cpu/engine_hostcpu.h)", kDense, T1 | T2_8},                                      \
   {Route::Gemv, "decode.cl gemv, gemv_v", kDense, T1},                                                                 \
   {Route::GemvGu, "decode.cl gemv / gemv_v -DGU2", kGateUp, T1},                                                       \
   {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v", kDense, T2_8},                                                       \
