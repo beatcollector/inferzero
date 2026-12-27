@@ -170,7 +170,9 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
   mx = sub_group_reduce_max(mx);
   float gl = 0.0f;  // lane k: choice k's value and expert
   int el = 0;
-#pragma unroll
+  // (not unrolled: NU passes in line took registers from every sub-group of the router's launch, and only the last one
+  //  chooses; Flash Next's 512 experts spilled 4,576 bytes a thread, 192 now. An A770: Qwen4 fast +2.6 %, #326)
+#pragma unroll 1
   for (int k = 0; k < NU; ++k) {
     float bv = -INFINITY;
     int bi = NE;

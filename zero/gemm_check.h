@@ -1387,6 +1387,60 @@
       rows.push_back(r1);
       rows.push_back(r2);
     }
+    // 7c. each of 2-8 rows against the same row alone (one token's GEMV), bit for bit: what a conversation gets beside
+    //  others, or with drafts, is what it gets alone (docs/server.md). Until 2026-12-27 no check compared the two, and
+    //  ARC_GEMV_PAIR64's default rounded one row differently. Heights on both sides of the rows' rules, and qkv + z,
+    //  whose one-token launch runs over their stack (GpuWeight::stack_n)
+    {
+      std::vector<uint32_t> at = ft;
+      if (std::find(at.begin(), at.end(), (uint32_t)GGML_Q5_K) == at.end() &&
+          std::find(types.begin(), types.end(), (uint32_t)GGML_Q5_K) != types.end())
+        at.push_back(GGML_Q5_K);
+      std::vector<int> ks;
+      for (int k : {512, 1024, 2560, 4096, 8192})
+        if (k <= e_sizes.back()) ks.push_back(k);
+      for (uint32_t type : at)
+        for (const auto& h : {std::pair<int, int>{256, 0}, {4608, 0}, {8704, 0}, {6144, 3072}}) {
+          const int T = 2 + (int)gc_below(7), K = ks[gc_below(ks.size())], N = h.first + h.second, Mp = mp_of(T);
+          if (Mp > mmax) continue;
+          GcRow r = row(h.second ? "2-8 rows = one row (a stack's two matrices)" : "2-8 rows = one row", type, N, K, T);
+          r.ref = "each row alone";
+          try {
+            const std::vector<uint8_t> ra = gc_rows(type, h.first, K);
+            const std::vector<uint8_t> rb = h.second ? gc_rows(type, h.second, K) : std::vector<uint8_t>();
+            std::vector<uint8_t> rs(ra);
+            rs.insert(rs.end(), rb.begin(), rb.end());
+            GcW ws(this, type, N, K, 0, &rs), wa(this, type, h.first, K, 1, &ra);
+            std::optional<GcW> wb;
+            if (h.second) wb.emplace(this, type, h.second, K, 2, &rb), wa.w.stack_n = wb->w.stack_n = N;
+            const std::vector<float> xs = gc_randf((size_t)Mp * K, -2, 2), nws = gc_randf(K, 0.5f, 1.5f);
+            GcBuf x(this, xs.size() * 4, xs.data()), nw(this, nws.size() * 4, nws.data());
+            GcBuf many(this, (size_t)Mp * N * 4), one(this, (size_t)N * 4);
+            cur_T_ = T;
+            const int a32 = act32_for(false);
+            rmsnorm_quant(x.m, 0, nw.m, K, Mp, T, a32);
+            linear("gemm_rows", wa.w, Mp, many.m, N, 0, 0, a32);
+            if (wb) linear("gemm_rows", wb->w, Mp, many.m, N, h.first, 0, a32);
+            const std::vector<float> got = gc_read<float>(many.m, (size_t)T * N);
+            std::vector<float> exp;
+            const int M1 = mp_of(1);
+            for (int t = 0; t < T; ++t) {
+              std::vector<float> xt((size_t)M1 * K, 0.0f);
+              std::copy_n(xs.begin() + (size_t)t * K, K, xt.begin());
+              GcBuf x1(this, xt.size() * 4, xt.data());
+              cur_T_ = 1;
+              rmsnorm_quant(x1.m, 0, nw.m, K, M1, 1, a32);
+              linear("gemm_row", ws.w, M1, one.m, N, 0, 0, a32);
+              const std::vector<float> v = gc_read<float>(one.m, (size_t)N);
+              exp.insert(exp.end(), v.begin(), v.end());
+            }
+            gc_cmpf(got, exp, r);
+          } catch (const std::exception& e) {
+            r.status = "ERROR", r.note = e.what();
+          }
+          rows.push_back(r);
+        }
+    }
     // 8. fused two-pass gemv_mt (-DQ2F, ARC_GEMV_MT_Q2F), plain and -DMT_SPLIT, T = 2..4, vs two unfused passes
     if (!q2mm_ || q2_off_) {
       GcRow r = row("two-pass gemv_mt (-DQ2F, plain / mt_split)", 0, 0, 0, 2);

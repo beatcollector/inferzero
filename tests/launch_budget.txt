@@ -123,6 +123,8 @@ Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0x
 # The floors are 3.7's table summed, "-" where it has none:
 #   a picture      27 layers x 5 = 135 (Qwen4's encoder; the patches' embedding and the merger are not in the table)
 #   30 s of audio  24 layers x 5 = 120 (Qwen3-ASR's; its convolutions and projector are not in the table)
+#   DeepSeek-V4.1  its small random model, 10 layers, every expert on the card, so no misses (the real one is 231 GB):
+#                  bin/make_tiny_deepseek41 deepseek41-tiny.gguf in the models' folder. No floor: 3.7 has none for it
 #   Whisper        large-v3: 32 layers x 5 = 160 an encoder window, 32 x 8 + the head = 257 a token. model.bin is the
 #                  folder's one Whisper model: with another size (turbo: 4 layers in the decoder) the rows differ
 #   a check        a token's floor: its rows share the launches. The 4B 32 x 5 + 1 = 161, Glimmer 261, Inkling 385
@@ -142,6 +144,8 @@ Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0x
 @run	audio-30s	Qwen3-ASR-1.7B-Q8_0.gguf	-	audio	120	-	asr_testz {m} {f:mmproj-Qwen3-ASR-1.7B-Q8_0.gguf} {wav} --no-text
 @run	whisper-encoder	model.bin	-	whisper-encoder	160	-	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
 @run	whisper-token	model.bin	-	whisper-token	257	-	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
+@run	token	deepseek41-tiny.gguf	-	token	-	-	runz {m} --bench-pp 512 --n 32
+@run	prompt	deepseek41-tiny.gguf	-	prompt	-	-	runz {m} --bench-pp 512 --n 32
 @run	mtp-draft	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	draft	-	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 1 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64
 @run	mtp-check-2	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	check-2	161	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 1 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64
 @run	mtp-check-4	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	check-4	161	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 3 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64

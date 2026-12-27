@@ -17,6 +17,10 @@
 #define KC_T half
 #define KLD16(p) vload_half16(0, p)
 #define KST1(x, p) vstore_half(x, 0, p)
+#elif defined(K_I8)  // (int8 rows with their scales behind them: read by -DFA_SETS alone, ops_attn_g.cl)
+#define KC_T char
+#define KLD16(p) convert_float16(vload16(0, p))
+#define KST1(x, p) (*(p) = convert_char_sat_rte(x))
 #else
 #define KC_T float
 #define KLD16(p) vload16(0, p)
@@ -209,21 +213,108 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
   }
 }
 
+// -DSTREAM_W=n (stream_read, stream_write below): n streams, and the weights of a row's own, row m of rw (stride ldw):
+// [read n | write n | mix n x n, from stream j to stream k at j * n + k] (DeepSeek-V4.1's, stream_mix_row below)
+#ifdef STREAM_W
+// sum_j w[j] x_j[i .. i + 15], and one value of it: the streams in order from zero
+inline float16 stream_sum16(__global const float* xr, const float* w, int K, int i) {
+  float16 y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * vload16(0, xr + (size_t)j * K + i);
+  return y;
+}
+inline float stream_sum1(__global const float* xr, const float* w, int K, int i) {
+  float y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * xr[(size_t)j * K + i];
+  return y;
+}
+#define STREAM_MIX ((2 + STREAM_W) * STREAM_W)
+// A row's weights (the layout above) from its products red [STREAM_MIX] with the row, times rs, the row's norm:
+// read = sigmoid(m s0 + b) + 1e-6, write = 2 sigmoid(m s1 + b), mix = Sinkhorn of m s2 + b (each row's softmax + ep,
+// a column step, then iters - 1 row and column steps); base [STREAM_MIX], scale [3]
+inline void stream_mix_row(const float* red, float rs, __global const float* base, __global const float* scale,
+                           float ep, int iters, float* o) {
+  for (int j = 0; j < STREAM_W; ++j) {
+    o[j] = 1.0f / (1.0f + exp(-(red[j] * rs * scale[0] + base[j]))) + 1e-6f;
+    o[STREAM_W + j] = 2.0f / (1.0f + exp(-(red[STREAM_W + j] * rs * scale[1] + base[STREAM_W + j])));
+  }
+  float c[STREAM_W * STREAM_W];
+  for (int j = 0; j < STREAM_W; ++j) {
+    float mx = -INFINITY;
+    for (int k = 0; k < STREAM_W; ++k) {
+      const int q = 2 * STREAM_W + j * STREAM_W + k;
+      c[j * STREAM_W + k] = red[q] * rs * scale[2] + base[q];
+      mx = fmax(mx, c[j * STREAM_W + k]);
+    }
+    float z = 0.0f;
+    for (int k = 0; k < STREAM_W; ++k) z += c[j * STREAM_W + k] = exp(c[j * STREAM_W + k] - mx);
+    for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] = c[j * STREAM_W + k] / z + ep;
+  }
+  for (int it = 0; it < iters; ++it) {
+    if (it > 0)
+      for (int j = 0; j < STREAM_W; ++j) {
+        float s = 0.0f;
+        for (int k = 0; k < STREAM_W; ++k) s += c[j * STREAM_W + k];
+        for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] /= s + ep;
+      }
+    for (int k = 0; k < STREAM_W; ++k) {
+      float s = 0.0f;
+      for (int j = 0; j < STREAM_W; ++j) s += c[j * STREAM_W + k];
+      for (int j = 0; j < STREAM_W; ++j) c[j * STREAM_W + k] /= s + ep;
+    }
+  }
+  for (int i = 0; i < STREAM_W * STREAM_W; ++i) o[2 * STREAM_W + i] = c[i];
+}
+
+// The same from the products alone (red [M][STREAM_MIX], the shared f32 strategy's): the row's norm summed here.
+// grid (256, M), local (256, 1).
+__kernel void stream_mix(__global const float* x, int XW, __global const float* red, __global const float* base,
+                         __global const float* scale, float eps, float ep, int iters, __global float* rw) {
+  const int m = get_group_id(1), l = get_local_id(0);
+  __global const float* xr = x + (size_t)m * XW;
+  float ss = 0.0f;
+  for (int i = l; i < XW; i += 256) ss += xr[i] * xr[i];
+  ss = work_group_reduce_add(ss);
+  if (l != 0) return;
+  float r[STREAM_MIX], o[STREAM_MIX];
+  for (int j = 0; j < STREAM_MIX; ++j) r[j] = red[(size_t)m * STREAM_MIX + j];
+  stream_mix_row(r, rsqrt(ss / XW + eps), base, scale, ep, iters, o);
+  for (int j = 0; j < STREAM_MIX; ++j) rw[(size_t)m * STREAM_MIX + j] = o[j];
+}
+#endif
+
 // ---- residual streams with small matrices (zero/engine_streams.h, Hparams::hc_lin): 3 streams of K values a row.
 // stream_read: y = rmsnorm(rd.x s0 + rd.y s1 + rd.z s2) * w, f32 into hout and quantized for the next GEMM
 // (-DSTREAM_F32:
 // the f32 rows alone). Work-group and grid as rmsnorm_quant's
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void stream_read(__global const float* x, int row_off, float4 rd, __global const float* w, int K, int M,
-                          int M_valid, float eps, __global float* hout, __global char* aq, __global float* asc,
-                          __global ushort* absum, int act32) {
+__kernel void stream_read(__global const float* x, int row_off,
+#ifdef STREAM_W
+                          __global const float* rw, int ldw,
+#else
+                          float4 rd,
+#endif
+                          __global const float* w, int K, int M, int M_valid, float eps, __global float* hout,
+                          __global char* aq, __global float* asc, __global ushort* absum, int act32) {
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
+#ifdef STREAM_W
+  __global const float* xr = x + (size_t)(m + row_off) * STREAM_W * K;
+  float rd[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) rd[j] = valid ? rw[(size_t)(m + row_off) * ldw + j] : 0.0f;
+#else
   __global const float* xr = x + (size_t)(m + row_off) * 3 * K;
+#endif
   float ss = 0.0f;
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) {
+#ifdef STREAM_W
+      const float s = stream_sum1(xr, rd, K, i);
+#else
       const float s = rd.x * xr[i] + rd.y * xr[K + i] + rd.z * xr[2 * K + i];
+#endif
       ss += s * s;
     }
   ss = work_group_reduce_add(ss);
@@ -233,11 +324,16 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
        s += get_num_groups(0) * get_num_sub_groups()) {
     const int base = s * 256 + 16 * lane;
     float16 y = 0.0f;
+#ifdef STREAM_W  // (the rows past the chunk's: zeros in hout too)
+    if (valid) y = stream_sum16(xr, rd, K, base) * r * vload16(0, w + base);
+    vstore16(y, 0, hout + (size_t)m * K + base);
+#else
     if (valid) {
       y = rd.x * vload16(0, xr + base) + rd.y * vload16(0, xr + K + base) + rd.z * vload16(0, xr + 2 * K + base);
       y = y * r * vload16(0, w + base);
       vstore16(y, 0, hout + (size_t)m * K + base);
     }
+#endif
 #ifndef STREAM_F32
     const float v[16] = {y.s0, y.s1, y.s2, y.s3, y.s4, y.s5, y.s6, y.s7,
                          y.s8, y.s9, y.sa, y.sb, y.sc, y.sd, y.se, y.sf};
@@ -246,6 +342,51 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
   }
 }
 // stream_write: s = mix s + write u for the 3 streams of row m; mw: mix [3][3], then write [3]. grid (K / 8, M)
+#ifdef STREAM_W
+// -DSTREAM_MIXP: row m's weights made here first, and stored in rw for the next read: from the products' partial sums,
+// ns slices a row (part [M][ns][STREAM_MIX + 1], the last one the sum of squares; the slices in order). For a few rows:
+// every work-item makes them
+__kernel void stream_write(__global float* x, __global const float* u,
+#ifdef STREAM_MIXP
+                           __global float* rw, int ldw, int K, __global const float* part, int ns, int XW,
+                           __global const float* base, __global const float* scale, float eps, float ep, int iters
+#else
+                           __global const float* rw, int ldw, int K
+#endif
+                           ) {
+  const int i = get_global_id(0) * 8;
+  const size_t m = get_global_id(1);
+  __global float* s = x + m * STREAM_W * K + i;
+#ifdef STREAM_MIXP
+  float red[STREAM_MIX], mw[STREAM_MIX], ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_MIX; ++j) red[j] = 0.0f;
+  for (int sl = 0; sl < ns; ++sl) {
+    __global const float* p = part + (m * ns + sl) * (STREAM_MIX + 1);
+#pragma unroll
+    for (int j = 0; j < STREAM_MIX; ++j) red[j] += p[j];
+    ss += p[STREAM_MIX];
+  }
+  stream_mix_row(red, rsqrt(ss / XW + eps), base, scale, ep, iters, mw);
+  if (i == 0)
+    for (int j = 0; j < STREAM_MIX; ++j) rw[m * ldw + j] = mw[j];
+  const float* w = mw + STREAM_W;
+#else
+  __global const float* w = rw + m * ldw + STREAM_W;
+#endif
+  const float8 r = vload8(0, u + m * K + i);
+  float8 v[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) v[j] = vload8(0, s + (size_t)j * K);
+#pragma unroll
+  for (int k = 0; k < STREAM_W; ++k) {
+    float8 a = w[k] * r;
+#pragma unroll
+    for (int j = 0; j < STREAM_W; ++j) a += w[STREAM_W + j * STREAM_W + k] * v[j];
+    vstore8(a, 0, s + (size_t)k * K);
+  }
+}
+#else
 __kernel void stream_write(__global float* x, __global const float* u, float16 mw, int K) {
   const int i = get_global_id(0) * 8;
   const size_t m = get_global_id(1);
@@ -255,6 +396,7 @@ __kernel void stream_write(__global float* x, __global const float* u, float16 m
   vstore8(mw.sa * r + mw.s3 * a + mw.s4 * b + mw.s5 * c, 0, s + K);
   vstore8(mw.sb * r + mw.s6 * a + mw.s7 * b + mw.s8 * c, 0, s + 2 * K);
 }
+#endif
 
 // x[m] += rmsnorm(t[m]) * w at eps: an attention's or FFN's output norm added to the residual stream
 // (Hparams::post_norms, Muse Glimmer: at its own eps, 1e-8, not the pre-norms'; zero/engine_qwen.h block_out).
@@ -525,6 +667,18 @@ __kernel void swiglu_quant(__global const float* gu, int F, int M, int M_valid, 
   const int nsg = get_num_groups(0) * get_num_sub_groups();
   for (int s = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); s < F / 256; s += nsg)
     swiglu_sb(gr, F, s, m, M, valid, fused, aq, asc, absum, act32);
+}
+
+// swiglu_quant's fused form for G groups of rows in one launch: group g's rows gu [G][M][F] into the activation buffers
+// of a product of their own, F M bytes, F M / 32 scales and F M / 16 sums further on for each group (scales per 32
+// values). The same bytes as G launches. grid (256, M, G), local (256, 1, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void quant_groups(__global const float* gu, int F, int M, int M_valid, __global char* aq,
+                           __global float* asc, __global ushort* absum) {
+  const int m = get_group_id(1);
+  const size_t at = (size_t)get_group_id(2) * M * F;
+  for (int s = get_sub_group_id(); s < F / 256; s += get_num_sub_groups())
+    swiglu_sb(gu + at + (size_t)m * F, F, s, m, M, m < M_valid, 1, aq + at, asc + at / 32, absum + at / 16, 1);
 }
 
 // ---- Whisper (zero/whisper_engine.h): its LayerNorms and the GELU of its FFN together with the next GEMM's
