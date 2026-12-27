@@ -279,6 +279,7 @@
     MtpVocabTierState mtp_tier;
     std::vector<int> last_drafts;
     int dsp_cn = 0;
+    std::vector<int> ds_hist;
   };
   struct SlotView { ZMem* m; int role; size_t off; };
   std::vector<cl_mem*> roles_;
