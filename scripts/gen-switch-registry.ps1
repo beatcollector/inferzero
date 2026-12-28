@@ -317,8 +317,6 @@ $overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026
   "of all streams in one loop): =1 on, =0 off; the B70 to measure"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
-$overrides["HC_UPMIX_AHEAD"] = "opt-in everywhere (bit for bit, hc_upmix's stream rows read before its products): " +
-  "the B70 / B60 to measure, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +
   "other kinds, not requantized to Q8_0; their prompt chunks always on the int8 GEMMs"
 $overrides["HC_Q6S"] = "the default on Alchemist since 2026-12-24 (bit for bit, the HC mixers' Q6_K rows kept as " +
@@ -350,6 +348,9 @@ $overrides["GDN_ROWS"] = "opt-in everywhere (bit for bit, 4 rows a sub-group): t
 $overrides["MOE_T1_AHEAD"] = "the default on Xe-LPG since 2026-12-19 (bit for bit: one token's expert gate / up " +
   "loop unrolled, Q4_K / Q5_K experts on the vector decoders; the laptop +1.0 % tg); on the B-series for the Q4_K " +
   "matrices alone (a B70's Q4_K gate / up -20 %, its Q5_K down +5 %, #122); =0 off, =1 every type; the A770 to measure"
+$overrides["QSA_PAR"] = ("opt-in (the same mask bit for bit: qsa_select's radix passes over many work-groups, for " +
+  "1-8 token passes that see 16,384 blocks or more; NemoChonk after 135K on four B50s and a B60, a plain token " +
+  "46.6 -> 38.0 ms); =N from N blocks on; other cards and models to measure before default")
 $overrides["QSA_SCAN"] = "the default on every kind since 2026-12-19 (bit for bit: qsa_select's bins counted in " +
   "runs and found by a scan; the laptop's qsa_select -55 % at 29K, generation +1.7 %); =0 off"
 $overrides["HC_UP1_QUANT"] = "the default on Xe-LPG and the B-series since 2026-12-19, on Alchemist since 2026-12-22 " +

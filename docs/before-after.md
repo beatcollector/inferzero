@@ -104,6 +104,68 @@ That property is what every speed change is held to:
     after the shared passes the same.
   - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
 
+- **2026-12-28, the layer split's prompt pipeline with chunks under 2,048 for dense weights decoded just in time,
+  opt-in** (`ARC_PP_PIPE=1`, lact-lab, #337). Until now such a chunk left the pipeline out. The stages now hand over
+  pieces of whole chunks, at least 2,048 tokens (2,304 with `--chunk 768`), and each piece runs layer by layer, so a
+  matrix is decoded once a piece. Prompts under 1.25 pieces stay serial. RAM: 80 MiB between two stages for the 27B.
+  Two A770s, Windows 11, driver 32.0.101.9261, real text, off / on / on / off, two runs each, tokens/s:
+
+  | Model, chunk | Prompt | off | on | Gain |
+  |---|---:|---:|---:|---:|
+  | Qwen3.8 27B IQ3_S, 1,024 | 2,560 | 1,492.7 | 1,738.6 | +16.5 % |
+  | | 4,096 | 1,760.0 | 2,145.9 | +21.9 % |
+  | | 16,384 | 1,599.4 | 2,503.1 | +56.5 % |
+  | Qwen3.8 27B IQ3_S, 512 | 2,560 | 1,477.5 | 1,541.4 | +4.3 % |
+  | | 4,096 | 1,510.9 | 1,868.5 | +23.7 % |
+  | | 16,384 | 1,389.2 | 2,202.7 | +58.6 % |
+  | Qwen3.5 9B, `--budget 0`, 1,024 | 4,096 | 4,667.1 | 5,529.2 | +18.5 % |
+  | | 16,384 | 4,400.1 | 6,517.4 | +48.1 % |
+  | Qwen3.5 9B, `--budget 0`, 512 | 4,096 | 4,095.5 | 4,901.8 | +19.7 % |
+  | | 16,384 | 3,901.0 | 5,861.9 | +50.3 % |
+
+  The author's 27 pairs of logits are the same bit for bit, with the MTP drafter too; two conversations at once, a
+  cancelled prompt and forced failures were tried in the server. Not measured: three or more cards, B-series, Linux.
+- **2026-12-28, `attn_q8`'s tile in two local-memory buffers, the default on Xe-LPG with the K4 form** (`-DDOUBLE_BUF`,
+  the attention plan's `buf`; `ARC_ATTN_PLAN=buf=1` is the form before). One barrier a 16-key tile, not two: the next
+  tile is written while no one reads its buffer.
+  - The laptop's 125H, Qwen3.5 4B UD-Q4_K_XL, `--bench-pp N --prof`, one / two buffers in turns (1 1 2 2 1 2 1; the
+    first run at 4K, which compiled, left out), GPU ms:
+
+    | prompt | attention, one buffer | two buffers | whole prompt, one buffer | two buffers |
+    |---|---|---|---|---|
+    | 4,096 | 192.7 / 186.5 / 186.9 | 180.8 / 180.1 / 180.3 | 3,870 / 3,757 / 3,755 | 3,863 / 3,816 / 3,755 |
+    | 16,384 | 2,956 / 2,958 / 2,958 / 2,957 | 2,846 / 2,843 / 2,845 | 17,260 / 17,211 / 17,183 / 17,179 | 17,079 / 17,065 / 17,075 |
+
+    Attention about -4 % at both. The whole prompt -0.7 % at 16K; at 4K the gain, ~8 ms, is below the runs' spread.
+  - 2026-12-06's test of the same switch, the 35B-A3B at a 32K prompt with the K4 form, found no gain (14.13 / 14.22 /
+    14.22 / 14.23 s). Not repeated: that model and Qwen4 were not timed now.
+  - Accuracy: bit for bit (`--dump-logits`, the prompt's last row and 8 tokens): the 4B at 716, 1,244 and 6,623
+    tokens, the 9B at 1,244, a tiny Flash Next in fast mode with 8 and 12 q heads a KV head (sparse masks).
+  - The sparse form (Qwen4's and Flash Next's fast mode) on a tiny Flash Next with random weights, 16,384 tokens,
+    one / two buffers in turns (1 1 2 2 1 2): attention 186.6 / 191.6 / 192.1 -> 179.0 / 178.4 / 181.6 ms.
+  - Not timed: the real Qwen4 and Flash Next, and the 245K's iGPU. Other kinds keep one buffer, and so do heads of
+    more than 256 dims, whose generation was 1.5x slower with two.
+  - Local memory: 16 KB a work-group, not 8. VRAM / RAM: none.
+  - Tried with it and slower: 32 keys a tile, 640 / 736 bytes of spill: 203-221 ms with either number of buffers.
+
+- **2026-12-28, the sparse attention's key selection over many work-groups, opt-in** (`ARC_QSA_PAR=1`, `qsa_par_hist` and
+  `qsa_par_mask` in `ops_flashnext.cl`; catduckgnaf, PR #336). `qsa_select` has one work-group a row, so one Xe core reads
+  every score five times; NemoChonk keeps a block a token, 7.9 ms of a 50 ms token after 135K. Now each group takes
+  2,048 blocks: seven launches in place of one. For passes of 1-8 tokens that see 16,384 blocks or more (`=N`: from N)
+  and write no list of seen tiles. Four B50s and a B60, NemoChonk Nano 95B-A7B UD-Q4_K_XL, a layer split,
+  `--ctx 262144`, 256 tokens, Linux, driver 26.44.40734.8:
+
+  | | Off | On |
+  |---|---|---|
+  | After 134,787 tokens, the median token (off, on, on, off) | 46.6 / 46.6 ms | 37.9 / 38.0 ms |
+  | The same, on average | 21.1 / 21.2 tok/s | 25.7 / 25.7 tok/s |
+  | After 198,878 tokens, one run each | 48.0 ms | 37.6 ms |
+  | A pass that checks drafts, after 134,787, one run each | 57.1 ms | 52.4 ms |
+
+  The author's texts are the same. On the laptop's 125H the logits are the same bit for bit, from 2 blocks on: the
+  tiny NemoChonk (512 of about 5,000 keys, random weights, which often give equal scores) at 5,003 and 4,612 tokens and
+  the tiny Flash Next (64 keys) at 5,003, 64 tokens generated each. 40 KB of GPU memory with the switch, none without.
+  Not timed: other models, one GPU alone, an iGPU.
 - **2026-12-28, H8's prompt GEMM on Xe-LPG keeps one sum a token, not two** (`gemm.cl` QTYPE 111 `-DH8R_RUN`; the form
   `ARC_H8_SUMS` turns on, the default there). The sums of a 64-value chunk's lower and upper 32 values went to two int32
   a token until the end of K; now every DP4a adds to one. 32 of the 256 registers fewer, so the 480 bytes a thread the

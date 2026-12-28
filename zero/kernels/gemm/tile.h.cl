@@ -19,11 +19,7 @@
 
 // ---- the online softmax
 
-#ifdef PRECISE_EXP
-#define TILE_EXP2 exp2
-#else
 #define TILE_EXP2 native_exp2
-#endif
 // One row's online-softmax step over a 16-key tile (lane = key). Scores are in the log2 domain (log2(e) is folded into
 // the q scales). The row's ND output values o[0..ND) and its sum lp are rescaled only when the running max mx grows (a
 // uniform branch). Leaves pk = this key's weight relative to the running max (0 for an invalid key) and pb = exp2(tile

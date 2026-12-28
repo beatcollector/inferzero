@@ -1172,7 +1172,7 @@
         if (Mp > mmax || F > kmax) continue;
         GcRow r = row("SwiGLU in the up GEMM", type, F, E, T);
         GcRow r3 = row("down GEMM rotating the SwiGLU (H8_SWI)", type, E, F, T);
-        // (two-pass activations (q2mm_, ARC_Q2; ARC_H8_Q2): the engine never fuses the SwiGLU into the up
+        // (two-pass activations (q2mm_; ARC_H8_Q2): the engine never fuses the SwiGLU into the up
         //  GEMM there (engine_qwen.h layer_ffn, engine_moe.h: fused needs !q2mm_ && !h8_q2()), and matmul refuses the
         //  fused epilogue with two passes. Not taken, not an error: #117, 12 rows)
         if (q2mm_ || h8_q2()) {

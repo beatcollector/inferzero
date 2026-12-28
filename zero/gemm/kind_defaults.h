@@ -43,6 +43,9 @@ namespace gemm {
 //    a sub-group or more: with 3 the form spilled 416 bytes on the laptop): on for
 //    Xe-LPG (Meteor Lake, the 35B at 32K: attention 15.6 -> 14.9 s, prompt +1.5 %, 2026-12-06), off elsewhere until a
 //    card measures it (the SLM's banks differ by family)
+//  - q8_buf2: the K4 form's tile in two SLM buffers in turns (-DDOUBLE_BUF, the plan's buf, bit for bit): one barrier
+//    a tile, not two, for 16 KB of SLM a work-group, not 8 (256 dims): on for Xe-LPG since 2026-12-28 (Meteor Lake,
+//    Qwen3.5 4B pp16384: attention 2,957 -> 2,844 ms), off elsewhere until a card measures it
 //  - fa_vb: attn_fa reads a value row as two sub-group block reads and writes its output the same way (-DFA_VB, the
 //    plan's vb, bit for bit; not in the QSA decode's key split): on for Xe-LPG (Meteor Lake, Qwen4 precise pp4096 A B B A:
 //    attention 2,581 -> 1,889 ms, -27 %; 271.8 -> 287.2 tok/s, 2026-12-08) the 140T (with HC_W8 and MOE_Q2_GEMM below, #127)
@@ -85,6 +88,7 @@ struct KindAttn {
   // (the fast mode's sparse prompt attention through attn_fxq, the plan's qfx, 2026-12-16, KL-checked, not bit for bit:
   //  Qwen4 only, Flash Next's KL was not run. Off until a card of the kind has timed it; the B-series on, below)
   bool qfx = false;
+  bool q8_buf2 = false;  // (above, beside q8_k4)
 };
 // (Alchemist, no 16-lane XMX: attn_q8 on DP4a, attn_dsplit from 16,384 (a discrete card), attn_fa at 1 sub-group a
 //  work-group (fz 1) since 2026-12-11: hansong80's A770, #125, A B B A, Qwen4 35B precise tg128 +2.4 % after 512 and
@@ -109,7 +113,8 @@ inline constexpr KindAttn kAttnXeLP{false, false, 1, 1, 32, 2, false, 1, false, 
 //  ink_attn 4,264 / 4,092 / 4,143 / 4,262 ms at 1 / 3 / 3 / 1; bit for bit. And 16 keys a tile the same day
 //  (ink_pp_tile, KL-checked): pp4096 +10.8 %, ink_attn 4,123 -> 2,474 ms)
 inline constexpr KindAttn kAttnXeLPG{false, false, 2, 2, 32, 2, false, 1, false, 0, 0, 0,
-                                     0, 0, 512, 256, 8, 256, -1, true, 0, true, 1, false, false, 4096, 3, 1};
+                                     0, 0, 512, 256, 8, 256, -1, true, 0, true, 1, false, false, 4096, 3, 1,
+                                     false, true};
 // (Arrow Lake H, the Arc 140T: Xe-LPG's values without k4, which no 140T has measured; vb since 2026-12-08, #127.
 //  Since 2026-12-26, by architecture (kinds_xmx8 below): Inkling's prompt attention as on Alchemist, 3 q heads a
 //  sub-group and tile 3 on 8-lane XMX. fz stays 16: a 140T measured attn_fa, today's kernel, slower at 1, 1,894 ->
@@ -598,8 +603,6 @@ struct GpuDefaults {
   // hc_upmix's tokens a sub-group where ARC_HC_UPMIX names none (0: 32 on XMX, 8 on Xe-LP, else 16; defaults_for).
   // Alchemist: 8 since 2026-12-23 (lact-lab, #280: 128 registers, no spills, bit for bit)
   int hc_upmix_tm = 0;
-  // hc_upmix reads each stream's rows before its products (-DHX_AHEAD, ARC_HC_UPMIX_AHEAD; set in defaults_for)
-  bool hc_upmix_ahead = false;
   // hc_upmix on 8-lane int8 DPAS (-DHX_XMX8, ARC_HC_UPMIX_X8; set in defaults_for)
   bool hc_upmix_x8 = false;
   // hc_upmix's activation rows in 2D block reads on 16-lane XMX (-DHX_2D, ARC_HC_UPMIX_2D; set in defaults_for)
@@ -909,10 +912,6 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG || k == Kind::XeHPG;
   d.moe_rg_grf128 = k == Kind::Xe2LPG;
   d.moe_tiles128 = k == Kind::Xe2LPG;
-  // (2026-12-19, bit for bit: hc_upmix's stream rows read before its products. A B70 ran hc_upmix at 43 % of its
-  //  bandwidth on a 4K prompt, 172 MB a call, most of it the streams read after the DPAS work (#122). Off on every
-  //  kind until measured)
-  d.hc_upmix_ahead = false;
   // (2026-12-23, #284, bit for bit: hc_upmix on 8-lane int8 DPAS, 128 registers, 0 spill on A770 driver 9261.
   //  On Alchemist with DPAS: Qwen4 UD-IQ4_XS pp4096 fast +1.09 % solo (+5.80 % with hc_down2), precise +0.28 % solo
   //  (+2.81 % with hc_down2), hc_upmix 122 -> 93 ms fast / 117 -> 104 ms precise)

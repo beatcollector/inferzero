@@ -229,8 +229,8 @@ builds or against the f32 references (`tools\glimmer_vit_ref`, `tools\inkling2v_
 `bin\vision_testz MODEL MMPROJ bench\small-text.png --compare --steps 128` times the encoder's XMX forms against today's
 and prints their effect on the answer. `runz --bench-batch N --prof-gen`
 shows each kernel's GPU time of a decoding step alone and batched; `ARC_KLIST=1` prints the cache file and build
-options of every kernel, to read the driver's own assembly with Intel's `ocloc disasm`
-(docs/kernel-audit-2026-10-27.md). The source builds warning-free at
+options of every kernel, to read the driver's own assembly with Intel's `ocloc disasm`.
+The source builds warning-free at
 `/W4 /permissive-`; `.github/workflows/ci.yml` builds every exe and runs the model-free unit tests on each push.
 
 ## 6. Download models
@@ -250,8 +250,8 @@ same cache, if you have it.)
 | `9b` | Qwen3.5 9B (with MTP head) | `powershell -File scripts\get-models.ps1 9b` | 6.1 GB |
 | `4b` | Qwen3.5 4B (with MTP head) | `powershell -File scripts\get-models.ps1 4b` | 3.0 GB |
 | `35b` | Qwen3.6 35B-A3B UD-IQ4_XS (Unsloth's MTP repository: MTP block + image projector) | `powershell -File scripts\get-models.ps1 35b` | 18.2 GB + projector |
-| `35b-mtp` | Qwen3.6 35B-A3B UD-Q3_K_M of the same repository | `powershell -File scripts\hf-get.ps1 unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q3_K_M.gguf mmproj-BF16.gguf` | |
-| (`35b`) | Qwen3.6 35B-A3B, 2-bit GSQ, no MTP (what `setup.cmd -Models 35b` downloads) | see step 7 (download 12.6 GB, then convert) | 11.7 GB |
+| `35b` (`35b-mtp` when the repository without MTP is there too) | Qwen3.6 35B-A3B UD-Q3_K_M of the same repository | `powershell -File scripts\hf-get.ps1 unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q3_K_M.gguf mmproj-BF16.gguf` | |
+| (`35b`) | Qwen3.6 35B-A3B, 2-bit GSQ, no MTP (what `setup.cmd -Models 35b-gsq` downloads) | see step 7 (download 12.6 GB, then convert) | 11.7 GB |
 | `qwen4` | Qwen4 35B-A3B UD-IQ4_XS (experimental; with MTP and its image projector); the first start writes an 18 GB expert file | `powershell -File scripts\get-models.ps1 qwen4` | 32.0 + 0.9 GB |
 | `inkling` | Inkling 2 Mini UD-IQ4_XS (text only) and its DSpark drafter; the first start writes a 15 GB expert file | `powershell -File scripts\get-models.ps1 inkling` | 15.7 + 0.5 GB |
 | `glimmer` | Muse Glimmer 1.5 30B UD-IQ4_XS, its DFlash2 drafter and its image projector | `powershell -File scripts\get-models.ps1 glimmer` | 20.7 GB in all |
@@ -306,7 +306,7 @@ This starts inferzero. The first start of each model compiles its GPU
 kernels (up to a minute or two); they are cached in `%USERPROFILE%\.inferzero\kernels`, so later starts take 5–40 s
 (mostly reading the model file). The first inferzero start of a mixture-of-experts model also writes its expert
 file once (35B UD-IQ4_XS: 16 GB, about 2.5 minutes; Qwen3.8 Flash Next: 56 GB, about 9.5 minutes; later loads through the
-server ~21–26 s) to `%USERPROFILE%\.inferzero\zero\`; it can be deleted at any time and is written again when missing. Then open the web
+server ~21–26 s): next to the GGUF when that is inside `%USERPROFILE%\.inferzero`, else in `zero\models\<model name>\` there; it can be deleted at any time and is written again when missing. Then open the web
 UI at http://127.0.0.1:8090/ or call the OpenAI API at `http://127.0.0.1:8090/v1`. `zero-server status` shows what
 is running and `zero-server stop` frees the GPU memory. Without Pi the command is `zero-server.cmd` in the inferzero
 folder (setup offers to put the folder on PATH); `zero-server help` lists the commands (`list`, `logs`, `doctor`,

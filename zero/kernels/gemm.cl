@@ -231,7 +231,7 @@ inline uint sub32_bytes(uint q) { return ((q | 0x80808080u) - 0x20202020u) ^ 0x8
 #define WRD4(p) vload4(0, p)
 #define WRD8(p) vload8(0, p)
 #define WS 1
-#elif defined(cl_intel_subgroup_local_block_io) && !defined(W8I_SCALAR)
+#elif defined(cl_intel_subgroup_local_block_io)
 #define WRD(p) intel_sub_group_block_read(p)
 #define WRD2(p) intel_sub_group_block_read2(p)
 #define WRD4(p) intel_sub_group_block_read4(p)
@@ -640,11 +640,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       // ---- decode this 64-element chunk into 16 int8x4 words: lo = elements 0..31, hi = 32..63
       uint lo[8], hi[8];
 #if defined(W8) || F32S
-#ifdef DBG_NOWLOAD
-      const uint8 r0 = (uint8)(s * 7 + j) ^ (uint8)(get_sub_group_local_id()), r1 = r0 * 3u;
-#else
       const uint8 r0 = WRD8(dp), r1 = WRD8(dp + 8 * WS);
-#endif
 #if defined(WPF) && defined(XMX)
       // (ARC_GEMM_WPF=n, zero/gemm/switches.h: the weights n 64-value chunks ahead into the cache, within this column
       //  group's own superblocks [.., s_end); the loads above unchanged, so the results too)
@@ -854,9 +850,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
-#ifdef DBG_NOALOAD
-        aw[p] = (uint)(m * 0x01010101 + s + j) ^ get_sub_group_local_id();
-#elif defined(MOE_TILES)
+#if defined(MOE_TILES)
         aw[p] = intel_sub_group_block_read((__global const uint*)(aq + (size_t)BCAST(tokl, m) * K + s * 256 + j * 64));
 #else
         aw[p] = intel_sub_group_block_read((__global const uint*)(ap + (size_t)m * K + s * 256 + j * 64));
@@ -959,9 +953,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif  // FOUR_SEQ
 #endif
 #if !F32S
-#if defined(DBG_NOPOST)
-        tq[m] += as_float(plo + phi);
-#elif defined(TILE_TWO)
+#if defined(TILE_TWO)
         if (pl) tq1[m] = fma(BCAST(avl[0], m), plo, fma(BCAST(avh[0], m), phi, tq1[m]));
         else tq[m] = fma(BCAST(avl[0], m), plo, fma(BCAST(avh[0], m), phi, tq[m]));
 #elif defined(ACT32)

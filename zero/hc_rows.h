@@ -129,7 +129,6 @@ inline bool exact_rows(const GgufTensor& t, std::vector<uint8_t>* out) {
   }
   return ok;
 }
-inline bool q8s_rows(const GgufTensor& t, std::vector<uint8_t>* out) { return exact_rows(t, out); }
 // whether the file's own Q8_0 blocks can be taken as they are: every tensor Q8_0, its rows inside the [N][K] matrix
 inline bool own_q8_blocks(const Src& src, int N, int K) {
   int64_t n = 0;

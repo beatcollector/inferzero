@@ -139,7 +139,7 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             expert GEMM on XMX),
             mgpu/ (one model over several GPUs: engine_tp.h TpEngine and the sums,
             engine_tp_shard.h what a shard holds, tp_rules.h the split rules by block kind,
-            engine_pp.h the layer split, pp_cut.h where it may not cut a model,
+            engine_pp.h the layer split,
             engine_tp_draft.h a split model's MTP draft step, tp_sysman.h the cards' free memory in the plans,
             tp_mirror.h the server's mirrored calls), cpu/ (the CPU's shares:
             engine_hostcpu.h one token's GEMV of a matrix kept in RAM, engine_xcpu.h the expert cache's misses,
@@ -156,7 +156,8 @@ tools/      server.cpp (the HTTP API, built by zero/serverz.cpp) with server_cac
             server_speech.h / server_whisper.h / server_whisper_asr.h (speech to text), server_ocr.h, doc_writer.h
             (DOCX / PDF / RTF from Markdown), doc_reader.h + inflate.h + xlsx.h + pptx.h + pdf_render.h /
             pdf_images.h (reading documents: outline, BM25 search), server_terminal.h (the terminal tool),
-            ref_forward.cpp (f32 CPU reference: Qwen3.5, Qwen3.5-MoE, Gemma 4, Flash Next, DeepSeek-V4.1),
+            ref_forward.cpp (f32 CPU reference: Qwen3.5, Qwen3.5-MoE, Gemma 4, Flash Next, DeepSeek-V4.1,
+            Inkling 2, Muse Glimmer, NemoChonk, Nemotron-H),
             gemma4v_ref.cpp / gemma4a_ref.cpp / ref_qwen3a.cpp / ref_whisper.cpp (f32 encoder references),
             convert_gsq.cpp (ISTA GSQ checkpoint -> GGUF), zero_recorder.cpp, tok_test.cpp, chat_render.cpp, gguf_dump.cpp, clinfo.cpp
 bench/      micro-benchmarks (gemv_bench, attn_dec_bench, attn_bench, bw_bench, gpu_bench, membw_probe, xw_peak, ...),

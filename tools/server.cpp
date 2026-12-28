@@ -1816,16 +1816,18 @@ static int server_main(int argc, char** argv) {
             "                        (Qwen3.8 27B +15 %%; others off, force: on anyway);\n"
             "                        kept when a request switches models; default off (or ARC_NPU=1)\n"
             "  --gpus N              the model split over N GPUs (default 1; Qwen3.5 / 3.6 / 3.8 dense, the\n"
-            "                        35B-A3B, Qwen4, Flash Next, Inkling 2 and DeepSeek-V4.1; docs/multi-gpu.md):\n"
-            "                        chat with --slots and batched steps, --mtp, --dspark, images (Qwen and Flash\n"
-            "                        Next); no DFlash2, saved prompts or sessions yet\n"
+            "                        35B-A3B, Qwen4, Flash Next, Inkling 2, Muse Glimmer, NemoChonk, Nemotron-H and\n"
+            "                        DeepSeek-V4.1; docs/multi-gpu.md): chat with --slots and batched steps, drafting\n"
+            "                        (--mtp, --dflash, --dspark), images (Qwen, Flash Next, Muse Glimmer);\n"
+            "                        the prompt and session caches on disk are off\n"
             "  --split tensor|layer  with --gpus: tensor (the default) splits each layer's matrices over the GPUs (fast on\n"
             "                        matching, well-linked cards); layer gives each GPU a range of the layers (the last\n"
             "                        ones on GPU 0), for a model one card cannot hold, at about one card's speed (Qwen\n"
             "                        dense, standard MoE such as the 35B-A3B, Qwen4, Flash Next and\n"
             "                        Inkling 2; not DeepSeek; chat with --slots, as the\n"
             "                        tensor split)\n"
-            "  --tensor-split a,b,.. with --split layer: each GPU's share of the layers (GPU 0's first; default equal)\n"
+            "  --tensor-split a,b,.. with --split layer: each GPU's share of the layers (GPU 0's first; default:\n"
+            "                        by their free memory)\n"
             "  --slots N             hold N conversations at once (1..8, default 1), each with its own KV cache and states\n"
             "                        of --ctx tokens (auto: the context that fits N of them; MoE with experts on the\n"
             "                        SSD: 128K in all, at least 32K each); requests in different slots take turns step\n"
@@ -1951,7 +1953,7 @@ static int server_main(int argc, char** argv) {
             "  --asr auto|FILE|off   Qwen3-ASR, the default speech model: requests, transcripts and chat audio go to it\n"
             "                        unless they name Whisper (docs/qwen3-asr.md); auto = Qwen3-ASR-1.7B GGUF from the\n"
             "                        Hugging Face cache (its mmproj next to it); default: auto with --whisper when the\n"
-            "                        cache has it, else Whisper alone. Without --whisper: Qwen3-ASR alone (~3.7 GB of\n"
+            "                        cache has it, else Whisper alone. Without --whisper: Qwen3-ASR alone (~3.4 GB of\n"
             "                        GPU memory instead of ~9.8 with Whisper; no translations, no text while recording\n"
             "                        live, no word times)\n"
             "  --asr-slots N         Qwen3-ASR parts of a clip longer than 4 minutes decoded together, 1-4 (default 1;\n"
@@ -1999,7 +2001,7 @@ static int server_main(int argc, char** argv) {
   srvstart::print_options(exe_dir, std::vector<std::string>(argv + 1, argv + argc));  // (the catalog's options, in words)
   if (alias.empty()) alias = std::filesystem::path(model).stem().string();
   // -m none: speech to text only (transcripts), a chat model loaded later by the first request naming one; with no
-  // speech option given, Qwen3-ASR alone (the default transcript model, ~3.7 GB of GPU memory)
+  // speech option given, Qwen3-ASR alone (the default transcript model, ~3.4 GB of GPU memory)
   const bool no_chat = model == "none";
   const bool asr_given = asr_opt != "default";  // (--asr on the command line, before the default below)
   if (no_chat && whisper_opt == "off" && asr_opt == "default") asr_opt = "auto";

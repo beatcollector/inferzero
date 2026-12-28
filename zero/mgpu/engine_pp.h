@@ -536,13 +536,17 @@ class PpEngine {
     return !fired.exchange(true);
   }
   static bool pipe_dense_jit(const Engine& e) { return !e.hp.moe && !e.stream_ && !e.w8_resident; }
+  // Dense JIT with --chunk < 2048 hands off sub-segments of at least 2,048 tokens (ceil(2048 / mc) * mc) via
+  // forward_layer_major so each matrix is decoded once per >= 2K tokens instead of every 512 / 1,024 (#319)
+  static int pipe_sub_step(int mc) { return mc > 0 && mc < 2048 ? (2048 + mc - 1) / mc * mc : mc; }
   static const char* pipe_stage_why(const Engine& e) {
     if (e.dfl_) return "DFlash2 drafter";
     if (e.plan_on()) return "memory planner";
     if (e.kit_rec_) return "kit recording";
     const bool all_cached = e.hp.moe && e.stream_ && e.all_experts_cached();
     if (!all_cached && e.by_segments(e.max_chunk + 1)) {
-      if (pipe_dense_jit(e)) return e.max_chunk >= 2048 ? nullptr : "layer-major (chunk < 2048)";
+      if (pipe_dense_jit(e))
+        return pipe_sub_step(e.max_chunk) <= e.prompt_seg_len() ? nullptr : "layer-major (segment < 2048)";
       return (e.hp.moe && e.stream_) ? "partial expert cache (layer-major)" : "layer-major";
     }
     return nullptr;
@@ -561,12 +565,16 @@ class PpEngine {
     return true;
   }
   bool pipe_ok() const { return pipe_enabled_ && pipe_experts_ok(); }
-  // Dense JIT decodes every matrix per chunk (~8-12 % of a 4K chunk on A770, #319): with only two chunks and a short
-  // second one, the extra decode on the last stage has too little overlap to pay for itself, so stay serial below
-  // 1.25 chunks (e.g. < 5,120 tokens at --chunk 4096; < 2,560 at --chunk 2048)
-  bool pipe_prompt_ok(int n) const {
+  int pipe_step() const {
     const int mc = stages_[0]->max_chunk;
-    return pipe_jit_ ? n >= mc + mc / 4 : n > mc;
+    return pipe_jit_ ? pipe_sub_step(mc) : mc;
+  }
+  // Dense JIT decodes every matrix per hand-off piece (~8-12 % of a 4K chunk on A770, #319): with only two pieces and
+  // a short second one, the extra decode on the last stage has too little overlap to pay for itself, so stay serial
+  // below 1.25 pieces (e.g. < 5,120 tokens at --chunk 4096; < 2,560 at --chunk 2048 / 1024 / 512)
+  bool pipe_prompt_ok(int n) const {
+    const int step = pipe_step();
+    return pipe_jit_ ? n >= step + step / 4 : n > step;
   }
   // the tokens through every stage; the last stage's logits (as Engine::forward). runz's path; the server's goes
   // through the mirror (or forward_pipelined when ARC_PP_PIPE=1)
@@ -687,6 +695,10 @@ class PpEngine {
     e.pp_in_ = r ? pipe_cuts_[r - 1].rows[c & 1].data() : nullptr;
     e.pp_out_ = end ? nullptr : &pipe_cuts_[r].rows[c & 1];
     e.prompt_more = (p.n - c0 - T) + p.more;
+    if (e.by_segments(T) && !p.ckpt.empty()) {  // (sub-segment: checkpoints strictly inside gathered layer by layer)
+      for (int cp : p.ckpt)
+        if (cp > e.pos && cp < e.pos + T) e.ck_want_.push_back(cp);
+    }
     const std::vector<float>& l = e.forward(p.tokens + c0, T);
     if (std::binary_search(p.ckpt.begin(), p.ckpt.end(), e.pos)) {
       if (end && pp_pipe_fault_once("ckpt")) throw std::bad_alloc();
@@ -752,7 +764,7 @@ class PpEngine {
       if (stages_[r]->pos != pos0) throw std::runtime_error("layer-split stages out of step");
       if (stages_[r]->pos + n > stages_[r]->ctx) throw std::runtime_error("context overflow");
     }
-    const int step = stages_[0]->max_chunk;
+    const int step = pipe_step();
     size_t floats = 0;
     bool alloc_ok = true;
     try {
@@ -1017,8 +1029,8 @@ inline const std::vector<float>* pp_forward_served(Engine& last, const int* toke
 }
 inline size_t pp_pipe_seg_for(const Engine& last) {
   if (!last.pp_front_ || !last.pp_front_->pipe_ok()) return 0;
-  const size_t mc = (size_t)std::max(1, last.max_chunk);
+  const size_t step = (size_t)std::max(1, last.pp_front_->pipe_step());
   // (several slots: a request that arrives waits for the call's end, so not the whole prompt)
-  if (last.opt.slots > 1) return 8 * mc;
-  return std::max<size_t>(4 * mc, ((size_t)std::max(0, last.ctx) + mc - 1) / mc * mc);
+  if (last.opt.slots > 1) return 8 * step;
+  return std::max<size_t>(4 * step, ((size_t)std::max(0, last.ctx) + step - 1) / step * step);
 }

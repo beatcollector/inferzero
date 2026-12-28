@@ -166,12 +166,13 @@ between two GPUs per chunk or token.
   two stages are two host buffers: a stage waits only for its next chunk's rows, or for a free buffer. The logits are
   the serial path's bit for bit. A 16K prompt of Qwen4 +50 % on two A770s, +34 % on a B580 with an A770
   (docs/before-after.md).
-  - **Memory:** two buffers between each two stages, a chunk's rows each, 256 MiB a pair for Qwen4 and 160 MiB for
-    Qwen3.8 27B at 4,096 rows; the serial path's one buffer holds the whole prompt's. An allocation that fails is
-    logged, and the prompt runs serially.
+  - **Memory:** two buffers between each two stages, a hand-off piece's rows each (one chunk, or at least 2,048 rows
+    for dense just-in-time weights with `--chunk` below 2,048): 256 MiB a pair for Qwen4 and 160 MiB for Qwen3.8 27B
+    at 4,096 rows (80 MiB at `--chunk` 2,048 / 1,024 / 512); the serial path's one buffer holds the whole prompt's.
+    An allocation that fails is logged, and the prompt runs serially.
   - **Serial as before:** an expert cache that does not hold every expert, dense models with just-in-time weights
-    when `--chunk` is below 2,048 or the prompt is shorter than 1.25 chunks (e.g. under 5,120 tokens at 4,096),
-    DFlash2 drafters, `ARC_TP_SIM=1`. The start's log says which.
+    when the prompt is shorter than 1.25 pieces (e.g. under 5,120 tokens at 4,096 or 2,560 at 2,048 / 1,024 / 512)
+    or the layer-major segment is below 2,048 tokens, DFlash2 drafters, `ARC_TP_SIM=1`. The start's log says which.
   - **Several `--slots`:** a call takes up to 8 chunks while no other conversation runs, and a request that arrives waits
     for its end. Beside another conversation a call is one chunk, which runs serially; with `ARC_PROMPT_CALL=N`
     it is N tokens, at most 8 chunks, and pipelined. Where the server reads prompts in calls of 8,192 tokens

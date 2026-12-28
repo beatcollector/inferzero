@@ -14,6 +14,11 @@ static std::vector<std::filesystem::directory_entry> model_dir_files(const std::
 }
 // the model's own projector next to it, or "" (and the log says when the folder has others: --mmproj takes one)
 static std::string own_mmproj(const std::string& model) {
+  if (model_facts(model).arch == "nemochonk") {  // (its encoder is not in the engine yet)
+    if (!model_mmprojs(std::filesystem::path(model)).empty())
+      zlog::eprintf("vision: NemoChonk is text only for now, the projector next to it is not used\n");
+    return "";
+  }
   const auto own = model_mmprojs(std::filesystem::path(model));
   if (!own.empty()) return own[0].string();
   int others = 0;

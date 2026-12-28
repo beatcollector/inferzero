@@ -117,7 +117,6 @@ __kernel void wh_kv_store(__global const float* qkv, __global const half* b, int
 
 // one (row, head) per work-group of 64: scores into local memory, softmax, weighted values.
 // self-attention: q = qkv[r][0..D) + bias, keys 0..pos[r] of the row's sequence (causal). grid (64 * nh, n), local (64, 1).
-#define MAXK 1504
 __kernel void wh_self_attn(__global const float* qkv, __global const half* b, int D, __global const int* seq,
                            __global const int* pos, int L, int ctx, int l, __global const float* kc,
                            __global const float* vc, __global float* out) {

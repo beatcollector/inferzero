@@ -657,7 +657,7 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
   return 0;
 }
 
-// --gpus N: the model split over N GPUs (zero/engine_tp.h): the prompt (or --bench-pp N), then greedy generation
+// --gpus N: the model split over N GPUs (zero/mgpu/engine_tp.h): the prompt (or --bench-pp N), then greedy generation
 // --spill-scan's report (docs/spills.md), one GPU or a split model: every kernel form recorded, worst first, then the
 // summary line and what the scan could not reach. bench/contrib_kit reads these lines: their form is the same for both
 static void spill_report(double s, int max_chunk, int ctx, const std::vector<int>& Ts, bool dry, bool drafting,

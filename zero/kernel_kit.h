@@ -120,8 +120,6 @@
     };
     const int g = zrt::grf_of(m.defs), o = g == 256 ? 128 : 256;
     if (o == 128 || !zrt::grf_xe_lp()) f.push_back({"grf " + std::to_string(o), zrt::grf_set(m.defs, o)});
-    // (hc_upmix's activations read a step ahead, bit for bit, every kind: gemm/strategies/mixer.h)
-    if (m.name == "hc_upmix") f.push_back({has(" -DHX_AHEAD") ? "no HX_AHEAD" : "HX_AHEAD", flip("-DHX_AHEAD")});
     // (the split DPAS in the 8-lane expert tiles, bit for bit, discrete 8-lane cards: moe_dpasw_on's rule)
     if (m.name == "gemm_x8" && has("-DMOE_TILES") && cl_.sg8 && cl_.xmx && !zrt::integrated())
       f.push_back({has(" -DX8_DPASW") ? "no X8_DPASW" : "X8_DPASW", flip("-DX8_DPASW")});

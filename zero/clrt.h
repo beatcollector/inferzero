@@ -1,8 +1,7 @@
-// inferzero: the subset of the OpenCL API the engine uses (it began as an OpenCL engine), implemented on Level Zero, so that
-// zero/engine.h (begun as a copy of the OpenCL engine's src/engine.h) runs unchanged on top of it. Buffers are device USM allocations (a sub-buffer is
-// a pointer into its parent), commands go to one in-order immediate command list (the same order as the former OpenCL engine's in-order
-// OpenCL queue, hence the same results), and kernels are the native binaries of the OpenCL compiler: built through
-// OpenCL.dll (loaded under other names) and the kernel cache (%USERPROFILE%\.inferzero\kernels) is the one the OpenCL engine used.
+// inferzero: the subset of the OpenCL API the engine uses, implemented on Level Zero. Buffers are device USM
+// allocations (a sub-buffer is a pointer into its parent), commands go to one in-order immediate command list, and
+// kernels are the native binaries of the OpenCL compiler: built through OpenCL.dll (loaded under other names) and
+// kept in the kernel cache (%USERPROFILE%\.inferzero\kernels).
 #pragma once
 #include "../src/app_dir.h"
 #include "../src/kcache.h"
@@ -31,7 +30,6 @@ extern char** environ;  // (the compiler's settings, kcache_env)
 #include <exception>
 #include <filesystem>
 #include <functional>
-#include <source_location>
 #include <stdexcept>
 #include <fstream>
 #include <memory>
@@ -490,16 +488,11 @@ inline void idle_to_work() {
   idle_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_t0).count();
   ++idle_n;
 }
-// (the caller's file and line and the size: named in ARC_REPLAY_WHY's lines until replay was removed, 2026-12-05;
-//  kept in the signature so clReleaseMemObject's callers stay as they are)
-inline ze_result_t mem_free_n(ze_context_handle_t c, void* p, const std::source_location&, size_t) {
+inline ze_result_t mem_free(ze_context_handle_t c, void* p) {
   // (counted before the free: after it, another thread could get the same address and set it on a kernel before the
   //  count moved; a review, 2026-11-17. Counting early is harmless: at worst an argument is set again)
   mem_gen.fetch_add(1, std::memory_order_relaxed);
   return zeMemFree(c, p);
-}
-inline ze_result_t mem_free(ze_context_handle_t c, void* p, const std::source_location at = std::source_location::current()) {
-  return mem_free_n(c, p, at, 0);
 }
 // Called when the GPU runs out of memory (the share is shared with every other program: a browser or the desktop
 // taking more makes a launch or allocation fail): frees some memory (the engine shrinks its expert cache) and returns
@@ -2265,7 +2258,7 @@ inline cl_mem absent_buffer(size_t n, const std::string& name) {
   return m;
 }
 }  // namespace zrt
-inline cl_int clReleaseMemObject(cl_mem m, const std::source_location at = std::source_location::current()) {
+inline cl_int clReleaseMemObject(cl_mem m) {
   if (!m) return CL_SUCCESS;
   zrt::Dev& d = m->d ? *m->d : zrt::D();
   if (m->owner) {
@@ -2275,7 +2268,7 @@ inline cl_int clReleaseMemObject(cl_mem m, const std::source_location at = std::
     if (zeCommandListHostSynchronize(zrt::imm(d, true), lim) == ZE_RESULT_NOT_READY && lim != UINT64_MAX)
       gpufail::gpu_fatal(gpufail::Hang, "GPU " + std::to_string(d.index) + ": the work before a buffer's free did not finish within " +
                                             std::to_string(lim / 1000000000ull) + " s (ARC_GPU_WAIT_S)");
-    zrt::mem_free_n(zrt::ctx_of(d), m->ptr, at, m->size);  // (named by clReleaseMemObject's caller)
+    zrt::mem_free(zrt::ctx_of(d), m->ptr);
     d.device_bytes -= m->size;
   }
   d.mems.erase(m);

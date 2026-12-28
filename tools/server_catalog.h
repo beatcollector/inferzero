@@ -324,6 +324,11 @@ static const char* nemotron_note() {
   return "Nemotron-H (Nemotron-Labs Cascade 3): new, text only (its 30B checked on a B580 and an A770)";
 }
 
+// NemoChonk's, in the same places
+static const char* nemochonk_note() {
+  return "NemoChonk: new, text only (no images and no drafter yet)";
+}
+
 // DeepSeek-V4.1's, in the same places
 static const char* ds41_note() {
   return "DeepSeek-V4.1: experimental (its chat format has only run on a tiny test model so far)";
@@ -562,6 +567,9 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     // (Nemotron-H MoE, #245: the 30B's KL against f32 and its chats in the server, docs/before-after.md 2026-12-24)
     m.supported = m.supported || m.arch == "nemotron_h_moe";
     if (m.arch == "nemotron_h_moe") m.note = nemotron_note();
+    // (NemoChonk, #283: text; its image encoder and drafter are on feat/nemochonk-features)
+    m.supported = m.supported || m.arch == "nemochonk";
+    if (m.arch == "nemochonk") m.note = nemochonk_note();
     (void)gsq;
     if (m.arch == "gemma4") m.note = Engine::kNoGemma4;
     m.vision = mmproj;
@@ -571,7 +579,7 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     if (m.arch == "nemotron_h_moe" || m.arch == "nemochonk") nextn = 0;
     const bool has_mtp_blk = (m.arch == "qwen4exp" && drafter) ||
                              (nextn > 0 && m.arch != "deepseek41");
-    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" &&
+    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" && m.arch != "nemochonk" &&
                     m.arch != "inkling2" && m.arch != "inkling2_loop" && !find_dflash(c.path.string()).empty();
     m.mtp = has_mtp_blk || m.dflash_only;
     const auto k = known.find(m.file);
@@ -1159,7 +1167,7 @@ static size_t encoder_reserve(const std::string& model, const std::string& mmpro
     if (const auto own = model_mmprojs(fs::path(model)); !own.empty()) mp = own[0].string();
   if (mp.empty()) return 0;
   const ModelFacts m = model_facts(model);
-  if (!m.ok) return 0;
+  if (!m.ok || m.arch == "nemochonk") return 0;  // (NemoChonk: text only so far, server_load.h own_mmproj)
   try {
     const GgufFile g(mp);
     return encoder_gpu_bytes(m.arch, g, img_max);

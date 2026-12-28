@@ -1186,7 +1186,9 @@
       send_tool_deltas(text, true);
     }
     const auto calls = parser.tool_calls(text);
-    if (!calls.empty()) finish = "tool_calls";
+    // (an answer that ran out of tokens says "length", its last call may be cut: a client ran it without the
+    //  arguments that were still to come)
+    if (!calls.empty() && finish == "stop") finish = "tool_calls";
     // ARC_LOG_TOOLCALLS=file: every answer that writes a tool call, raw text and parsed calls (to see what a model
     // wrote when a call fails), one JSON line each
     if (const char* lf = getenv("ARC_LOG_TOOLCALLS")) {

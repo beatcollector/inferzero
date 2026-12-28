@@ -8,6 +8,26 @@
   Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
   pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
   (PR #268), led here.
+- **A tool call cut off by the token limit is no longer reported as finished.** An answer that ran out of tokens
+  (`max_tokens`, a full context) inside a tool call said `finish_reason: "tool_calls"`, and a client ran the tool with
+  arguments missing. It says `length` now (`max_tokens` in the Anthropic format), on every model.
+- **NemoChonk is in the model lists** (Windows launcher, web UI, API) when its files are in a models folder, with its
+  modes Fast and Precise. Text only: its images and its drafter are not in yet, and a projector next to it is left
+  alone.
+- **Outdated code and docs cleaned up.** Out: `ARC_HC_UPMIX_AHEAD` (slower or flat on a B580 and an Arc 140T), kernel
+  code that no option could turn on, and functions nothing called. The kernels that run are the same. Corrected in the
+  guides: Flash Next starts in Balanced, where expert files are kept, which models split over GPUs, and the default
+  draft counts.
+- **`ARC_PP_PIPE=1` (opt-in, `--split layer`) also works with chunks under 2,048 on dense models that do not fit
+  decoded in GPU memory** (lact-lab, #337). The cards pass each other pieces of at least 2,048 tokens, so the weights
+  are not decoded more often. Two A770s, a 16K prompt: Qwen3.8 27B 1,599 -> 2,503 tokens/s with `--chunk 1024`,
+  1,389 -> 2,203 with `--chunk 512`. The same logits bit for bit.
+- **Prompt attention about 4 % faster on Meteor Lake iGPUs** (Core Ultra 100). Each step now prepares the next keys and
+  values in a second buffer, so it waits once, not twice. The answers are the same. A 16K prompt
+  on Qwen3.5 4B takes 0.7 % less time; at 4K the gain is too small to see.
+- **`ARC_QSA_PAR=1` (opt-in): long chats with NemoChonk generate faster** (catduckgnaf, PR #336). Choosing which
+  earlier tokens to look at ran on one core of the card; now it runs on all of them. After 135K tokens, four B50s and a
+  B60: 21.1 -> 25.7 tokens/s. The answers are the same. It starts at 16,384 tokens, below which it does not pay.
 - **NemoChonk generates about 5 % faster on the B-series** (catduckgnaf, PR #335): four B50s and a B60 27.7 -> 29.2
   tokens/s without a drafter. The step that reads its three streams adds up a row's squares once, not once in every
   sub-group. The iGPUs with 16-lane XMX (Arc 140V, B390) take it too, not timed there.
@@ -23,6 +43,11 @@
   (lact-lab, PR #334), such as the 27B on two 16 GB cards. Two A770s, a 16K prompt: Qwen3.8 27B 1,789 -> 2,604
   tokens/s, Qwen3.5 9B (held to that path) 4,835 -> 6,769. The answers are the same. It needs `--chunk` 2,048 or more
   and a prompt of at least 1.25 chunks; shorter ones run as before.
+- **`zero-server restart` keeps the options the server was started with** (Windows). It kept the model, mode, slots,
+  GPU count, NPU and speech to text, and put the others back to their defaults without a word: a fixed `-Ctx`, `-Host`,
+  `-NoTerminal`, a split by layers. Now they stay, an option given with the restart wins, and one line names what was
+  kept. Options chosen for one model (context, drafter, files) are left out when the model is another one;
+  `restart -Defaults` keeps none. On Linux nothing changes: a service's restart already runs the same command.
 - **A server starts sooner: the model list no longer works the same answers out at every start.** `zero-server start`
   and the launcher ask for the list first (`serverz --list-models`). It read each model's file again for every variant,
   and a model that nearly fills an integrated GPU was measured anew each time when little RAM was free. On a 32 GB
