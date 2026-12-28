@@ -103,6 +103,7 @@ That property is what every speed change is held to:
     `--attn-f32`, 1 GiB of weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs; the drafts before and
     after the shared passes the same.
   - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
+
 - **2026-12-28, the key selection over many work-groups is the B-series' default from 32,768 blocks**
   (`GpuDefaults::qsa_par_from`, `ARC_QSA_PAR`; catduckgnaf, #339; opt-in from 16,384 before, the entry of #336 below).
   Four Pro B50s and a Pro B60, NemoChonk UD-Q4_K_XL (a block a token), `--split layer`, driver 26.44.40734.8, off / on /
