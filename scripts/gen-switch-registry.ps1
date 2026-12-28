@@ -74,6 +74,7 @@ $rules = @(
   @('^HW_THREADS$', 'tests', 'no'),  # (clrt.h: the reported hardware threads, a developer-only setting)
   @('^(SELFTEST_|SELF_CHECK|TEST_DRIVER|FAKE_OOM|FAIL_PASS|XBUILD_TEST_|XBUILD_STALL_TEST|TP_SIM|TP_LINKS_SIM|TP_OOM|SPEECH_OOM|DSP_ORACLE|DSP_CHECK|DSP_CMP|EXPERTS_CHECK|PACK_CHECK|XCHECK|XVERIFY|XBUILD_VERIFY|GV_PROBE|GEMM_XW_DIAG|H8_E2E|ATTN_XEMU|GDN_XEMU|MOE_RG_XEMU|XMX_Q8_TEST|MOE_XW8_TEST|XFILL_OOM_TEST|PLE_CHECK|CHECK_ROUTES)', 'tests', 'no'),
   @('^PP_PIPE_FAULT_TEST$', 'tests', 'no'),
+  @('^WDDM_BUDGET_TEST$', 'tests', 'no'),
   @('^ZE_GROUP_(CHECK|H8_TEST)$', 'tests', 'no'),
   @('^ZE_GUARD$', 'tests', 'no'),  # (clrt.h: the buffers' guard zones, a write past an end)
   @('^MOE_XEMU$', 'tests', 'no'),  # (the B-series' expert tiles, DPAS emulated: gemm/strategies/expert.h)
@@ -110,6 +111,7 @@ $rules = @(
   @('^(DS_)', 'a model''s own path: DeepSeek-V4.1', 'yes'),
   @('^(INK_)', 'a model''s own path: Inkling 2', 'yes'),
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
+  @('^(STREAM_)', 'a model''s own path: NemoChonk', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
   @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
@@ -164,8 +166,8 @@ $overrides = @{
   XCPU_THREADS = $reg; XDEEP_MIN = $reg; XSPLIT = $reg; XALL = $reg; ARG_CACHE = $reg; TP_OVERLAP = $reg
   W8_PARTIAL_GB = $reg; W8_RESIDENT = $reg; TIGHT_SMALL = $reg; HOST_CPU_THREADS = $reg; HOST_CPU_NATIVE = $reg; DS_LM = $reg
   TP_WEIGHTS = $reg; PP_XRAM = $reg  # (#219 Part A: a layer split's isolated 1-GPU contexts, opt-in, Windows' 1x count)
-  PP_PIPE = "opt-in everywhere (0 / unset off, bit for bit): 2-GPU layer-split prompt chunk pipeline overlap; " +
-    "--slots 2 keeps the serial path"
+  PP_PIPE = "opt-in everywhere (0 / unset off, bit for bit): layer-split prompt chunk pipeline " +
+    "overlap over all the GPUs of the split"
   # (aliases of a user flag)
   ZERO_NO_STREAM = "alias of a user option (--no-stream)"; COPY_DRAFT = "alias of a user option (--copy-draft)"
   # (form choices: catalog entries and a tuner setting)
@@ -202,6 +204,10 @@ $overrides["VIT_ATTN_XMX"] = "B-series on (Qwen images, 2026-12-18); others to m
 $overrides["VIT_XMX_LANES"] = $hid  # (ARC_VIT_XMX=2's lanes, tests)
 $overrides["INK_SG"] =
   "3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)"
+$overrides["INK_Q16_XMX"] =
+  "the default on 16-lane XMX since 2026-12-27 (Inkling 2 Mini's NVFP4 experts, bit for bit, checked at start), =0 off"
+$overrides["INK_MIX_BATCH"] =
+  "the default on Alchemist and the 140T since 2026-12-27 (bit for bit; a B580 slower), =0 off"
 $overrides["INK_F32_AHEAD"] =
   "on with 16-lane XMX (2026-12-27, a B580 +2 %; bit for bit), off on Alchemist, whose A770 is slower with it"
 $overrides["W8_ROWS"] =
@@ -299,6 +305,9 @@ $overrides["HC_CNORM"] = "the default for Qwen4 on Xe-LPG, the 140T, Alchemist a
   "pp4096, +3.9 % precise), =0 off; " +
   "=1 elsewhere to try, then the default where it wins"
 $overrides["HC_FLAT"] = "opt-in everywhere (bit for bit): the B60 to measure (hc_down1 / hc_up1 per launch), then the default where it wins"
+$overrides["STREAM_WIDE"] = ("=1: a 1-8 token pass's stream_read as sub-groups of their own, each summing the " +
+  "whole row; =0: one work-group a row, the default on the B-series and the iGPUs with 16-lane XMX since 2026-12-27 " +
+  "(not bit for bit; four B50s and a B60 +4 % plain); other kinds to measure before default")
 $overrides["HC_CFUSE"] = "the default since 2026-12-08 (bit for bit, single tokens; a B60 +1.3 %, Xe-LPG +5 %); =0 off"
 $overrides["HC_LFUSE"] = "the default since 2026-12-09, and for a layer-major prompt's chunks since 2026-12-24 " +
   "(bit for bit: the FFN combine inside the next layer's mixer, one launch fewer a layer); =1 one token only, =0 off"
@@ -311,12 +320,13 @@ $overrides["GV_WORDS"] = "opt-in (16-lane GPUs only, bit for bit): the B70 / B60
 $overrides["HC_CNORM_VEC"] = "on on Xe-LPG (the laptop's 125H, Qwen4 4K prompt fast +8.6 %, bit for bit), the " +
   "B-series since 2026-12-22 (a Pro B60's hc_cnorm -49 %, TTFT -4.3 %, #121) and Alchemist since 2026-12-23 " +
   "(#125), opt-in on the other kinds"
+$overrides["H8_SUMS"] = "the default on Xe-LPG since 2026-12-27 (H8's prompt GEMM on DP4a, bit for bit; " +
+  "the laptop's 125H, Qwen3.5 4B pp4096 +4.7 %, one sum a token since 2026-12-28 " +
+  "+6.4 % more), =0 off; =1 on the other GPUs without XMX to try"
 $overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026-12-25 (bit for bit, the norm's sums " +
   "of all streams in one loop): =1 on, =0 off; the B70 to measure"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
-$overrides["HC_UPMIX_AHEAD"] = "opt-in everywhere (bit for bit, hc_upmix's stream rows read before its products): " +
-  "the B70 / B60 to measure, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +
   "other kinds, not requantized to Q8_0; their prompt chunks always on the int8 GEMMs"
 $overrides["HC_Q6S"] = "the default on Alchemist since 2026-12-24 (bit for bit, the HC mixers' Q6_K rows kept as " +
@@ -348,6 +358,9 @@ $overrides["GDN_ROWS"] = "opt-in everywhere (bit for bit, 4 rows a sub-group): t
 $overrides["MOE_T1_AHEAD"] = "the default on Xe-LPG since 2026-12-19 (bit for bit: one token's expert gate / up " +
   "loop unrolled, Q4_K / Q5_K experts on the vector decoders; the laptop +1.0 % tg); on the B-series for the Q4_K " +
   "matrices alone (a B70's Q4_K gate / up -20 %, its Q5_K down +5 %, #122); =0 off, =1 every type; the A770 to measure"
+$overrides["QSA_PAR"] = ("opt-in (the same mask bit for bit: qsa_select's radix passes over many work-groups, for " +
+  "1-8 token passes that see 16,384 blocks or more; NemoChonk after 135K on four B50s and a B60, a plain token " +
+  "46.6 -> 38.0 ms); =N from N blocks on; other cards and models to measure before default")
 $overrides["QSA_SCAN"] = "the default on every kind since 2026-12-19 (bit for bit: qsa_select's bins counted in " +
   "runs and found by a scan; the laptop's qsa_select -55 % at 29K, generation +1.7 %); =0 off"
 $overrides["HC_UP1_QUANT"] = "the default on Xe-LPG and the B-series since 2026-12-19, on Alchemist since 2026-12-22 " +

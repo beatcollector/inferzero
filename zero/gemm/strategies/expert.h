@@ -1350,22 +1350,25 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     //  (xmx_check) covers no Q8_16 tile; the Researcher's review of ink-moe-gemm-r. An XMX GPU says it once)
     const bool native = gqt < 100;
     // (16 lanes, 2026-12-02: the Q8_0 form (8) on XMX only where xmx_check passed its tile, moe_q8_xmx_ok_; Q8_16 (9)
-    //  never, it has no XMX form (moe_gemm_kernel stops if asked))
+    //  where its own check passed it, ARC_INK_Q16_XMX)
     const bool q8_dp4a = gqt == 8 && !moe_q8_xmx_ok_;
-    const bool xmx_would = cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && (gqt == 9 || q8_dp4a);
+    // (8 lanes: its own check is enough; xmx_ is off there where the W8 tiles' speed check chose DP4a)
+    const bool q16_xmx = gqt == 9 && (xmx_ || cl_.sg8) && moe_q16_xmx_ok_ && ink_q16_xmx();
+    const bool xmx_would =
+        !q16_xmx && (cl_.sg8 ? xmx_ && moe_x8_ok_ && moe_x8_env() : xmx_ && (gqt == 9 || q8_dp4a));
     static std::atomic<bool> dp4a_said{false};  // (once a process, the Researcher's review)
     if (native && xmx_would && !dp4a_said.exchange(true))
       LOG_INF("inferzero: the %s expert tiles: DP4a on this GPU (%s)\n",
               cl_.sg8 ? "Q8_0 / Q8_16" : gqt == 9 ? "Q8_16" : "Q8_0",
               cl_.sg8 ? "8-lane XMX has no native-type tile"
-              : gqt == 9 ? "Q8_16 has no XMX tile"
+              : gqt == 9 ? "ARC_INK_Q16_XMX is off or its XMX start check did not pass"
                          : "the XMX start check did not pass the Q8_0 tile");
     // (and Inkling's up pass only where xmx_check passed its situ form, moe_situ_xmx_ok_)
-    const bool situ_dp4a = ink_up && !moe_situ_xmx_ok_;
+    const bool situ_dp4a = ink_up && !q16_xmx && !moe_situ_xmx_ok_;
     // (ARC_MOE_XEMU: the W8 layouts' tiles in their XMX form, emulated, on a GPU without XMX; 100 / 101 only, the
     //  only ones that reach here outside the two-pass down (dmin: 102 / 103, DP4a); Q8_0's 8 / 9 not emulated)
     const bool xemu = moe_xemu() && (gqt == 100 || gqt == 101) && !dmin && !ink_up;
-    const int gxmx = xemu ? 1 : dmin || situ_dp4a || (native && (cl_.sg8 || gqt == 9 || q8_dp4a)) ? 0 : -1;
+    const int gxmx = xemu || q16_xmx ? 1 : dmin || situ_dp4a || (native && (cl_.sg8 || gqt == 9 || q8_dp4a)) ? 0 : -1;
     // (ARC_MOE_XW8: the wide 8-lane XMX tile, its own launch shape: XW_NC column groups a sub-group, XW_WGX sub-groups
     //  side by side)
     int xnc = 0, xwg = 0;
@@ -1548,6 +1551,9 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
 std::string moe_gemm_grf(int qtype = -1, bool xmx16 = false, bool gu = false, bool lean = false,
                          bool situ = false) const {
   static const char* e = getenv("ARC_MOE_GRF");  // (read once)
+  // (NVFP4's per-16 tile, 9: 128 on every kind, no spill there with ocloc 26.40 on bmg / lnl / ptl; a B580's gate
+  //  319.6 -> 267.6 ms of an Inkling 4K prompt, up and down level, 2026-12-27)
+  if (lean && qtype == 9) return e && std::string(e) != "128" ? kGrf256 : std::string();
   if (lean && qtype != (int)GGML_Q8_0)
     return (e ? std::string(e) == "128" : gemm::moe_lean_grf128(gemm_kind(), gu, situ)) ? std::string() : kGrf256;
   const bool fits = !xmx16 || qtype < 0 || xmx_fits128(qtype, true, true) ||
@@ -1691,23 +1697,23 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
   //  crash on an opt-in either)
   if (lean && (cl_.sg8 || !(xmx < 0 ? xmx_ : xmx != 0) || xmx_emulated() || ((lean & 8) && !(lf & 1)) ||
                !((qtype == 100 || qtype == 101) ? lf == 1 || lf == 3 || ((lf == 4 || lf == 6) && cl_.block2d)
-                                                : qtype == (int)GGML_Q8_0 && lf == 1))) {
+                                                : (qtype == (int)GGML_Q8_0 || qtype == 9) && lf == 1))) {
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
       LOG_WRN("inferzero: the lean expert tile (form %d) asked for outside 16-lane XMX's layouts 100 / 101 (a, a + b, "
               "c, c + b) and 8 (a), layout %d: the plain tile (please report)\n", lean, qtype);
     lean = 0;
   }
-  // (Q8_16, NVFP4 exact per 16 (QTYPE 9), has no XMX tile form and no XMX check: never on XMX (engine_moe.h asks
-  //  for it with xmx 0); asked for there, a bug: its DP4a tile, said once)
-  if (qtype == 9 && (xmx < 0 ? xmx_ : xmx != 0)) {
+  // (Q8_16, NVFP4 exact per 16 (QTYPE 9), on XMX only through its switch and check, ARC_INK_Q16_XMX; asked for there
+  //  without the switch, a bug: its DP4a tile, said once)
+  if (qtype == 9 && !ink_q16_xmx() && (xmx < 0 ? xmx_ : xmx != 0)) {
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
-      LOG_WRN("inferzero: the Q8_16 expert tile (QTYPE 9) asked for on XMX, which has no form of it: DP4a (please "
+      LOG_WRN("inferzero: the Q8_16 expert tile (QTYPE 9) asked for on XMX without ARC_INK_Q16_XMX: DP4a (please "
               "report)\n");
     xmx = 0;
   }
-  if (cl_.sg8 && (xmx < 0 ? xmx_ && moe_x8_ok_ : xmx != 0) && moe_x8_env()) {
+  if (cl_.sg8 && (xmx < 0 ? xmx_ && moe_x8_ok_ : xmx != 0) && (moe_x8_env() || qtype == 9)) {
     static const int t = getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
     return kernel("x8", moe_gemm_grf() + "-DACT32 -DMOE_TILES -DQTYPE=" + std::to_string(qtype) +
                             (t == 2 ? " -DX8_EMU" : t == 3 ? " -DX8_EMU -DDBG_NOBCAST" : "") +
@@ -1811,7 +1817,10 @@ static bool xmx_emulated() {
 //  the start check (moe_q8_xmx_ok_) and its lean form too (moe_lean_q8_ok_). Not timed alone: the owners' Inkling
 //  prompts with ARC_MOE_LEAN=0 and unset decide)
 // (down: the down projection of a one-pass layer, which form c may take, ARC_MOE_LEAN=2)
+// (NVFP4's Q8_16 tile (9): form a too, the form its own start check ran)
+int q16_lean() const { return moe_lean_env() && !cl_.sg8 && !xmx_emulated() ? 1 : 0; }
 int moe_lean_form(int qtype, int src_type, bool on_xmx, bool situ = false, bool down = false) const {
+  if (qtype == 9) return on_xmx ? q16_lean() : 0;
   if (!moe_lean_env() || !(situ ? moe_lean_situ_ok_ : moe_lean_ok_) || cl_.sg8 || !on_xmx || xmx_emulated())
     return 0;
   if (qtype == (int)GGML_Q8_0) return moe_q8_xmx_ok_ && moe_lean_q8_ok_ && moe_lean_q8_wanted() ? 1 : 0;

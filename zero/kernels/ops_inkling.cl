@@ -101,6 +101,94 @@ __kernel void ink_mix(__global const float* blocks, int nb, long bstride, __glob
 #undef INK_STATE
 }
 
+// ink_mix with its sums taken together (ARC_INK_MIX_BATCH, prompt chunks): ink_mix reduced its S + nq x S sums one
+// after another, 10 barriers each. Here every work-item's parts of up to INK_MB sums go to local memory behind one
+// barrier, and sub-group k adds up sum k: ink_wg_sum's tree, its first four levels over the 16 sub-groups' values
+// of a lane, the last four across the lanes, so the same additions in the same order. Each state is read twice
+// instead of nq x 2 + 1 times. A work-group of 256 work-items in 16 sub-groups of 16. The same values as ink_mix,
+// bit for bit
+#define INK_MB 15
+__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(256, 1, 1)))
+__kernel void ink_mix_batch(__global const float* blocks, int nb, long bstride, __global const float* cur,
+                            __global const float* q, int nq, __global float* out, int E, __global float* out1,
+                            __global float* out2, int sep) {
+  __local float part[INK_MB * 256];
+  __local float sum[5 * INK_MAXS];  // ([0] the squares, [1 + j] the products with query j, a state each)
+  __local float rs[INK_MAXS];
+  __local float sc[4 * INK_MAXS];
+  const int t = get_group_id(0), l = get_local_id(0), n = 256, S = nb + 1;
+  const int sg = get_sub_group_id(), lane = get_sub_group_local_id(), me = sg * 16 + lane;
+#define INK_STATE(s) ((s) < nb ? blocks + (s) * bstride + (size_t)t * E : cur + (size_t)t * E)
+  const int nw = nq + 1, nsb = INK_MB / nw;  // (sums a state, states a batch)
+  for (int s0 = 0; s0 < S; s0 += nsb) {
+    const int sn = min(nsb, S - s0);
+    for (int b = 0; b < sn; ++b) {
+      __global const float* x = INK_STATE(s0 + b);
+      float ss = 0.0f, d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      for (int i = me; i < E; i += n) {
+        const float xi = x[i];
+        ss += xi * xi;
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+          if (j < nq) d[j] += xi * q[(size_t)j * E + i];
+      }
+      part[(b * nw) * 256 + me] = ss;
+#pragma unroll
+      for (int j = 0; j < 4; ++j)
+        if (j < nq) part[(b * nw + 1 + j) * 256 + me] = d[j];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (sg < sn * nw) {
+      __local const float* p = part + sg * 256 + lane;
+      float a[16];
+#pragma unroll
+      for (int k = 0; k < 16; ++k) a[k] = p[16 * k];
+#pragma unroll
+      for (int h = 8; h > 0; h >>= 1)
+#pragma unroll
+        for (int k = 0; k < h; ++k) a[k] += a[k + h];
+      float v = a[0];
+#pragma unroll
+      for (int h = 8; h > 0; h >>= 1) v += intel_sub_group_shuffle(v, (lane + h) & 15);
+      if (lane == 0) sum[(sg % nw) * INK_MAXS + s0 + sg / nw] = v;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  if (l < S) rs[l] = rsqrt(sum[l] / (float)E + 1e-6f);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const float inv = rsqrt((float)E);
+  if (l < nq) {  // (query l's scores and softmax, as ink_mix)
+    float mx = -INFINITY, z = 0.0f;
+    for (int s = 0; s < S; ++s) sc[l * INK_MAXS + s] = sum[(l + 1) * INK_MAXS + s] * rs[s] * inv;
+    for (int s = 0; s < S; ++s) mx = fmax(mx, sc[l * INK_MAXS + s]);
+    for (int s = 0; s < S; ++s) z += sc[l * INK_MAXS + s] = exp(sc[l * INK_MAXS + s] - mx);
+    for (int s = 0; s < S; ++s) sc[l * INK_MAXS + s] /= z;
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  for (int i = me; i < E; i += n) {
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int s = 0; s < S; ++s) {
+      const float xi = INK_STATE(s)[i], r = rs[s];
+#pragma unroll
+      for (int j = 0; j < 4; ++j)
+        if (j < nq) acc[j] += sc[j * INK_MAXS + s] * r * xi;
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      if (j >= nq) break;
+      if (sep == 0) {
+        out[((size_t)t * nq + j) * E + i] = acc[j];
+      } else {
+        const size_t o = (size_t)t * E + i;
+        if (sep == 2 || j == 0) out[o] = acc[j];
+        if (sep == 2 || j == 1) out1[o] = acc[j];
+        if (sep == 2 || j == 2) out2[o] = acc[j];
+      }
+    }
+  }
+#undef INK_STATE
+}
+
 // ink_mix in two launches, for a few rows (a decode step): ink_mix's one work-group a token did its S + nq x S sums one
 // after another, on one of the GPU's cores. ink_mix_sums: one work-group a sum and token (grid R x T groups), each as
 // ink_mix computed it (the same terms per work-item, the same ink_wg_sum tree): sums[t][r], r < S state r's squares,

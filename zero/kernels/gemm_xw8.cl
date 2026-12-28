@@ -444,20 +444,8 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
       XS_WR(xs[b][v / XS_U] + (v % XS_U) * 64, st[i]);                                        \
     }                                                                                         \
   }
-#ifdef XS_SCALAR  // (the local reads and writes a word a lane: for a driver without cl_intel_subgroup_local_block_io)
-#define XS_RD(p) as_int8((uint8)((p)[lane], (p)[8 + lane], (p)[16 + lane], (p)[24 + lane], (p)[32 + lane], \
-                                 (p)[40 + lane], (p)[48 + lane], (p)[56 + lane]))
-#define XS_WR(p, x)                                                                                         \
-  {                                                                                                         \
-    __local uint* d_ = (p) + lane;                                                                          \
-    const uint8 v_ = as_uint8(x);                                                                           \
-    d_[0] = v_.s0, d_[8] = v_.s1, d_[16] = v_.s2, d_[24] = v_.s3, d_[32] = v_.s4, d_[40] = v_.s5;           \
-    d_[48] = v_.s6, d_[56] = v_.s7;                                                                         \
-  }
-#else  // (one block message each: component w of lane l = word 8 w + l, as the global block reads)
 #define XS_RD(p) as_int8(intel_sub_group_block_read8((__local const uint*)(p)))
 #define XS_WR(p, x) intel_sub_group_block_write8((__local uint*)(p), as_uint8(x))
-#endif
 #ifdef XW_PTR
   // -DXW_PTR (ARC_GEMM_XW_PTR, 2026-11-21, opt-in; the kernel-loop audit, docs/xe2-tuning.md 16): the copy's
   // addresses set once. ocloc dg2-g10 counted the big tile's loop at 410 instructions for 33 DPAS, most of them
@@ -548,9 +536,7 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
   for (int ch = ch0; ch < ch1; ch += XS_CPS) {  // (a stage of XS_CPS chunks)
     const int cur = ((ch - ch0) / XS_CPS) & 1;
     const bool more = ch + XS_CPS < ch1;
-#ifndef XS_LATE
     if (more) { XS_LOAD(ch + XS_CPS) }
-#endif
     XS_WAITB();  // (XS_SPLIT: this stage's stores, and the other buffer's reads, done)
 #pragma unroll
     for (int j = 0; j < XS_CPS; ++j) {  // (the stage's chunks in order: the same sums as one chunk a stage)
@@ -609,11 +595,6 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
 #endif
       }
     }
-#ifdef XS_LATE
-    // (-DXS_LATE, 2026-11-22: the next stage read after this one's DPAS, not before them, so its staging registers
-    //  are not held through them: the 32 x 48 tile's sums take 192. The same words to the same places)
-    if (more) { XS_LOAD(ch + XS_CPS) }
-#endif
     if (more) { XS_STORE(cur ^ 1) }
     XS_STAGE_END();
   }
@@ -931,17 +912,11 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
   }
   // (store and add share one loop with the add under its per-value condition, as in the plain epilogue: a loop for
   //  the add alone let -cl-mad-enable fuse the product into it, and split-K sums differed by an ulp (the 125H's
-  //  xw_peak --emu, 23,285 of 65,536 values; FP_CONTRACT OFF does not stop it). XW_EPI2_FMA: that fused form, to
-  //  compare)
+  //  xw_peak --emu, 23,285 of 65,536 values; FP_CONTRACT OFF does not stop it))
 #define EPI_GEN_LOAD \
   if (accumulate == 1) o = EPI_RD(cp);
-#ifdef XW_EPI2_FMA
-#define EPI_GEN_OP \
-  if (accumulate == 1) v = fma(as * dc[h], (float)is[r], as_float(ow[h]));
-#else
 #define EPI_GEN_OP \
   if (accumulate == 1) v += as_float(ow[h]);
-#endif
   if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
     EPI_ROWS(EPI_SWI)
   } else {

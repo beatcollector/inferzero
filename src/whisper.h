@@ -217,11 +217,6 @@ struct Specials {
       if (c == code) return t;
     return -1;
   }
-  std::string lang_code(int tok) const {
-    for (auto& [c, t] : languages)
-      if (t == tok) return c;
-    return "";
-  }
 };
 
 inline std::string read_text(const std::filesystem::path& p) {

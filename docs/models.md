@@ -13,6 +13,7 @@
 | `qwen4exp` | Qwen3.8 Flash Next (ISTA-DASLab GSQ-RCO IQ3_S, GGUF in 2 parts; Unsloth's UD-Q4_K_XL) | **inferzero only**; 4 hyper-connection streams, Gated DeltaNet + gated attention with QSA sparse attention, 512 experts (10 active) streamed from the SSD, PLE n-gram table read from part 2 per token; no MTP block in the file, but its MTP head as a file of its own (`mtp-Qwen3.8-Flash-Next-Q4_0.gguf` or `-Q8_0.gguf`, `--mtp-model`); split over several GPUs with `--gpus N`; images with an `mmproj-*` next to it (bartowski/Qwen3.8-Flash-Next-GGUF `mmproj-Qwen3.8-Flash-Next-f16.gguf`, 0.9 GB) (incoai/Qwen3.8-Flash-Next-DFlash2 drafts with `--dflash DIR`: same text, ~79 % accepted, no faster on this laptop's SSD: QUEUE F21.16); runs up to 262,144 tokens, accuracy measured up to a 3.5K-token prompt (KL 0.0143 / 0.0147 (363 tokens); 0.0186 / 0.0177 at 3.5K (QSA); `ARC_FN_PRECISE=1` 0.0127 / 0.0132) |
 | `muse-glimmer` | Muse Glimmer 1.5 30B, a dense 28B (Unsloth's UD-IQ4_XS and other quants, ISTA-DASLab's GSQ-RCO files) | since 2026-12-20 on the shared layers, with Qwen's switches; KL 0.0019 against the f32 reference; `reasoning_effort` `low` to `xhigh` sets its thinking; images with its `mmproj`; drafts with its DFlash2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`, found next to the model or in a `dflash` folder); splits over several GPUs by tensors (2 to 4) and by layers, with drafting on both |
 | `nemotron_h_moe` | Nemotron-Labs Cascade 3 30B-A3B (mradermacher's i1-IQ4_XS in the catalog) | Mamba-2, attention and MoE layers, 128 experts streamed like the 35B's; text only; KL at most 0.001 in its default mode on the IQ4_XS file (a B580, an A770 and a Core Ultra 5 245K's iGPU, up to 2,048 tokens of code and prose); drafts with a DFlash2 drafter |
+| `nemochonk` | NemoChonk Nano 95B-A7B (Mistral 5 Nano Preview; unsloth's UD GGUFs) | new, **text only**: its images and its drafter are not in yet. Three residual streams, a DeltaNet with three updates a token, sparse attention (its trained 2,048 keys), 512 experts (10 active) streamed from the SSD; two modes, Fast and Precise (its default); it always reasons (low / high / max); splits over several GPUs both ways. A user runs UD-Q4_K_XL over a B60 and four B50s; its KL there is at most 0.0025 (Fast, 2,048 tokens of code, prose and chat). The launchers do not download it: put its files in a models folder and it is in the lists. Its licence is Mistral's own ([text](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md)): read it before you offer the model to others |
 
 **Gemma 4 (`gemma4`) does not run in this version**: its code is being written anew on the shared layers. runz, the server
 and the model list say so for such a file; the releases before this change run it.
@@ -34,8 +35,8 @@ block is taken only when the two match: the same architecture, width, layer coun
 head sizes, FFN width and vocabulary. Drafts are verified, so the output stays the fine-tune's own. How many drafts
 are accepted depends on how far the fine-tune moved from its base.
 
-Weight types: `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`,
-`IQ4_NL`, `IQ4_XS`, `MXFP4`, `NVFP4` (mixed per tensor, e.g. Unsloth dynamic or ISTA-DASLab GSQ-RCO quants), plus `F32/F16/BF16`
+Weight types: `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_0`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`,
+`IQ4_NL`, `IQ4_XS`, `MXFP4`, `NVFP4`, `Q1_0` (mixed per tensor, e.g. Unsloth dynamic or ISTA-DASLab GSQ-RCO quants), plus `F32/F16/BF16`
 matrices (requantized to Q8_0 at load); GSQ 2-bit experts (`tools/convert_gsq.cpp`); `Q4_0` drafter matrices (requantized to Q8_0 at load). A MoE
 model's experts must be in a quantized type: a BF16 MoE GGUF is refused before its expert file is written
 (2026-11-17; Inkling 2 is the exception: its files load in every type, BF16 / F16 / F32 experts included, since
@@ -56,11 +57,11 @@ A 1,064-token image takes ~2.8 s on Qwen3.5 9B / Qwen3.8 27B; since 2026-10-27
 the Qwen encoders of the dense models run their matrix products on two int8 passes, 22-30 % faster (a 768-token
 image 27B 1.26-1.35 s, 9B 1.28-1.30, 4B 0.96-0.97; the 35B and Flash Next keep the f16 encoder).
 KL is the divergence of the next-token distributions from the f32 reference (0 = identical); run-to-run int8
-rounding noise is ~0.0003. The limit kept for every model and change is KL < 0.015. Flash Next's default since 2026-11-22 is its Precise mode (BF16
-hyper-connection, router and PLE rows, two int8 passes everywhere, Q4_K prompt rows with their mins), under it: 0.0033
+rounding noise is ~0.0003. The limit kept for every model and change is KL < 0.015. Flash Next's Precise mode, its default from 2026-11-22 to 2026-12-26 (BF16
+hyper-connection, router and PLE rows, two int8 passes everywhere, Q4_K prompt rows with their mins), is under it: 0.0033
 on 480 tokens of markdown, 0.0073 on 3,584 of prose. Its Fast mode (`--mode fast`, the model `flash-fast`) reads
-prompts about 1.7x as fast and reaches 0.0415 on the markdown (0.0109 on the prose). Qwen4 has the same modes; its
-default is Balanced since 2026-12-22 (Precise with an int8 KV cache, held under 0.015), and Fast may reach ~0.05 on
-markdown and code. Flash Next takes Balanced too; its KL with it is not measured yet.
+prompts about 1.7x as fast and reaches 0.0415 on the markdown (0.0109 on the prose). Qwen4 has the same modes. The
+default of both is Balanced (Precise with an int8 KV cache, held under 0.015; Qwen4 since 2026-12-22, Flash Next since
+2026-12-27: 0.0005 on code, 0.0049 on prose, #308), and Fast may reach ~0.05 on markdown and code.
 How each number was measured, every change with its before and after, and the consistency checks (56 of 56 regression
 runs bit-identical): **[docs/before-after.md](before-after.md)**.

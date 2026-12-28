@@ -288,14 +288,13 @@ int main(int argc, char** argv) {
         fails += !same;
       }
       // (negative: the 16-lane DPAS form, its products emulated)
-      for (int form : upmix_forms)
-      for (int ah = 0; ah < 2; ++ah) {  // (-DHX_AHEAD: the rows read ahead)
+      for (int form : upmix_forms) {
         const int tm = std::abs(form) % 100;
         cl_program px = bld(hx, std_opts + (tm > 8 ? "-cl-intel-256-GRF-per-thread " : "") + "-DHX_TM=" +
                                          std::to_string(tm) + (q6s ? " -DHX_Q6S" : q8s ? " -DHX_Q8S" : "") +
                                          (q4s ? " -DHX_Q4S" : "") +
                                          (chain ? " -DHX_CHAIN" : "") +
-                                         upmix_xmx(form) + (ah ? " -DHX_AHEAD" : ""));
+                                         upmix_xmx(form));
         cl_kernel kx = cl.kernel(px, "hc_upmix");
         cl_mem out = cl.buffer(CL_MEM_READ_WRITE, got.size() * 4);
         set_args(kx, 0, bwx, bh, ba[0], bs[0], ba[1], bs[1], bx, e, hc, out);
@@ -305,9 +304,8 @@ int main(int argc, char** argv) {
         double sum = 0;
         for (float x : want) sum += std::fabs(x);
         const bool same = memcmp(want.data(), got.data(), got.size() * 4) == 0 && sum > 0 && std::isfinite(sum);
-        printf("hc_upmix, %s rows%s, %d tokens, %s%s: the separate launches' mean bit for bit (mean |x| %.3g) %s\n",
+        printf("hc_upmix, %s rows%s, %d tokens, %s: the separate launches' mean bit for bit (mean |x| %.3g) %s\n",
                q4s ? "Q4S" : q6s ? "Q6S" : q8s ? "Q8S" : "Q8_0", chain ? " chained" : "", tm, upmix_name(form),
-               ah ? ", rows ahead" : "",
                sum / want.size(), same ? "OK" : "FAIL");
         fails += !same;
       }
@@ -408,20 +406,19 @@ int main(int argc, char** argv) {
       const int tm = std::abs(form) % 100;
       const std::string d = base + (tm > 8 ? "-cl-intel-256-GRF-per-thread " : "") + "-DHX_Q8S -DHX_TM=" +
                             std::to_string(tm) + upmix_xmx(form);
-      std::vector<uint8_t> r[4];
-      for (int f = 0; f < 4; ++f) {  // (f & 1: from the streams; f & 2: the rows read ahead)
-        const int rs = f & 1;
-        cl_kernel k = cl.kernel(bld(hx, d + (rs ? " -DHX_RES" : "") + (f & 2 ? " -DHX_AHEAD" : "")), "hc_upmix");
+      std::vector<uint8_t> r[2];
+      for (int rs = 0; rs < 2; ++rs) {  // (1: from the streams)
+        cl_kernel k = cl.kernel(bld(hx, d + (rs ? " -DHX_RES" : "")), "hc_upmix");
         cl_mem out = mem((size_t)CM * CE * 4);
         set_args(k, 0, bwv, bwv, bq, bsc, bq, bsc, rs ? bres : bxn, e, hc, out);
         if (rs) set_args(k, 10, bw, brinv);
         go(k, CE, CM / tm, 16);
-        r[f] = read(out, (size_t)CM * CE * 4);
+        r[rs] = read(out, (size_t)CM * CE * 4);
       }
       double sum = 0;
       for (int i = 0; i < CV * CE; ++i) sum += std::fabs(((const float*)r[0].data())[i]);
-      const bool same = r[0] == r[1] && r[0] == r[2] && r[0] == r[3] && sum > 0 && std::isfinite(sum);
-      printf("hc_upmix from the streams, %d tokens, %s, rows ahead or not: the stored xn's mean bit for bit %s\n", tm,
+      const bool same = r[0] == r[1] && sum > 0 && std::isfinite(sum);
+      printf("hc_upmix from the streams, %d tokens, %s: the stored xn's mean bit for bit %s\n", tm,
              upmix_name(form), same ? "OK" : "FAIL");
       fails += !same;
     }
@@ -471,19 +468,17 @@ int main(int argc, char** argv) {
           for (int emu = real_x8 ? 0 : 1; emu < 2; ++emu) {
             const std::string grf_8 =
                 emu || tm > 16 || (tm > 8 && (q8s || q4s) && !chain) ? "-cl-intel-256-GRF-per-thread " : "";
-            for (int ah = 0; ah < 2; ++ah) {
-              const std::string d = base + grf_8 + "-DHX_TM=" + std::to_string(tm) + xflag + " -DHX_XMX8" +
-                                    (emu ? " -DX8_EMU" : "") + (ah ? " -DHX_AHEAD" : "");
-              cl_kernel k8 = cl.kernel(bld(hx, d), "hc_upmix");
-              cl_mem o8 = mem((size_t)CM * CE * 4);
-              set_args(k8, 0, bw8x, bh8, bqa0, bsa0, bqa1, bsa1, bxn, e, hc, o8);
-              go(k8, CE, CM / tm, 8);
-              const auto got = read(o8, (size_t)CM * CE * 4);
-              const bool same = got == want;
-              printf("hc_upmix %s, %d tokens, 8-lane XMX%s%s: DP4a bit for bit %s\n", rname, tm,
-                     emu ? " emulated" : "", ah ? ", rows ahead" : "", same ? "OK" : "FAIL");
-              fails += !same;
-            }
+            const std::string d = base + grf_8 + "-DHX_TM=" + std::to_string(tm) + xflag + " -DHX_XMX8" +
+                                  (emu ? " -DX8_EMU" : "");
+            cl_kernel k8 = cl.kernel(bld(hx, d), "hc_upmix");
+            cl_mem o8 = mem((size_t)CM * CE * 4);
+            set_args(k8, 0, bw8x, bh8, bqa0, bsa0, bqa1, bsa1, bxn, e, hc, o8);
+            go(k8, CE, CM / tm, 8);
+            const auto got = read(o8, (size_t)CM * CE * 4);
+            const bool same = got == want;
+            printf("hc_upmix %s, %d tokens, 8-lane XMX%s: DP4a bit for bit %s\n", rname, tm, emu ? " emulated" : "",
+                   same ? "OK" : "FAIL");
+            fails += !same;
           }
         }
       }

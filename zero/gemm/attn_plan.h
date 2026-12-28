@@ -15,7 +15,8 @@
 //   ps   attn_ps, the head dims split over sub-groups (needs pns, phg, ptt, ptpw; bit-identical to attn_q8)
 //   auto the GPU kind's choice (the same as no route)
 // Keys: hs, tpw (attn_q8's q heads a sub-group and tokens a work-group), k4 (attn_q8 on DP4a: K's tile read as uint4,
-// 0 / 1, bit-identical; 4 q heads a sub-group or more); pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
+// 0 / 1, bit-identical; 4 q heads a sub-group or more), buf (attn_q8's tile in 1 or 2 SLM buffers, bit-identical);
+// pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
 // pf, pfd, grf, qre (attn_fx); gq (attn_fa's q heads a sub-group); fz (attn_fa's sub-groups a work-group, 1 / 2 / 4 /
 // 8 / 16, bit-identical); fcomb (attn_fa's decode split combined by its last split, 0 / 1, no attn_combine launch);
 // fgate (attn_fa's output gated and quantized in attn_fa, 0 / 1, no attn_gate_quant launch); on Inkling 2 gq, rows
@@ -174,6 +175,8 @@ struct AttnPlan {
   bool hs_set = false, tpw_set = false;  // (taken from ARC_ATTN_PLAN: the engine's note where a cache overrides them)
   // attn_q8 on DP4a (the Qwen routes, the QSA form included): K's SLM tile read as uint4 (-DQ8_K4, bit for bit)
   bool k4 = false;
+  // ... and its K / V tile in two SLM buffers in turns, one barrier a tile (-DDOUBLE_BUF, bit for bit)
+  bool buf2 = false;
   // attn_ps for chunks ending past ps_from; pns 0: never
   int ps_pns = 0, ps_phg = 0, ps_ptt = 0, ps_tpw = 0, ps_from = 0;
   // attn_fx: -1 the kind's default (fx_kind, an iGPU only where XMX passed its checks), 0 off, 1 on
@@ -317,14 +320,14 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     int v = 0;
   };
   Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, fz, fcomb, fgate, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
-  Kv qfx;
+  Kv qfx, buf;
   Kv rows, tile;  // (Inkling's)
   {
     const struct { const char* n; Kv* kv; } keys[] = {
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
         {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"fz", &fz},     {"fcomb", &fcomb}, {"fgate", &fgate}, {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
-        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh},
+        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh}, {"buf", &buf},
         {"rows", &rows}, {"tile", &tile}, {"qfx", &qfx}};
     size_t i = 0;
     const std::string& s = env.plan;
@@ -380,6 +383,9 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     if (k4.set) note("k4=1 left out: " + std::to_string(p.hs) + " q heads a sub-group (the K4 form needs 4 or more)");
     p.k4 = false;
   }
+  // (by default only with the K4 form and heads of up to 256 dims, as timed: 512 decoded 1.5x slower with two)
+  p.buf2 = buf.set ? buf.v == 2 : k.q8_buf2 && p.k4 && in.hd <= 256;
+  if (buf.set && buf.v != 1 && buf.v != 2) note("buf=" + std::to_string(buf.v) + " taken as 1: 1 or 2 buffers");
 
   // ---- attn_ps (Qwen, 256 dims): the kind's values, ARC_QWEN_PS, then the keys; checked as qwen_ps did
   if (in.hd == 256) {
@@ -597,7 +603,8 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
   char b[200];
   switch (r) {
     case AttnRoute::Q8:
-      snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d) k4 %d", p.hs, p.nsp, p.tpw, 16 * p.nsp * p.tpw, p.k4 ? 1 : 0);
+      snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d) k4 %d buf %d", p.hs, p.nsp, p.tpw,
+               16 * p.nsp * p.tpw, p.k4 ? 1 : 0, p.buf2 ? 2 : 1);
       break;
     case AttnRoute::Q8x:
       snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d)", p.hs, p.nsp, p.tpw, 16 * p.nsp * p.tpw);
