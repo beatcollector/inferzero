@@ -543,6 +543,11 @@ struct ExpertStore {
       if (package)
         throw std::runtime_error("the package's expert file is missing or does not match: " + path +
                                  " (make the package again from the original GGUF: serverz --pack <gguf>)");
+      // (ARC_XBUILD_OFF=1: a run that must not write tens of GB, on a test computer with little room: it ends here)
+      static const bool off = getenv("ARC_XBUILD_OFF") && atoi(getenv("ARC_XBUILD_OFF")) != 0;
+      if (off)
+        throw std::runtime_error("the expert file is missing or does not match, and ARC_XBUILD_OFF=1 keeps it from "
+                                 "being written: " + path);
       build(f, prefixes, fp);
       static const bool after = getenv("ARC_XBUILD_VERIFY") && atoi(getenv("ARC_XBUILD_VERIFY")) != 0;
       if (after) check_sums(true);  // (S12: the file just written, read back)

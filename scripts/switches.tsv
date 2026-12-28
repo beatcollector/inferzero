@@ -504,6 +504,7 @@ ARC_X16_TRY	the f16 GEMM	yes	kind	stays hidden: test / log / profile
 ARC_X8_W	the wide-tile XMX GEMM and the GPU kind	yes	kind	catalog + tuner
 ARC_XALL	the expert cache and its file	no	sweep,kind	registry row
 ARC_XBUF	the expert cache and its file	no	user,test	stays: a user option
+ARC_XBUILD_OFF	the failsafe	no	none	stays: the failsafe
 ARC_XBUILD_POOL	the expert cache and its file	no	docs	registry row
 ARC_XBUILD_PREFETCH	the expert cache and its file	no	docs	registry row
 ARC_XBUILD_RESUME	the expert cache and its file	no	docs	registry row
