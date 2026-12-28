@@ -212,6 +212,8 @@ $overrides["INK_F32_AHEAD"] =
   "on with 16-lane XMX (2026-12-27, a B580 +2 %; bit for bit), off on Alchemist, whose A770 is slower with it"
 $overrides["W8_ROWS"] =
   "catalog: the kind's w8_sl_rows (64 on Alchemist and the 140T since 2026-12-27, bit for bit; 16 elsewhere)"
+$overrides["INK_ATTN_DEC_BLOCK"] = "opt-in everywhere (2026-12-28, not bit for bit: one softmax step a group " +
+  "of keys): a B70 and an A770 to measure ink_attn_dec, then its KL, then the default where it wins"
 $overrides["INK_DOWN_RG"] = "opt-in (16-lane XMX): a B70 and a B60 to measure, then the default where it wins"
 foreach ($k in @("INK_MOE_GEMM", "INK_MOE_GEMM_MIN")) { $overrides[$k] = $item7 }  # (fix/ink-moe-gemm-r)
 foreach ($k in @("INK_ATTN_DEC", "INK_ATTN_DEC_CK", "INK_ATTN_DEC_PP")) { $overrides[$k] = $item7 }  # (fix/ink-attn-dec-r)
@@ -315,6 +317,8 @@ $overrides["H8_SUMS"] = "the default on Xe-LPG since 2026-12-27 (H8's prompt GEM
   "+6.4 % more), =0 off; =1 on the other GPUs without XMX to try"
 $overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026-12-25 (bit for bit, the norm's sums " +
   "of all streams in one loop): =1 on, =0 off; the B70 to measure"
+$overrides["HC_CNORM_ONE"] = "opt-in everywhere (2026-12-28, not bit for bit: the norm's streams read once): " +
+  "the B-series and Alchemist to measure hc_cnorm, then its KL, then the default where it wins"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +

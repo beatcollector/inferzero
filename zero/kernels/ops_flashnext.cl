@@ -32,6 +32,54 @@ inline void quant_res16(float* v, int act32) {
 #else
 #define HN_X(j) xr[j]
 #endif
+#ifdef HN_ONE
+// (-DHN_ONE, ARC_HC_CNORM_ONE: the streams read once. 1 / rms is one factor for a whole stream, so it cancels out of
+//  the int8 values: they are made from x w as it is read, and 1 / rms goes into their scale once the sums are known.
+//  Another order of sums and rounding than the two loops': not bit for bit. Up to 4 superblocks a sub-group)
+#if !defined(HN_VEC) || !defined(HN_RINV) || !defined(HN_NOXN) || defined(H8F)
+#error "HN_ONE takes HN_VEC, HN_RINV and HN_NOXN"
+#endif
+// (the values' rounding residual: rows of its own with -DHN_RES, behind the values' in the two-pass layout, -DQ2_AQ)
+#ifdef HN_RES
+#define HN_RQ rq
+#define HN_RS rqs
+#define HN_RB rqb
+#elif defined(Q2_AQ)
+#define HN_RQ (aq + Q2_AQ)
+#define HN_RS (asc + Q2_SC)
+#define HN_RB (absum + Q2_AB)
+#endif
+// quant_store16's int8 values and sums, the largest value returned: the caller stores the scales
+inline float hn_quant16(const float* v, int s, int m, int M, int K, __global char* aq, __global ushort* absum,
+                        int act32) {
+  const int lane = get_sub_group_local_id();
+  float amax = 0.0f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+  if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
+  else amax = sub_group_reduce_max(amax);
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+  int sum = 0;
+  uint pk[4] = {0, 0, 0, 0};
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    const int q = convert_int_rte(v[i] * inv);
+    sum += q;
+    pk[i / 4] |= (uint)(q & 0xFF) << (8 * (i % 4));
+  }
+  vstore4((uint4)(pk[0], pk[1], pk[2], pk[3]), 0, (__global uint*)(aq + (size_t)m * K + s * 256 + 16 * lane));
+  absum[((size_t)s * 16 + lane) * M + m] = (ushort)(short)sum;
+  return amax;
+}
+inline void hn_scale(float amax, int s, int m, int M, __global float* asc, int act32) {
+  const int lane = get_sub_group_local_id();
+  if (act32) {
+    if ((lane & 1) == 0) asc[((size_t)s * 8 + lane / 2) * M + m] = amax / 127.0f;
+  } else if (lane == 0) {
+    asc[(size_t)s * M + m] = amax / 127.0f;
+  }
+}
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void hc_norm_quant(__global float* res, int r0, __global const float* w, int E, int HC, int M,
                             int M_valid, float eps, __global float* xn, __global char* aq, __global float* asc,
@@ -46,6 +94,69 @@ __kernel void hc_norm_quant(__global float* res, int r0, __global const float* w
                             , __global char* rq, __global float* rqs, __global ushort* rqb
 #endif
                             ) {
+#ifdef HN_ONE
+#ifdef HN_ADD
+  __local float wc1[16];
+#endif
+  {
+    const int m = get_group_id(1), HCE = HC * E, lane = get_sub_group_local_id(), sg = get_sub_group_id();
+    const int nsg = get_num_sub_groups();
+    const bool valid = m < M_valid;
+    __global float* xr = res + (size_t)(r0 + m) * HCE;
+#ifdef HN_ADD
+    if (valid && get_local_id(0) < HC)
+      wc1[get_local_id(0)] = 2.0f / (1.0f + exp(-inject[(size_t)m * ld + off + get_local_id(0)] / (float)HC));
+    barrier(CLK_LOCAL_MEM_FENCE);
+#endif
+    float ss[4] = {0.0f, 0.0f, 0.0f, 0.0f}, am[4] = {0.0f, 0.0f, 0.0f, 0.0f}, rm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#ifdef HN_RQ
+    float ar[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#endif
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+      const int s = sg + n * nsg;
+      if (s < HCE / 256) {
+        const int base = s * 256 + 16 * lane;
+        float16 x = valid ? vload16(0, xr + base) : (float16)0.0f;
+#ifdef HN_ADD
+        if (valid) {
+          x = x + wc1[(s * 256) / E] * vload16(0, out + (size_t)m * E + base % E);
+          vstore16(x, 0, xr + base);
+        }
+#endif
+        const float8 a = x.lo * x.lo + x.hi * x.hi;
+        const float4 b = a.lo + a.hi;
+        ss[n] = (b.x + b.y) + (b.z + b.w);
+        float v[16];
+        vstore16(valid ? x * vload16(0, w + base) : (float16)0.0f, 0, v);
+        am[n] = hn_quant16(v, s, m, M, HCE, aq, absum, act32);
+#ifdef HN_RQ
+        quant_res16(v, act32);
+        ar[n] = hn_quant16(v, s, m, M, HCE, HN_RQ, HN_RB, act32);
+#endif
+      }
+    }
+    for (int c = 0; c < HC; ++c) {
+      float t = 0.0f;
+#pragma unroll
+      for (int n = 0; n < 4; ++n) t += ((sg + n * nsg) * 256) / E == c ? ss[n] : 0.0f;
+      const float r = rsqrt(work_group_reduce_add(t) / E + eps);
+      if (get_local_id(0) == 0) rinv[(size_t)c * M + m] = valid ? r : 0.0f;
+#pragma unroll
+      for (int n = 0; n < 4; ++n) rm[n] = ((sg + n * nsg) * 256) / E == c ? r : rm[n];
+    }
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+      const int s = sg + n * nsg;
+      if (s < HCE / 256) {
+        hn_scale(am[n] * rm[n], s, m, M, asc, act32);
+#ifdef HN_RQ
+        hn_scale(ar[n] * rm[n], s, m, M, HN_RS, act32);
+#endif
+      }
+    }
+  }
+#else
   const int m = get_group_id(1), HCE = HC * E, lane = get_sub_group_local_id(), sg = get_sub_group_id();
   const bool valid = m < M_valid;
   __global float* xr = res + (size_t)(r0 + m) * HCE;
@@ -158,6 +269,7 @@ __kernel void hc_norm_quant(__global float* res, int r0, __global const float* w
     quant_store16(v, s, m, M, HCE, rq, rqs, rqb, act32);
 #endif
   }
+#endif  // HN_ONE
 }
 
 // A router in f32: f32 input rows x [T][K] against BF16 weight rows (Flash Next's precise mode) (the file's own, exact in f32), RT rows x TT tokens

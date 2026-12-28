@@ -1204,10 +1204,14 @@
     // (3 on Alchemist: GpuDefaults::ink_dec_kb, zero/gemm/kind_defaults.h)
     static const int kb_set = getenv("ARC_INK_ATTN_DEC_KB") ? std::clamp(atoi(getenv("ARC_INK_ATTN_DEC_KB")), 1, 8) : 0;
     const int kb_env = kb_set ? kb_set : gemm_defaults().ink_dec_kb;
+    // (ARC_INK_ATTN_DEC_BLOCK=1, opt-in, 2026-12-28: one softmax step a group of keys, ops_inkling.cl IAD_BLOCK; not
+    //  bit for bit)
+    static const bool block = getenv("ARC_INK_ATTN_DEC_BLOCK") && atoi(getenv("ARC_INK_ATTN_DEC_BLOCK")) != 0;
     const int sg = ink_attn_dec_sg();
     if (!ink_adk_)
       ink_adk_ = kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024 -DIAD_G=" +
-                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env) + " -DIAD_SG=" + std::to_string(sg),
+                             std::to_string(G) + " -DIAD_KB=" + std::to_string(kb_env) +
+                             " -DIAD_SG=" + std::to_string(sg) + (block && kb_env > 1 ? " -DIAD_BLOCK" : ""),
                          "ink_attn_dec");
     int EX = ext, NR = nrel, HH = H, HK = HKV, P0 = p0, W = win, CP = cap, CK = ck, NCH = nch;
     cl_kernel kk = ink_adk_;

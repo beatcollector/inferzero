@@ -1167,6 +1167,39 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
       kr[j] = IAD_LOADRAW(kc + row);
       vr[j] = IAD_LOADRAW(vc + row);
     }
+#ifdef IAD_BLOCK
+    // (-DIAD_BLOCK, ARC_INK_ATTN_DEC_BLOCK: one softmax step for the group's keys, their scores first, then one new
+    //  maximum and one rescale: IAD_KB + 1 exponentials, not 2 IAD_KB. Rounds differently: not bit for bit)
+    float sc[IAD_KB], mn = m;
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      sc[j] = -INFINITY;
+      if (ub + j <= u1) {  // (uniform)
+        const IAD_FV kv = IAD_CVT(kr[j]);
+        float pd = 0.0f;
+#pragma unroll
+        for (int i = 0; i < IAD_V; ++i) pd += qv[i] * kv[i];
+        const int dist = pos - (ub + j);
+        sc[j] = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk;
+        mn = fmax(mn, sc[j]);
+      }
+    }
+    const float corr = exp(m - mn);
+    z *= corr;
+#pragma unroll
+    for (int i = 0; i < IAD_V; ++i) acc[i] *= corr;
+    m = mn;
+#pragma unroll
+    for (int j = 0; j < IAD_KB; ++j) {
+      if (ub + j <= u1) {
+        const IAD_FV vv = IAD_CVT(vr[j]);
+        const float e = exp(sc[j] - mn);
+        z += e;
+#pragma unroll
+        for (int i = 0; i < IAD_V; ++i) acc[i] += e * vv[i];
+      }
+    }
+#else
 #pragma unroll
     for (int j = 0; j < IAD_KB; ++j) {
       if (ub + j <= u1) {  // (uniform)
@@ -1174,6 +1207,7 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
         IAD_STEP(ub + j, kv, vv)
       }
     }
+#endif
   }
 #else
   for (int u = u0; u <= u1; ++u) {  // (every key of the chunk in order, the same for a sub-group's lanes: uniform)
