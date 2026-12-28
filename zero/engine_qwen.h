@@ -323,11 +323,11 @@
     return (uint64_t)n * 4 + 2048 <= slm ? n : 0;
   }
   // qsa_select over many work-groups (ops_flashnext.cl qsa_par_hist / qsa_par_mask, the same mask) for a 1-8 token
-  // pass whose rows see at least this many blocks, where no list of seen tiles is written: ARC_QSA_PAR=1 (16,384), =N
-  // (N blocks); 0, the default: off
-  static int qsa_par_from() {
-    static const int e = getenv("ARC_QSA_PAR") ? atoi(getenv("ARC_QSA_PAR")) : 0;
-    return e == 1 ? 16384 : e;
+  // pass whose rows see at least this many blocks, where no list of seen tiles is written: the kind's
+  // GpuDefaults::qsa_par_from; ARC_QSA_PAR=0 off, =1 from 32,768 on any kind, =N from N blocks
+  int qsa_par_from() const {
+    static const int e = getenv("ARC_QSA_PAR") ? atoi(getenv("ARC_QSA_PAR")) : -1;
+    return e < 0 ? gemm_defaults().qsa_par_from : e == 1 ? 32768 : e;
   }
   cl_mem qsa_ph_ = nullptr;  // (its bins, [8 rows][5][256])
   bool qsa_select_par(const std::string& defs, int R, int lds, int rr, int p0, int nt, int qmw, int QR) {
