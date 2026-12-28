@@ -84,6 +84,7 @@ int main() {
           only([](const D& g) { return g.moe_t1_ahead_q4k; }, like_b) &&
           only([](const D& g) { return g.moe_lean; }, like_b) &&
           only([](const D& g) { return g.stream_row_wg; }, like_b) &&
+          only([](const D& g) { return g.qsa_par_from == 32768; }, like_b) &&
           only([](const D& g) { return g.moe_gemm_q8 == 1; }, like_b));
   const auto both = [&](K k) { return like_a770(k) || like_b(k); };
   def("the forms both cards have on the three iGPU kinds with XMX too (2026-12-26)",

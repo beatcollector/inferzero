@@ -638,6 +638,9 @@ struct GpuDefaults {
   bool mt_stack = false;
   // NemoChonk's stream_read of a 1-8 token pass in one work-group a row (ARC_STREAM_WIDE=0 / 1; set in defaults_for)
   bool stream_row_wg = false;
+  // qsa_select over many work-groups in a 1-8 token pass that sees at least this many blocks (0: never; ARC_QSA_PAR;
+  // set in defaults_for)
+  int qsa_par_from = 0;
   // the W8 tile's tokens for the products of f32 activations (ACT32), where not tile_tm (0: tile_tm; set in
   // defaults_for; ARC_GEMM_TM decides over it)
   int tile_tm_act32 = 0;
@@ -1010,6 +1013,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  plain token 35.0-35.3 -> 33.5 ms on prose, 35.7-35.9 -> 34.0-34.3 on code; KL to f32 at most 0.0025 on three
   //  texts, before 0.0024. The iGPUs with 16-lane XMX by architecture; the other kinds until measured)
   d.stream_row_wg = x16;
+  // (2026-12-28, bit for bit: NemoChonk, a block a token, on four B50s and a B60, layer split, off / on. After 18,785
+  //  tokens a plain token 36.2 -> 35.9 ms but a drafted pass 45.4 -> 45.8; after 34,820 36.8 -> 36.1 and 46.7 -> 45.6;
+  //  after 134,787 46.6 -> 38.0 and 57.1 -> 52.4. So from 32,768. The iGPUs with 16-lane XMX by architecture; the
+  //  other kinds until measured)
+  d.qsa_par_from = x16 ? 32768 : 0;
   // (2026-12-20, bit for bit: 32-token tiles for the DP4a products of f32 activations. On on the 140T: its kernel kit
   //  (pengsolaris, #127, Qwen4 UD-Q4_K_XL, chunk 4096, Linux), against 16 tokens: gemm_qkv -7.6 %, gemm_q -7.0 %,
   //  gemm_z -9.9 %, gemm_ssm_out -10.0 %, gemm_o -11.7 %, gemm_v -8.9 %, qsa_ix -3.5 %, ~180 ms of a 12,917 ms pass.
