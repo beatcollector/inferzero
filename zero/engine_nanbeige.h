@@ -96,6 +96,7 @@
   // after a layer that ends a run of the file's layers with another to come: the residual stream normed in place
   bool loop_ends(int il) const { return hp.loop_norm && (il + 1) % hp.loop_layers == 0 && il + 1 < hp.n_layer; }
   void loop_norm(int T) {
+    tpo_rows();
     if (!k_loop_norm_) k_loop_norm_ = kernel("ops", "", "ink_rmsnorm");
     int E = hp.n_embd;
     float eps = hp.eps;

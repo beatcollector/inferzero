@@ -308,10 +308,17 @@
   // dense, DeepSeek-V4.1 or Inkling 2, whose caches are their own. Every program builds the same choice (the
   // switch read once, the rest from the model), the shards of a split model included. With it unset every build option
   // and buffer is as before
-  bool kv_v4r() const {
+  // Nor a model whose layers keep K / V in a ring (Spark-X, Muse Glimmer): the window copy follows the position
+  static bool kv_v4r_env() {
     static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
-    return on && opt.attn_int8 && !float_attn_model() && !hp.ds41 && !hp.inkling &&
-           hp.head_dim == 256 && !kv8_precise_on();
+    return on;
+  }
+  bool ring_layers() const {
+    return std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(), [](const gemm::AttnLayer& a) { return a.ring; });
+  }
+  bool kv_v4r() const {
+    return kv_v4r_env() && opt.attn_int8 && !float_attn_model() && !hp.ds41 && !hp.inkling &&
+           hp.head_dim == 256 && !kv8_precise_on() && !ring_layers();
   }
   std::string v4r_opt() const { return kv_v4r() ? " -DV4R" + v4w_opt() : ""; }
   // ARC_KV_V8R (KL-checked): the int8 cache's rows rotated per head as V4R's, kept in int8, so the memory is the same
@@ -553,7 +560,8 @@
   }
   cl_kernel kernel(const std::string& which, const std::string& defs0, const char* name) {
     // (the fused FFN's activation, -DFFN_GELU: every prompt GEMM of the model, its start checks' too; ARC_FFN_GELU)
-    const bool ffn = which == "gemm" || which == "x16" || which == "x8" || which == "xw" || which == "xw8";
+    const bool ffn = which == "gemm" || which == "x16" || which == "x8" || which == "xw" || which == "xw8" ||
+                     which == "w8x";
     const std::string defs = pmin_defs(ffn && ffn_gelu_fused() ? defs0 + " -DFFN_GELU" : defs0);
     const std::string key = which + defs + "|" + name;
     auto it = kcache_.find(key);

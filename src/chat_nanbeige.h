@@ -1,10 +1,9 @@
 // Nanbeige4.3 chat template (native C++ port of tokenizer.chat_template from Nanbeige/Nanbeige4.3-3B):
-// ChatML (<|im_start|> / <|im_end|>), <think>\n...\n</think>\n\n, XML (default) or JSON tool calls,
+// ChatML (<|im_start|> / <|im_end|>), <think>\n...\n</think>\n\n, tool calls in the template's XML form (its default),
 // enable_thinking (false -> empty <think>\n\n</think>\n\n) and preserve_thinking.
 #pragma once
 #include "chat.h"
 #include "json.h"
-#include <stdexcept>
 #include <string>
 
 namespace nanbeige {
@@ -36,9 +35,8 @@ inline std::string visible_text(const Json& c) {
 }
 
 // Renders messages + tools matching Nanbeige/Nanbeige4.3-3B's Jinja template.
-// `tool_call_format`: "xml" (default, parsed by chat::OutputParser / tcon::QwenCall) or "json".
-inline std::string render(const Json& messages, const Json& tools, const ChatOptions& opt,
-                          const std::string& tool_call_format = "xml") {
+// Tool calls are Qwen's (chat::OutputParser, tcon::QwenCall).
+inline std::string render(const Json& messages, const Json& tools, const ChatOptions& opt) {
   std::string out;
   const size_t n = messages.size();
   // (developer: OpenAI's word for system, which the template does not know)
@@ -47,7 +45,6 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
     return r == "developer" ? std::string("system") : r;
   };
   const bool has_tools = tools.is_array() && tools.size() > 0;
-  const bool json_tools = tool_call_format == "json";
 
   // Default system prompt strings from Nanbeige4.3-3B tokenizer_config.json (UTF-8 hex-escaped for portable MSVC/GCC)
   static const char* kDefaultSys =
@@ -84,16 +81,10 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
     out += "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
            "You are provided with function signatures within <tools></tools> XML tags:\n<tools>";
     for (const Json& t : tools.items()) out += "\n" + t.dump(true);
-    if (json_tools) {
-      out += "\n</tools>\n\nFor each function call, return a json object with function name and arguments within "
-             "<tool_call></tool_call> XML tags:\n"
-             "<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n";
-    } else {
-      out += "\n</tools>\n\nFor each function call, output the function name and arguments within the following XML "
-             "format:\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n"
-             "</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\n"
-             "that can span\nmultiple lines\n</parameter>\n</function>\n</tool_call><|im_end|>\n";
-    }
+    out += "\n</tools>\n\nFor each function call, output the function name and arguments within the following XML "
+           "format:\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n"
+           "</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\n"
+           "that can span\nmultiple lines\n</parameter>\n</function>\n</tool_call><|im_end|>\n";
   } else {
     if (n > 0 && role(0) == "system")
       out += "<|im_start|>system\n" + visible_text(messages[0]["content"]) + "<|im_end|>\n";
@@ -122,8 +113,9 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
     if (r == "system") continue;
     if (r == "assistant") {
       std::string reasoning;
-      if (m["reasoning_content"].is_string()) {
-        reasoning = m["reasoning_content"].as_string();
+      const Json& rc = m[m.has("reasoning_content") ? "reasoning_content" : "reasoning"];
+      if (rc.is_string()) {
+        reasoning = rc.as_string();
       } else if (const size_t e = content.find("</think>"); e != std::string::npos) {
         std::string pre = chat::rstrip_nl(content.substr(0, e));
         if (const size_t s = pre.rfind("<think>"); s != std::string::npos) pre = pre.substr(s + 7);
@@ -141,24 +133,16 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
         for (size_t ti = 0; ti < tcs.size(); ++ti) {
           const Json& tc0 = tcs[ti];
           const Json& tc = tc0.has("function") ? tc0["function"] : tc0;
-          if (json_tools) {
-            if ((ti == 0 && !content.empty()) || ti > 0) out += "\n";
-            out += "<tool_call>\n{\"name\": \"" + tc["name"].str() + "\", \"arguments\": ";
-            const Json& a = tc["arguments"];
-            out += a.is_string() ? a.as_string() : a.dump(true);
-            out += "}\n</tool_call>";
-          } else {
-            if (ti == 0) out += content.empty() ? "<tool_call>\n<function=" : "\n\n<tool_call>\n<function=";
-            else out += "\n<tool_call>\n<function=";
-            out += tc["name"].str() + ">\n";
-            const Json args = chat::arguments_object(tc0);
-            for (const auto& [ak, av] : args.entries()) {
-              out += "<parameter=" + ak + ">\n";
-              out += av.is_string() ? av.as_string() : av.dump(true);
-              out += "\n</parameter>\n";
-            }
-            out += "</function>\n</tool_call>";
+          if (ti == 0) out += content.empty() ? "<tool_call>\n<function=" : "\n\n<tool_call>\n<function=";
+          else out += "\n<tool_call>\n<function=";
+          out += tc["name"].str() + ">\n";
+          const Json args = chat::arguments_object(tc0);
+          for (const auto& [ak, av] : args.entries()) {
+            out += "<parameter=" + ak + ">\n";
+            out += av.is_string() ? av.as_string() : av.dump(true);
+            out += "\n</parameter>\n";
           }
+          out += "</function>\n</tool_call>";
         }
       }
       out += "<|im_end|>\n";

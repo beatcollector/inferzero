@@ -138,10 +138,9 @@
     if (sized && !opt.attn_int8)
       throw std::runtime_error("the float attention is for 256-dim heads without a window; this model's attention is "
                                "int8 only");
-    const bool ring = std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(),
-                                  [](const gemm::AttnLayer& a) { return a.ring; });
-    if (ring && kv_v4r())  // (attn_prep: V4R's window copy follows the position, not a ring)
-      throw std::runtime_error("ARC_KV_V4R: not built for a model whose layers keep K / V in a ring");
+    const bool ring = ring_layers();
+    if (ring && kv_v4r_env() && !opt.dry && first_for_device("v4r_ring"))
+      LOG_WRN("inferzero: ARC_KV_V4R: not for a model whose layers keep K / V in a ring: V stays in int8\n");
     // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v, one value a
     //  head with -DGATE_HEAD (the sized prep alone); no gate, -DGATE_NONE: q's rows the same, and attn_gate_quant only
     //  quantizes; -DNO_QKNORM: q and k as projected; -DROPE_HALVES: NEOX RoPE over each layer's own count of dims)
@@ -1634,9 +1633,10 @@
     // (--mtp with a DFlash2 drafter, an auto-found one too, on a file without the MTP block: the drafter drafts alone.
     //  The start-up line said "DFlash2 and the MTP block" and the stats showed 0 MTP steps; cjm801, #81, 2026-11-23)
     if (opt.mtp && !opt.dflash.empty() && opt.mtp_block && pp_last() && !mtp_block_ && !opt.dry)
-      LOG_INF("--mtp: %s, so the DFlash2 drafter is used instead of MTP (--no-dflash: plain decoding)\n",
+      LOG_INF("--mtp: %s, so the %s drafter is used instead of MTP (--no-dflash: plain decoding)\n",
               f_.find(mp + "nextn.eh_proj.weight") ? "MTP is not supported for this model"
-                                                   : "this model file has no MTP block");
+                                                   : "this model file has no MTP block",
+              dfl_name());
     // (--mtp on a file without the MTP block and no drafter: said, not plain decoding in silence. Unsloth's
     //  Qwen3.6-35B-A3B-UD-Q4_K_M.gguf has none: a B390 owner saw --mtp run at plain speed with no MTP line, issue #75)
     // (a split: the block is on GPU 0 only, so the other shards say nothing; the file decides: it says it when it has no block)

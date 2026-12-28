@@ -131,7 +131,9 @@ class QwenCall : public ToolCon {
       if (i >= s.size()) return prefix ? PARTIAL : FAIL;
       if (s[i] != g_.name_end || !params) return FAIL;
       if (g_.eat_name_end) ++i;
-      if (live && i <= base_) at_ = At{i, params, {}};
+      // (a name that ends where the next tag starts: ended inside the prefix only when that sign is in it too. After
+      //  "get" a candidate "<" ends the name, "_all" goes on with it)
+      if (live && i + (g_.eat_name_end ? 0 : 1) <= base_) at_ = At{i, params, {}};
     }
     const Json& props = (*params)["properties"];
     const Json& addl = (*params)["additionalProperties"];

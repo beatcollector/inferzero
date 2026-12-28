@@ -50,6 +50,8 @@ static void test_template() {
   on.reasoning_effort = "low";
   CHECK(spark::render(msgs, Json(), on) == sys + think + "low`." + E + B + "<|User|>Hello" + E + B + "<|Bot|><think>",
         "thinking low");
+  CHECK(spark::render(Json::parse(R"([{"role":"assistant","reasoning":"R","content":"C"}])"), Json(), off) ==
+            sys + E + B + "<|Bot|><think>R</think>C" + E + B + "<|Bot|></think>", "reasoning under its other name");
   CHECK(spark::render(msgs, Json(), off) == sys + E + B + "<|User|>Hello" + E + B + "<|Bot|></think>", "thinking off");
   const Json tools = Json::parse(R"([{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}])");
   msgs = Json::parse(R"([
@@ -138,6 +140,35 @@ static void test_calls() {
     one.set_prefix("get");  // (as the server: the forced name read, then each candidate token)
     CHECK(one.check("get_") == tcon::FAIL && one.check("get_all</tool_call>") == tcon::FAIL, "not the longer name");
     CHECK(one.check("get</tool_call>") == tcon::DONE && !one.empty(), "the forced tool, with the memo");
+    // (both tools, "get" written: the candidate that ends the name must not hold it for the candidate that goes on)
+    any.set_prefix("get");
+    CHECK(any.check("get<") == tcon::PARTIAL && any.check("get</") == tcon::PARTIAL, "the name ended by a candidate");
+    CHECK(any.check("get_all") == tcon::PARTIAL && any.check("get_all</tool_call>") == tcon::DONE, "the longer name");
+    any.set_prefix("get<");
+    CHECK(any.check("get</tool_call>") == tcon::DONE && any.check("get_all</tool_call>") == tcon::DONE &&
+              any.check("get<_") == tcon::FAIL, "the name ended in the prefix");
+
+    // a reply cut off inside "get_all" is no call of "get", and neither is prose or an unknown name
+    for (const char* cut : {"<tool_call>get", "<tool_call>get_al", "<tool_call>gets</tool_call>"}) {
+      CHECK(chat::parse_tool_calls(cut, two, kArgKeyTags).empty(), cut);
+      CHECK(chat::partial_tool_calls(cut, two, true, kArgKeyTags).empty(), cut);
+      CHECK(chat::partial_tool_calls(cut, two, false, kArgKeyTags).empty(), cut);
+    }
+    CHECK(chat::parse_tool_calls("<tool_call>get</tool_", two, kArgKeyTags).size() == 1, "the next tag ended the name");
+    const std::string whole = "<tool_call>get</tool_call>";
+    const std::string prose = "<tool_call> is how a call <b>starts</b></tool_call>";
+    CHECK(chat::parse_tool_calls(whole, two, kArgKeyTags).size() == 1, "a whole call");
+    CHECK(chat::partial_tool_calls(whole, two, false, kArgKeyTags).size() == 1, "a whole call, streamed");
+    CHECK(chat::parse_tool_calls(prose, two, kArgKeyTags).empty() &&
+              chat::parse_tool_calls(whole, Json(), kArgKeyTags).empty() &&
+              chat::partial_tool_calls(prose, Json(), true, kArgKeyTags).empty(), "prose, or no tools offered");
+
+    // reasoning that mentions "<tool_call>" streams on; a tool's name so far is held back
+    const auto held = [&](const char* t) {
+      return chat::calls_at_end(t, two, false, kArgKeyTags) != std::string::npos;
+    };
+    CHECK(held("Hm.<tool_call>") && held("Hm.<tool_call>get_a") && held("Hm.<tool_call>get_all"), "held back");
+    CHECK(!held("Hm.<tool_call> marks a call") && !held("Hm.<tool_call>get it"), "not held back");
   }
   CHECK(con.special_ok("<arg_key>") && con.special_ok("</arg_value>") && !con.special_ok("<think>"), "tag tokens");
   CHECK(!tcon::QwenCall(tools).special_ok("<parameter="), "Qwen's tags are no tokens");

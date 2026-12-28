@@ -772,6 +772,7 @@
   TpOverlap* tpo_ = nullptr;
   void tpo_begin(int nch);
   void tpo_chunk(int c);   // (before chunk c goes through a layer)
+  void tpo_rows();         // (before anything else than its next layer reads the current chunk's rows)
   void tpo_gave_up();
   void tpo_join();         // (every sum queued so far done: before a barrier of the main thread, tp_cancelled)
   void tpo_end();          // (after the last layer)

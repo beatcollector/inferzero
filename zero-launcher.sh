@@ -11,7 +11,8 @@
 #   ./zero-launcher.sh --options          the speed and accuracy options (scripts/options.tsv) and what is chosen
 #   ./zero-launcher.sh --opt copy_draft --no-opt xcpu --opt budget=12 --model 27b   choose some (kept for later starts)
 # Options: --port N (8090), --host H (127.0.0.1), --ctx N (a context of N tokens; default auto, the largest that fits),
-# --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model inkling or an Inkling 2 .gguf: its DSpark
+# --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model inkling or an Inkling 2 .gguf, FILE and off
+# with Spark-X2.6 too: its DSpark
 # drafter; auto, the default: the dspark-*.gguf next to it or in its Hugging Face repository; --no-dspark = off),
 # --budget auto|off|N (the decoded weights kept to make prompts faster: auto, the default, as many as fit; off: none,
 # less memory and slower prompts; N GiB), --gpu-order a,b (the card to use, e.g. 1, or a split's, GPU 0 first;
@@ -698,6 +699,10 @@ is_inkling() {  # FILE: an Inkling 2 GGUF (by its name, or general.architecture 
   case "${1##*/}" in [Ii][Nn][Kk][Ll][Ii][Nn][Gg]*) return 0;; esac
   LC_ALL=C head -c 65536 "$1" 2>/dev/null | LC_ALL=C grep -aqE 'general\.architecture.{12}inkling2'
 }
+is_spark() {  # FILE: a Spark-X2.6 GGUF (by its name, or general.architecture in its header)
+  case "${1##*/}" in [Ss]park-[Xx]*) return 0;; esac
+  LC_ALL=C head -c 65536 "$1" 2>/dev/null | LC_ALL=C grep -aqE 'general\.architecture.{12}spark2_5'
+}
 dspark_family() {  # NAME: the model a drafter is for (dspark-Inkling-2-Mini-Q8_0.gguf -> Inkling-2-Mini)
   local s=${1##*/}; s=${s%.[Gg][Gg][Uu][Ff]}; s=${s#[Dd][Ss][Pp][Aa][Rr][Kk]-}
   printf '%s' "$s" | sed -E 's/-(UD-)?([Ii]?[Qq][0-9].*|[Bb][Ff]16.*|[Ff]16.*|[Ff]32.*|MXFP4.*|NVFP4.*)$//'
@@ -706,8 +711,10 @@ dspark_in() {  # DIR DEPTH: the first dspark-*.gguf in DIR (files or the cache's
   [ -d "$1" ] || return 1
   find "$1" -maxdepth "$2" -iname 'dspark-*.gguf' \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort | head -n 1 | grep .
 }
-dspark_pick() {  # MODEL FILE: DSPARK_FILE from --dspark (auto, off or a file); MTP off for Inkling 2
-  DSPARK_FILE=""
+# DSPARK_FILE from --dspark (auto, off or a file) and the server's option for it; MTP off for Inkling 2. Spark-X2.6's
+# DSpark drafter is a GGUF of the DFlash2 kind: serverz finds it beside the model with --mtp, a file goes in as --dflash
+dspark_pick() {  # MODEL FILE
+  DSPARK_FILE=""; DSPARK_OPT=--dspark
   if is_inkling "$1"; then
     # (Inkling 2 has no MTP block, and its engine refuses --mtp: it drafts with its DSpark drafter)
     [ "$MTP" = 1 ] && { say "note: Inkling 2 has no MTP block: --mtp left out (it drafts with its DSpark drafter)"; MTP=0; }
@@ -717,8 +724,14 @@ dspark_pick() {  # MODEL FILE: DSPARK_FILE from --dspark (auto, off or a file); 
             else DSPARK_FILE=""; say "no DSpark drafter (dspark-*.gguf) next to the model: no drafting (--dspark FILE gives one)"; fi;;
       *) DSPARK_FILE=$DSPARK;;
     esac
+  elif is_spark "$1"; then
+    case "$DSPARK" in
+      off) MTP=0;;
+      auto) ;;
+      *) DSPARK_FILE=$DSPARK; DSPARK_OPT=--dflash;;
+    esac
   elif [ "$DSPARK" != auto ] && [ "$DSPARK" != off ]; then
-    err "zero-launcher: --dspark: the DSpark drafter is Inkling 2's; $1 is not Inkling 2"; return 1
+    err "zero-launcher: --dspark: Inkling 2 and Spark-X2.6 have a DSpark drafter; $1 has none"; return 1
   fi
   return 0
 }
@@ -1356,8 +1369,8 @@ server_cmd() {  # PATH MTP: fills CMD (the menu's Drafting and Images: SEL_DRAFT
     both) CMD+=(--mtp);;
     *) [ "$2" = 1 ] && CMD+=(--mtp);;
   esac
-  # (Inkling 2's DSpark drafter, dspark_pick's DSPARK_FILE; one after -- wins)
-  [ -n "${DSPARK_FILE:-}" ] && ! extra_has --dspark && CMD+=(--dspark "$DSPARK_FILE")
+  # (the DSpark drafter, dspark_pick's DSPARK_FILE; one after -- wins)
+  [ -n "${DSPARK_FILE:-}" ] && ! extra_has "$DSPARK_OPT" && CMD+=("$DSPARK_OPT" "$DSPARK_FILE")
   [ "${SEL_IMG:-1}" = 0 ] && CMD+=(--no-mmproj)
   [ -n "$HOST" ] && CMD+=(--host "$HOST")
   [ -n "${MODE:-}" ] && ! extra_has --mode && CMD+=(--mode "$MODE")
