@@ -35,7 +35,7 @@
   1,024 for a model that nearly fills the GPU) if need be, and warns "does not fit ... expect paging" when even that
   is past the card. `--plan-for` gives the same line for cards of other sizes ([plan-for.md](plan-for.md)).
 - **Speech to text only**: `serverz -m none` (`zero-server start -Model none`, the launcher's More >
-  **Start speech to text only**) loads Qwen3-ASR alone (~3.2 GB of GPU memory; `--whisper auto` adds Whisper) for the Transcripts tab and
+  **Start speech to text only**) loads Qwen3-ASR alone (~3.4 GB of GPU memory; `--whisper auto` adds Whisper) for the Transcripts tab and
   `POST /v1/audio/transcriptions`. A chat model loads later, when a chat asks for one.
 - Web UI: http://127.0.0.1:8090/: chats with images, audio and files (one folder per chat, kept by the server),
   voice messages and **Talk**, web search, documents the model reads and writes, a terminal, and with `--whisper` the
@@ -234,7 +234,11 @@
   folder (read from the `<cwd>` section of its system prompt): each folder keeps its 2 latest versions, which other
   folders do not replace (27B: ~290 MB each); other clients' prompts: the 8 used last. All models together
   stay under `--prefix-cache-gb` (default 8; least recently used go first); `--no-prefix-cache` turns it off.
-  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>.arcp`. The system prompt's end comes from the chat
+  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>-<build>.arcp`. The build stands for the GPU and its driver, the
+  compiler and the kernel files: after an update of one of them the system prompt is processed once more and saved
+  anew (the log says so), and the older file goes by the rules above. A run whose kernel files are not the program's
+  own (a warning at the start) neither loads nor saves system prompts, and saves no conversation; saved conversations
+  themselves stay usable over updates. The modes keep their states apart. The system prompt's end comes from the chat
   renderer, so a system prompt that quotes a template's turn markers (`<|im_start|>assistant` in a document about chat
   formats) resumes at its real end (2026.12.20.01).
 - Prompt checkpoints (models with DeltaNet layers, Qwen4 among them, Inkling 2 and Muse Glimmer): such a model can
@@ -247,8 +251,8 @@
   the load less 2 GiB, as the load's line "prompt checkpoints: up to X GiB of host RAM" says. The request's log line
   says how many it holds.
   Muse Glimmer takes them where its prompt goes chunk by chunk (its W8 copies resident, the discrete cards); where
-  its prompt goes layer by layer with weights decoded just in time (the iGPUs) it takes none, as no model does there:
-  each piece would read every matrix again.
+  its prompt goes layer by layer with weights decoded just in time (the iGPUs) it keeps one between the engine's
+  segments, up to 16,384 tokens apart (since 2026-12-25): a shorter piece would read every matrix again.
 - Long prompts of a Mixture-of-Experts model (Qwen4, the 35B-A3B, Flash Next) go **layer by layer** when the GPU's
   expert cache has room for at most half of the experts, in segments of up to 8,192 tokens (16,384 on the 35B): the
   experts that are not on the GPU are read once a segment, not once a chunk. The same output bit for bit, and
@@ -289,7 +293,7 @@
 - A long prompt beside generating conversations (`--slots`): they get a step between two calls of the prompt, so they
   can stand still for seconds. `ARC_PROMPT_YIELD_MS=N` (opt-in) gives them the engine for N ms after each call, and
   `ARC_PROMPT_CALL=N` makes the calls N tokens long while others generate (a multiple of `--chunk` that divides 8192;
-  just-in-time weights only). The prompt takes longer by the time it gives away; alone it runs as before
+  just-in-time weights, or `--split layer` with `ARC_PP_PIPE=1`). The prompt takes longer by the time it gives away; alone it runs as before
 - Session cache: when a request belongs to another conversation (a new Pi session, or switching back to an older
   one), the server saves the conversation it holds to disk (KV cache, DeltaNet states; `%USERPROFILE%\.inferzero\zero\sessions`)
   and loads a saved one that matches the request, instead of processing its whole prompt again. New conversations
@@ -308,8 +312,8 @@
 - `--mtp`: speculative decoding. Qwen3.5/3.6/3.8: the model's own MTP (multi-token prediction) block in the GGUF
   (`nextn` tensors). The drafts are verified in one main-model pass and the next token is still
   sampled from the model's distribution, so the output is unchanged (checked: identical answers at every draft
-  count). `--mtp-drafts N`: inferzero 1–7 (default 7 for the 27B, 3 for it on the B-series cards, 7 whenever
-  DFlash2 drafts, 5 for the 35B, 3 for the 4B and Flash Next, 2 for the 9B).
+  count). `--mtp-drafts N`: inferzero 1–7 (default 7 for the 27B on iGPUs, for it 4 on the A770 / B50 / B60 / B65 / B580, 3 on the
+  B70 and 5 on the Data Center GPU Max; 7 whenever DFlash2 drafts, 5 for the 35B, 3 for the 4B and Flash Next, 2 for the 9B).
   `--mtp-min-p P` (as runz's): a further draft only while the MTP block gives the last one at least this probability
   (default 0.5; lower drafts more, higher fewer). The output is the same at any value.
   `--mtp-model FILE` (implies `--mtp`): an MTP head in a file of its own, such as Flash Next's
@@ -361,20 +365,19 @@
 - Qwen3.8 Flash Next (inferzero only): pass the first part (`...-IQ3_S-00001-of-00002.gguf`) with `-m`; part 2
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. It and Qwen4 have three
   modes, `--mode fast`, `balanced` or `precise` ([USAGE.md](../USAGE.md) says what each is for). Fast: prompts ~1.7x as
-  fast, less exact on markdown and code (KL up to ~0.05). Balanced, Qwen4's default: KL under 0.015, an int8 KV cache
+  fast, less exact on markdown and code (KL up to ~0.05). Balanced, the default of both: KL under 0.015, an int8 KV cache
   (four 64-dim scale blocks a row, or one with the rows rotated, `ARC_KV_V8R`; the last 128 tokens also in f16 for
   generation with one slot), about 0.6 GiB less
-  at 64K than f16, saved conversations and system prompts kept; not measured yet on Flash Next. Precise, Flash Next's
-  default: the f16 cache, a little closer to full precision, more memory, no saved conversations. `/v1/models` lists a
+  at 64K than f16, saved conversations and system prompts kept. Precise: the f16 cache, a little closer to full precision, more memory, no saved conversations. `/v1/models` lists a
   model's modes with an id for each (`"modes"`) and the one it is in (`"mode"`); a request with such an id loads the
   model in that mode. Flash Next's MTP head comes as a file of its
-  own (`--mtp-model`, above). Its speed and KL: the tables above and "Supported models"; running it:
+  own (`--mtp-model`, above). Its KL: [models.md](models.md); running it:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server); where its time goes and what was tried: QUEUE F21.13 /
   F21.15.
 
 ## Using Pi
 
-`zero-pi` (step 9, or `setup.cmd`) starts the server in the background if it is not running, then Pi; the server
+`zero-pi` (installed by `setup.cmd`, or by hand: [install.md](install.md), section 9) starts the server in the background if it is not running, then Pi; the server
 stays loaded between Pi sessions. Choosing the model, the context, the reasoning levels, what each new or resumed
 session processes, Esc and compaction: [USAGE.md, section 2](../USAGE.md#2-using-pi) and
 [section 5](../USAGE.md#5-context-size-and-when-a-conversation-gets-long).
@@ -441,7 +444,7 @@ What to run on a discrete Arc card (B580 / B570 / Pro B50 / B60 / B65 / B70, A77
 Center GPU Max): [docs/xe2-tuning.md](xe2-tuning.md).
 
 `--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next,
-Qwen4, DeepSeek-V4.1, Inkling 2 and Muse Glimmer), and each reads 1/N of the weights per token:
+Qwen4, DeepSeek-V4.1, Inkling 2, Muse Glimmer, NemoChonk and Nemotron-H), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split;
 - `--split layer` gives each GPU whole layers instead, for every model.

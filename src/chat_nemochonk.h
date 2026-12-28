@@ -225,12 +225,6 @@ inline bool past_reasoning(const std::string& s) {
   if (s.empty()) return false;
   return s.compare(0, std::char_traits<char>::length(kThink), kThink) != 0 || s.find(kThinkEnd) != std::string::npos;
 }
-// where the answer starts in the output (npos: not begun)
-inline size_t answer_from(const std::string& s) {
-  if (!past_reasoning(s)) return std::string::npos;
-  const size_t e = s.find(kThinkEnd);
-  return e == std::string::npos ? 0 : e + std::char_traits<char>::length(kThinkEnd);
-}
 
 // the end of the JSON object or array that starts at s[i] (after its last bracket), npos while it is open
 inline size_t json_end(const std::string& s, size_t i) {

@@ -95,11 +95,12 @@
   // Saved when a system prompt is processed for the first time (positions [0, sys_cut): its KV cache and the
   // recurrent states there; 27B: ~0.3 GB for Pi's ~4K tokens) and loaded when a request starts with it while the
   // engine holds something else: after a server start, a model switch or another conversation. Kept per project
-  // folder (Pi writes it into its system prompt): "<folder>-<folder hash>-<prompt hash>-<n>.arcp", the folder's 2
-  // latest versions, so one project's files never push out another's; other clients' prompts
-  // "<prompt hash>-<n>.arcp", the 8 used last. All models together stay under --prefix-cache-gb (least recently used
-  // go first). Files: [magic, n, tokens[n], engine state].
-  std::string prefix_dir_;
+  // folder (Pi writes it into its system prompt): "<folder>-<folder hash>-<prompt hash>-<n>-<build>.arcp", the
+  // folder's 2 latest versions, so one project's files never push out another's; other clients' prompts
+  // "<prompt hash>-<n>-<build>.arcp", the 8 used last. All models together stay under --prefix-cache-gb (least
+  // recently used go first). Files: [magic, n, tokens[n], engine state]. The build (src/state_key.h): the GPU and its
+  // driver, the compiler and the kernel files; a state of another build is not used.
+  std::string prefix_dir_, prefix_build_;
   uint64_t prefix_cap_ = 0;
   static constexpr int32_t kPrefixMagic = 0x50535241;  // "ARSP"
   static uint64_t fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
@@ -134,25 +135,31 @@
     snprintf(b, sizeof b, "-%08x-", (unsigned)fnv(low.data(), low.size()));
     return (slug.empty() ? "folder" : slug) + b;
   }
-  // group + "<prompt hash>-<n>.arcp" (files from before the per-folder names have no group)
-  std::string prefix_file(const std::vector<int>& P, size_t n, const std::string& group) const {
+  static std::string prefix_stem_of(const std::vector<int>& P, size_t n) {
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0; i < n; ++i) h = (h ^ (uint32_t)P[i]) * 1099511628211ull;
-    char b[40];
-    snprintf(b, sizeof b, "%016llx-%zu.arcp", (unsigned long long)h, n);
-    return prefix_dir_ + "/" + group + b;
+    return prefix_stem(h, n);
+  }
+  std::string prefix_file(const std::vector<int>& P, size_t n, const std::string& group) const {
+    return prefix_dir_ + "/" + prefix_name(group, prefix_stem_of(P, n), prefix_build_);
+  }
+  // no file of this build: a line when another one's is there, so the wait has a reason
+  void say_other_build(const std::vector<int>& P, size_t n, const std::string& group) const {
+    const std::string stem = prefix_stem_of(P, n);
+    std::error_code ei;
+    for (std::filesystem::directory_iterator it(prefix_dir_, ei), end; !ei && it != end; it.increment(ei))
+      if (prefix_other_build(it->path().filename().string(), group, stem, prefix_build_)) {
+        zlog::eprintf("system-prompt cache: %zu tokens were saved with other kernels, another compiler or driver: "
+                      "processed again and saved anew\n", n);
+        return;
+      }
   }
   void load_prefix(const std::vector<int>& P, size_t n, const std::string& folder) {
     if (prefix_dir_.empty() || n < 256 || n >= P.size() || common_prefix(P, cached_) >= n) return;
     prefix_written();  // a write of it still going on
     const std::string group = folder_group(folder), file = prefix_file(P, n, group);
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {  // saved before the per-folder names: adopt it
-      const std::string old = prefix_file(P, n, "");
-      if (group.empty() || !std::filesystem::exists(old, ec)) return;
-      std::filesystem::rename(old, file, ec);
-      if (ec) return;
-    }
+    if (!std::filesystem::exists(file, ec)) return say_other_build(P, n, group);
     FILE* f = fopen(file.c_str(), "rb");
     if (!f) return;
     const auto t0 = clk::now();
@@ -191,12 +198,6 @@
   static void prune_prefix(const std::string& dir, const std::string& group, const std::string& keep, uint64_t cap) {
     namespace fs = std::filesystem;
     std::error_code e;
-    auto is_plain = [](const std::string& name) {  // "<16 hex>-<n>.arcp"
-      if (name.size() < 23 || name[16] != '-') return false;
-      for (size_t i = 0; i < name.size() - 5; ++i)
-        if (i != 16 && !(i < 16 ? isxdigit((unsigned char)name[i]) : isdigit((unsigned char)name[i]))) return false;
-      return true;
-    };
     std::vector<std::pair<fs::file_time_type, fs::path>> mine;
     // (increment(ec): a range-for's ++ throws on an error even when the iterator was opened with an error_code)
     std::error_code ei;
@@ -204,7 +205,8 @@
       const fs::directory_entry& de = *it;
       if (de.path().extension() != ".arcp") continue;
       const std::string name = de.path().filename().string();
-      if (group.empty() ? is_plain(name) : name.rfind(group, 0) == 0) mine.push_back({de.last_write_time(e), de.path()});
+      if (group.empty() ? prefix_plain(name) : name.rfind(group, 0) == 0)
+        mine.push_back({de.last_write_time(e), de.path()});
     }
     std::sort(mine.begin(), mine.end(), [](auto& a, auto& b) { return a.first > b.first; });
     for (size_t i = group.empty() ? 8 : 2; i < mine.size(); ++i) fs::remove(mine[i].second, e);
@@ -309,16 +311,18 @@
   }
 
  public:
-  void open_prefix_cache(const std::string& dir, double cap_gb) {
+  void open_prefix_cache(const std::string& dir, double cap_gb, const std::string& build) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     std::error_code ei;  // writes the server did not finish
     for (std::filesystem::directory_iterator it(dir, ei), end; !ei && it != end; it.increment(ei))
       if (it->path().extension() == ".tmp" && stale_tmp(*it)) std::filesystem::remove(it->path(), ec);
-    prefix_dir_ = dir;
+    prefix_dir_ = dir, prefix_build_ = build;
     prefix_cap_ = (uint64_t)(cap_gb * 1073741824.0);
   }
-  void open_sessions(const std::string& dir, double cap_gb) {
+  // (save false: the saved ones are read, none is written, server_load.h)
+  void open_sessions(const std::string& dir, double cap_gb, bool save) {
+    sess_save_ = save;
     sess_cap_ = (uint64_t)(cap_gb * 1073741824.0);
     if (!sess_cap_) return;
     sess_dir_ = dir;
@@ -431,6 +435,7 @@
   // (2 GiB left over) the state is copied to host memory and written to disk in the background while the next
   // request is served; otherwise it is written to disk first.
   void save_current() {
+    if (!sess_save_) return;
     const auto t0 = clk::now();
     // the snapshot at the end of the last prompt is a few tokens after the one at its assistant turn start: not worth
     // its space (Qwen3.8 27B: 157 MB); the request being served diverges before both anyway

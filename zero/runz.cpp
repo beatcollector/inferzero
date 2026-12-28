@@ -153,6 +153,18 @@ static void kl_flip(size_t pos, const float* l, const float* rr, size_t V) {
   printf("flip pos %zu: ref top %zu (p %.4f), 2nd %zu (p %.4f), margin %.4f | inferzero top %zu (ref p %.4f)\n", pos, t1,
          std::exp((double)rr[t1]), t2, std::exp((double)rr[t2]), (double)rr[t1] - rr[t2], te, std::exp((double)rr[te]));
 }
+// ARC_KL_SHOW=x: a position whose KL is above x, with the reference's top-2 margin in nats (path: which of a split
+// run's two passes, "" where there is one)
+static void kl_show(size_t pos, double kl, const float* rr, size_t V, const char* path) {
+  static const char* const e = getenv("ARC_KL_SHOW");
+  static const double x = e ? atof(e) : 0.0;
+  if (!e || !(kl > x)) return;
+  const size_t t1 = std::max_element(rr, rr + V) - rr;
+  float s2 = -INFINITY;
+  for (size_t i = 0; i < V; ++i)
+    if (i != t1) s2 = std::max(s2, rr[i]);
+  printf("%spos %zu KL %.3f, ref top-2 margin %.4f\n", path, pos, kl, (double)rr[t1] - s2);
+}
 static void top_k(const std::vector<float>& logits, int k, std::vector<std::pair<int, float>>& out) {
   std::vector<int> idx(logits.size());
   for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int)i;
@@ -645,7 +657,7 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
   return 0;
 }
 
-// --gpus N: the model split over N GPUs (zero/engine_tp.h): the prompt (or --bench-pp N), then greedy generation
+// --gpus N: the model split over N GPUs (zero/mgpu/engine_tp.h): the prompt (or --bench-pp N), then greedy generation
 // --spill-scan's report (docs/spills.md), one GPU or a split model: every kernel form recorded, worst first, then the
 // summary line and what the scan could not reach. bench/contrib_kit reads these lines: their form is the same for both
 static void spill_report(double s, int max_chunk, int ctx, const std::vector<int>& Ts, bool dry, bool drafting,
@@ -1232,8 +1244,10 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
           if (rr[i] > -1e30f) kl += std::exp((double)rr[i]) * (rr[i] - (l[i] - mx - std::log(z)));
         kl += kl_tail(l.data(), rr);  // (a compact reference's rest, read_kl_ref)
         sum += kl;
+        kl_show(r, kl, rr, V, "prompt path, ");
         mxk = std::max(mxk, kl);
-        agree += (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr); kl_flip(r, l.data(), rr, V);
+        agree += (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr);
+        kl_flip(r, l.data(), rr, V);
       }
       printf("KL prompt path (ref || inferzero) = %.5f (mean over %zu positions, max %.5f), top-1 agreement %d/%zu%s\n",
              sum / prompt.size(), prompt.size(), mxk, agree, prompt.size(), kl_ties().c_str());
@@ -1258,6 +1272,7 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
         if (rr[i] > -1e30f) kl += std::exp((double)rr[i]) * (rr[i] - (l[i] - mx - std::log(z)));
       kl += kl_tail(l.data(), rr);  // (a compact reference's rest, read_kl_ref)
       sum += kl;
+      kl_show(r, kl, rr, V, "decode path, ");
       mxk = std::max(mxk, kl);
       const bool same = (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr);
       agree += same;
@@ -2968,13 +2983,7 @@ static int run_main(int argc, char** argv) {
           if (rr[i] > -1e30f) kl += std::exp((double)rr[i]) * (rr[i] - (l[i] - mx - std::log(z)));
         kl += kl_tail(l.data(), rr);  // (a compact reference's rest, read_kl_ref)
         sum += kl;
-        if (getenv("ARC_KL_SHOW") && kl > atof(getenv("ARC_KL_SHOW"))) {  // (ARC_KL_SHOW=x: positions above x, with the
-          const size_t t1 = std::max_element(rr, rr + V) - rr;              //  reference's top-2 margin in nats)
-          float s2 = -INFINITY;
-          for (size_t i = 0; i < V; ++i)
-            if (i != t1) s2 = std::max(s2, rr[i]);
-          printf("pos %zu KL %.3f, ref top-2 margin %.4f\n", r, kl, (double)rr[t1] - s2);
-        }
+        kl_show(r, kl, rr, V, "");
         mxk = std::max(mxk, kl);
         const bool same = (std::max_element(l.begin(), l.end()) - l.begin()) == (std::max_element(rr, rr + V) - rr);
         agree += same;

@@ -1,5 +1,5 @@
 // The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md): every kind's measured choices,
-// each in a section of its own (zero/xe2/engine_xe2.h before 2026-12-26):
+// each in a section of its own:
 // - GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60 / B70 / B65, and the iGPUs with it: Lunar Lake, Panther Lake, Arrow
 //   Lake H): the xe2_ switches, on for every GPU that offers XMX (discrete cards, one or the multi-GPU shards, and
 //   those iGPUs). Only discrete B60s / B70s have measured most of these defaults. ARC_XMX_TRY turns them on anywhere,

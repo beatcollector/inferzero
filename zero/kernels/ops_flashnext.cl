@@ -1274,6 +1274,101 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
 }
 
 
+// qsa_select over many work-groups (ARC_QSA_PAR), for a 1-8 token pass that sees many blocks: qsa_select has one
+// work-group a row, so one Xe core reads every score five times. Here each work-group takes gb blocks of the row.
+// qsa_par_hist, pass 0-3: the same radix passes, each group's counts added to the row's bins of that pass (hs
+// [R][5][256], zeroed by pass -1); a pass finds the prefix of the passes before it from their bins, as qsa_select's
+// scan does. Pass 4: each group's count of scores equal to the ntop-th largest. qsa_par_mask: the mask, each group's
+// rank among the equal scores from the groups before it. The same mask bit for bit. Every row sees more than ntop
+// blocks (the host's rule). grid (groups x 256, R), local (256, 1); at most 256 groups
+inline uint qsa_par_prefix(__global const uint* h, int passes, uint ntop, __local uint* sel, uint* rank) {
+  const int lid = get_local_id(0);
+  uint prefix = 0, k = ntop;
+  for (int p = 0; p < passes; ++p) {
+    const uint c = h[p * 256 + 255 - lid], incl = work_group_scan_inclusive_add(c), excl = incl - c;
+    if (excl < k && (incl >= k || lid == 255)) {
+      sel[0] = prefix | ((uint)(255 - lid) << (24 - 8 * p));
+      sel[1] = k - excl;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    prefix = sel[0];
+    k = sel[1];
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  *rank = k;
+  return prefix;
+}
+__kernel void qsa_par_hist(__global const float* sc, int lds, int r0, int pos0, int ntop, __global uint* hs, int gb,
+                           int pass) {
+  const int i = get_group_id(1), g = get_group_id(0), lid = get_local_id(0), nv = (pos0 + r0 + i + 1) / QR;
+  const int b0 = g * gb, b1 = min(nv, b0 + gb);
+  __global const uint* su = (__global const uint*)(sc + (size_t)i * lds);
+  __global uint* h = hs + (size_t)i * 5 * 256;
+  __local uint hist[256];
+  __local uint sel[2];
+  uint k;
+  if (pass < 0) {
+    h[g * 256 + lid] = 0;
+    return;
+  }
+  const uint prefix = qsa_par_prefix(h, pass, (uint)ntop, sel, &k);
+  if (pass == 4) {
+    uint eq = 0;
+    for (int b = b0 + lid; b < b1; b += 256) eq += qsa_key(su[b]) == prefix;
+    eq = work_group_reduce_add(eq);
+    if (lid == 0) h[4 * 256 + g] = eq;
+    return;
+  }
+  const int shift = 24 - 8 * pass;
+  const uint pmask = pass ? 0xffffffffu << (shift + 8) : 0u;
+  hist[lid] = 0;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  uint rb = 256, rn = 0;
+  for (int b = b0 + lid; b < b1; b += 256) {
+    const uint u = qsa_key(su[b]);
+    if ((u & pmask) != prefix) continue;
+    const uint bin = (u >> shift) & 255;
+    if (bin != rb) {
+      if (rn) atomic_add(&hist[rb], rn);
+      rb = bin, rn = 0;
+    }
+    ++rn;
+  }
+  if (rn) atomic_add(&hist[rb], rn);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (hist[lid]) atomic_add((volatile __global uint*)&h[pass * 256 + lid], hist[lid]);
+}
+#define QSA_PAR_W 64  // (a group's mask words at most: gb <= 2,048)
+__kernel void qsa_par_mask(__global const float* sc, int lds, int r0, int pos0, int ntop, __global const uint* hs,
+                           int gb, __global uint* mask, int qmw) {
+  const int i = get_group_id(1), g = get_group_id(0), lid = get_local_id(0), m = r0 + i, nv = (pos0 + m + 1) / QR;
+  const int g0 = g * gb, per = gb / 256, b0 = g0 + lid * per, b1 = min(nv, b0 + per);
+  __global const uint* su = (__global const uint*)(sc + (size_t)i * lds);
+  __global const uint* h = hs + (size_t)i * 5 * 256;
+  __local uint sel[2];
+  __local uint wd[QSA_PAR_W];
+  uint k;
+  const uint prefix = qsa_par_prefix(h, 4, (uint)ntop, sel, &k);
+  const uint ahead = work_group_reduce_add(lid < g ? h[4 * 256 + lid] : 0u);
+  if (lid < QSA_PAR_W) wd[lid] = 0;
+  uint eq = 0;
+  for (int b = b0; b < b1; ++b) eq += qsa_key(su[b]) == prefix;
+  uint before = ahead + work_group_scan_exclusive_add(eq);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  for (int b = b0; b < b1; ++b) {
+    const uint u = qsa_key(su[b]);
+    bool take = u > prefix;
+    if (u == prefix) { take = before < k; ++before; }
+#ifdef QSA_OWN
+    take = take || b == (pos0 + m) / QR;
+#endif
+    if (take) atomic_or(&wd[(b - g0) / 32], 1u << (b & 31));
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (lid < gb / 32 && g0 + lid * 32 < nv) mask[(size_t)m * qmw + g0 / 32 + lid] = wd[lid];
+}
+
+
 // ---- Flash Next mixers of a single-token pass, fused, with f32 activations (the prompt path quantizes them for the
 // int8 GEMMs). Weights in the Q8_0 GPU raw form: superblocks of 8 f16 scales + 256 int8 (272 bytes). HCK = HC * E.
 #ifndef HCK

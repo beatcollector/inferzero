@@ -339,7 +339,7 @@ calls do the matrix products, the experts and the attention, and the model's fil
 The older models are still moving to this design, so the code around it changes: rebase on `main` often. Where a
 shared part lacks something the model needs, ask on the issue before writing a separate version.
 
-Inkling 2 Mini is the most recent model added, and the example for the file's layout (`zero/engine_inkling.h`). Its
+Inkling 2 Mini is the example for the file's layout (`zero/engine_inkling.h`). Its
 attention kernels are its own; for a new model's attention, follow `zero/engine_qwen.h`.
 
 - **`zero/engine_<model>.h`:** the model's part of the Engine class, included inside the class body. Everything that
@@ -415,7 +415,7 @@ attention kernels are its own; for a new model's attention, follow `zero/engine_
    - the encoder against its f32 reference;
    - then the answer's KL with an image or a clip in the prompt;
    - several images per message, a long clip, a PDF;
-   - on Windows and Linux, on one GPU, and refused with a clear message on a split model, as for every model today.
+   - on Windows and Linux, on one GPU and on both kinds of split (`ARC_TP_SIM=1`), or refused there with a clear message.
 5. **Several GPUs:** `ARC_TP_SIM=1` with `--gpus 2 / 3 / 4` and `--split layer`, against one GPU. Then on real cards
    (a contributor's, if needed).
 6. **Every GPU kind** of 3.2: the KL and a `--bench-pp 4096 --n 128` line per kind, from contributors' cards

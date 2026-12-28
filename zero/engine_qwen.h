@@ -322,6 +322,33 @@
     const int n = (std::max(nv, 1) + 2047) / 2048 * 2048;
     return (uint64_t)n * 4 + 2048 <= slm ? n : 0;
   }
+  // qsa_select over many work-groups (ops_flashnext.cl qsa_par_hist / qsa_par_mask, the same mask) for a 1-8 token
+  // pass whose rows see at least this many blocks, where no list of seen tiles is written: ARC_QSA_PAR=1 (16,384), =N
+  // (N blocks); 0, the default: off
+  static int qsa_par_from() {
+    static const int e = getenv("ARC_QSA_PAR") ? atoi(getenv("ARC_QSA_PAR")) : 0;
+    return e == 1 ? 16384 : e;
+  }
+  cl_mem qsa_ph_ = nullptr;  // (its bins, [8 rows][5][256])
+  bool qsa_select_par(const std::string& defs, int R, int lds, int rr, int p0, int nt, int qmw, int QR) {
+    const int from = qsa_par_from(), lo = (p0 + rr + 1) / QR, hi = (p0 + rr + R) / QR, gb = 2048;
+    if (from <= 0 || !qsa_ph_ || R > 8 || lo <= nt || lo < from || hi > 256 * gb) return false;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+      zlog::eprintf("inferzero: ARC_QSA_PAR: the sparse attention's key selection over many work-groups\n");
+    size_t gws[2] = {(size_t)(hi + gb - 1) / gb * 256, (size_t)R}, lws[2] = {256, 1};
+    int g = gb;
+    for (int pass = -1; pass < 5; ++pass) {  // (-1: the bins to zero; a fill from the host would wait for the GPU)
+      cl_kernel k = kernel("ops", defs, "qsa_par_hist");
+      set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_ph_, g, pass);
+      size_t gz[2] = {5 * 256, (size_t)R};
+      run("qsa_select", k, 2, pass < 0 ? gz : gws, lws);
+    }
+    cl_kernel k = kernel("ops", defs, "qsa_par_mask");
+    set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_ph_, g, qsa_mask_, qmw);
+    run("qsa_select", k, 2, gws, lws);
+    return true;
+  }
   cl_mem qsa_kp(const Layer& L) const { return L.ix_kp ? L.ix_kp : L.ix_kb ? L.ix_kb : L.ix_kn; }
   // every QSA layer's tail as after the verification pass's first `rows` rows at position p0: from the tail before the
   // pass (restored by the caller) and the pass's own indexer rows (L.ixsv), the kernel the pass ran. Flash Next's
@@ -438,18 +465,20 @@
       {
         // (up to 8 rows: the seen tiles' list too, for the decode split, where its words a thread fit, QSA_LW)
         qsa_listed_ = T <= 8 && qsa_tl_ && attn_plan().qsl && (qmw + 255) / 256 <= 8 && QR <= 16 && 16 % QR == 0;
-        // (the scores in local memory, sized for the last row's blocks: QSA_SLMN, qsa_slm_words)
-        const int slmn = qsa_slm_words((p0 + rr + R) / QR);
-        const std::string sdefs = defs + (qsa_listed_ ? " -DQSA_LIST" : "") + (qsa_scan() ? " -DQSA_SCAN" : "") +
-                                  (slmn ? " -DQSA_SLMN=" + std::to_string(slmn) : std::string());
-        cl_kernel k = kernel("ops", sdefs, "qsa_select");
-        set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
-        if (qsa_listed_) {
-          int tls = qsa_tls(ctx);
-          set_args(k, 7, qsa_tl_, tls);
+        if (qsa_listed_ || T > 8 || !qsa_select_par(defs, R, lds, rr, p0, nt, qmw, QR)) {
+          // (the scores in local memory, sized for the last row's blocks: QSA_SLMN, qsa_slm_words)
+          const int slmn = qsa_slm_words((p0 + rr + R) / QR);
+          const std::string sdefs = defs + (qsa_listed_ ? " -DQSA_LIST" : "") + (qsa_scan() ? " -DQSA_SCAN" : "") +
+                                    (slmn ? " -DQSA_SLMN=" + std::to_string(slmn) : std::string());
+          cl_kernel k = kernel("ops", sdefs, "qsa_select");
+          set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
+          if (qsa_listed_) {
+            int tls = qsa_tls(ctx);
+            set_args(k, 7, qsa_tl_, tls);
+          }
+          size_t gws[2] = {256, (size_t)R}, lws[2] = {256, 1};
+          run("qsa_select", k, 2, gws, lws);
         }
-        size_t gws[2] = {256, (size_t)R}, lws[2] = {256, 1};
-        run("qsa_select", k, 2, gws, lws);
       }
       static const int dbg_qsa = getenv("ARC_DBG_QSA") ? atoi(getenv("ARC_DBG_QSA")) : -1;
       if (L.il == dbg_qsa && T > 1 && r0 + R == T) {  // (debug: scores and mask of the last row)
