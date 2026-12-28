@@ -252,6 +252,13 @@ OUT=$(bash "$root/zero-launcher.sh" --dspark nope --check 2>&1); rc=$?
   [[ "$c" == *"--dspark $own"* ]] && [[ "$e" != *"--dspark $drf"* ]] && [[ "$e" == *"--dspark /x/dspark-y.gguf"* ]] &&
   [[ "$d" == *--mtp* ]] && [[ "$d" != *--dspark* ]] && [ $r = 1 ] && [ $rc = 2 ] && [[ "$OUT" == *"--dspark: auto, off"* ]]
 ok $? "--dspark in the command (auto: $a | off: $b | file: $c | after --: $e | other model: $d, file refused $r, bad value $rc)"
+# (Spark-X2.6: a drafter file goes in as --dflash, off leaves --mtp out, auto is --mtp alone: the server finds it)
+MTP=1; DSPARK=$own; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; a="${CMD[*]}"
+DSPARK=auto; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; b="${CMD[*]}"
+DSPARK=off; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; c="${CMD[*]}"
+[[ "$a" == *"--dflash $own"* ]] && [[ "$a" != *--dspark* ]] && [[ "$b" == *--mtp* ]] && [[ "$b" != *--dflash* ]] &&
+  [[ "$c" != *--mtp* ]] && [[ "$c" != *--dflash* ]]
+ok $? "Spark-X's drafter (file: $a | auto: $b | off: $c)"
 # (the catalog's inkling by its key: the menu offers Off / DSpark; its drafter passed, left out with Off, no --mtp;
 #  Qwen4 by its key: --mtp and no --dspark)
 mk() { CMD=(); OUT=$( model_path() { printf '%s' "$MP"; }; run_server() { printf '%s' "${CMD[*]}"; }; best_auto() { :; }

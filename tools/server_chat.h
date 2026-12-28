@@ -738,7 +738,7 @@
                                                      : glim_ ? "<|eom|><|start|>assistant to=user<|message|>"
                                                      : chonk_ ? nemochonk::kThinkEnd
                                                      : q4_ || ds41_ || nemo_ || spark_ ? "</think>"
-                                                     : "\n</think>\n\n", true);
+                                                     : "\n</think>\n\n", true, true);
     bool in_think = co.enable_thinking;
     int think_n = 0;
     std::vector<int> forced;  // tokens to emit instead of sampling (budget-forced end of reasoning)
@@ -847,7 +847,7 @@
         const bool answering = tclose != std::string::npos;
         if (answering && force_tool_on) {
           force_tool_on = false;
-          forced = tok_.encode(force_tool, true);
+          forced = tok_.encode(force_tool, true, true);
         }
         if (!forced.empty()) {
           t = forced.front();

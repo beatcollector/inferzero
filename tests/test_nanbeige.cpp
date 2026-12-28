@@ -150,6 +150,9 @@ static void test_chat_template() {
     CHECK(p.find("<think>\nNeed set_light\n</think>\n\n<tool_call>") != std::string::npos,
           "tool turn keeps current-turn reasoning");
   }
+  CHECK(nanbeige::render(Json::parse(R"([{"role":"user","content":"Q"},)"
+                                     R"({"role":"assistant","reasoning":"Why","content":"A"}])"), Json(), ChatOptions())
+                .find("<think>\nWhy\n</think>\n\nA") != std::string::npos, "reasoning under its other name");
   // 5. OutputParser parses Nanbeige thinking + XML tool call output
   {
     Json tools = Json::parse(
@@ -249,6 +252,10 @@ static void test_spm_llama_tokenizer() {
     auto ids1 = tok.encode("abc", false);
     CHECK(ids1.size() == 2 && ids1[0] == id_sp_ab && ids1[1] == id_c, "plain text prepend_scheme=first + score merge");
     CHECK(tok.decode(ids1) == "abc", "decode strips synthetic leading space");
+
+    // 1b. Text that follows other text (the server's forced end of a reasoning): no space before it
+    auto ids1b = tok.encode("abc", false, true);
+    CHECK(ids1b.size() == 2 && ids1b[0] == id_ab && ids1b[1] == id_c, "no U+2581 in front of a text that goes on");
 
     // 2. Leading space does NOT double-prepend U+2581 under prepend_scheme="first"
     auto ids2 = tok.encode(" ab c", false);

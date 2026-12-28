@@ -12,9 +12,9 @@
 //   - a column group's 32 values in 2 block reads of 8 words: lane l gets word w of column l in component 2k and of
 //     column 8 + l in 2k + 1, as the layout interleaves them;
 //   - a token row's 64 bytes of a chunk in one block read of 2 words.
-// The arithmetic is gemm.cl's in its order, so its DP4a results bit for bit (checked at start, zero/engine_setup.h
-// w8x_check): integer sums, each DPAS's times its int8 scale, over a superblock; then one float step a superblock
-// (or, -DACT32, one for each 32 values and one a superblock).
+// The arithmetic is gemm.cl's in its order, so its DP4a results bit for bit (checked at start, w8x_same in
+// zero/gemm/strategies/w8_wide.h): integer sums, each DPAS's times its int8 scale, over a superblock; then one float
+// step a superblock (or, -DACT32, one for each 32 values and one a superblock).
 // -DW8X_DPASW: the split DPAS on a fused EU pair, as gemm_xw8.cl's XS_DPASW: sub-groups 2k and 2k + 1 of a work-group
 // (the same tokens, other columns) each read half of the token rows and the hardware exchanges the halves. Every DPAS
 // is reached by both. Emulated (-DTILE_EMU), the whole rows are read.
@@ -60,10 +60,20 @@
 //  word, ocloc 26.40 made it a 32 x 32 one, mul + mach: 458 instructions a chunk against 390)
 #define SBYTE(u, k) ((short)as_char4(u).s##k)
 #define UBYTE(u, k) ((short)as_uchar4(u).s##k)
+// the fused FFN's activation of the gate g: silu, or with -DFFN_GELU the exact gelu, as ops.cl's silu and gelu_erf
+#ifdef FFN_GELU
+#define FFN_ACT(g) (0.5f * (g) * (1.0f + erf((g) * 0.70710678118654752f)))
+#else
+#define FFN_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 #define EACH8(OP) OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7)
 
 #if defined(W8X_DPASW) && !defined(TILE_EMU)
+#ifdef cl_intel_subgroup_split_matrix_multiply_accumulate
 #pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#else  // (the Arc 140T / 130T: the driver does not list it, ocloc 26.40 builds it for arl-h once declared)
+int8 __attribute__((overloadable)) intel_sub_group_i8_i8_split_matrix_mad_k32(int4 a, int8 b, int8 acc);
+#endif
 #define W8X_ROWS 4
 typedef int4 w8x_a;
 #define W8X_MAD(a, b) intel_sub_group_i8_i8_split_matrix_mad_k32((a), (b), (int8)(0))
@@ -334,9 +344,9 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
         float v = ((float*)&res[t][h])[p];
         if (accumulate == 1) {
           v += as_float(ow[h]);
-        } else if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
+        } else if (accumulate == 2) {  // fused FFN: C holds the gate projection, v the up projection
           const float gt = as_float(ow[h]);
-          v *= gt / (1.0f + exp(-gt));
+          v *= FFN_ACT(gt);
         }
         ow[h] = as_uint(v);
       }

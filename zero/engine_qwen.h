@@ -658,7 +658,7 @@
     float_attention(L, d, T);
     const int a_out = act32_for(true), fused = 1;  // (o_'s rows quantized as they are)
     set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused);
-    run_rows_quant("attn_gate_quant", nq, T, Mp);
+    run_rows_quant("attn_gate_quant", k_swiglu_, nq, T, Mp);
     h8_last_K_ = -1;  // (new rows in aq_: an H8Share scope's rotation is no longer theirs)
     block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
   }

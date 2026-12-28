@@ -338,19 +338,36 @@ inline bool json_value(const std::string& ty, const std::string& val, Json& out)
   return false;
 }
 
+inline bool offers_tool(const Json& tools, const std::string& fn) {
+  if (!tools.is_array()) return false;
+  for (const Json& t : tools.items())
+    if ((t.has("function") ? t["function"] : t)["name"].str() == fn) return true;
+  return false;
+}
+// whether `start` can still become an offered tool's name
+inline bool starts_tool(const Json& tools, const std::string& start) {
+  if (!tools.is_array()) return false;
+  for (const Json& t : tools.items())
+    if ((t.has("function") ? t["function"] : t)["name"].str().compare(0, start.size(), start) == 0) return true;
+  return false;
+}
+
 // The function's name in a call's block ("<tool_call>" and what follows, its close cut off) and where its parameters
-// start; false: no name, or (whole false: the block may still grow) one that is not written to its end
-inline bool call_name(const std::string& block, const CallTags& g, bool whole, std::string& name, size_t& from) {
+// start; false: no name, or one that is not written to its end (closed: </tool_call> was read, which ends it too where
+// the format has no sign of its own after the name). A format without a tag before the name (g.func "") has no other
+// sign of a call than an offered tool's name: anything else after "<tool_call>" is prose
+inline bool call_name(const std::string& block, const CallTags& g, bool closed, const Json& tools, std::string& name,
+                      size_t& from) {
   const size_t f = block.find(g.func, 11);
   if (f == std::string::npos) return false;
   const size_t n0 = f + strlen(g.func);
   from = block.find(g.name_end, n0);
   if (from == std::string::npos) {
-    if (g.eat_name_end || !whole) return false;
+    if (g.eat_name_end || !closed) return false;
     from = block.size();  // (a call without parameters: its name ends with it)
   }
   name = trim(block.substr(n0, from - n0));
-  return g.eat_name_end || !name.empty();
+  return *g.func ? g.eat_name_end || !name.empty() : offers_tool(tools, name);
 }
 // The parameter whose tag starts at p: its name and where its value starts; false: not written that far
 inline bool call_param(const std::string& block, const CallTags& g, size_t p, std::string& key, size_t& value) {
@@ -377,7 +394,7 @@ inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Jso
     pos = end == std::string::npos ? text.size() : end + 12;
     ToolCall tc;
     size_t p = 0, vs = 0;
-    if (!call_name(block, g, true, tc.name, p)) continue;
+    if (!call_name(block, g, end != std::string::npos, tools, tc.name, p)) continue;
     std::string key;
     while ((p = block.find(g.param, p)) != std::string::npos) {
       if (!call_param(block, g, p, key, vs)) break;
@@ -591,7 +608,7 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
     if (!done) block.resize(hold_tags(block, 0, block.size(), {"</tool_call>"}));
     PartialToolCall tc;
     size_t p = 0, vs = 0;
-    if (!call_name(block, g, done, tc.name, p)) continue;
+    if (!call_name(block, g, end != std::string::npos, tools, tc.name, p)) continue;
     tc.done = done;
     tc.args = "{";
     std::string key;
@@ -642,13 +659,6 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
   return calls;
 }
 
-inline bool offers_tool(const Json& tools, const std::string& fn) {
-  if (!tools.is_array()) return false;
-  for (const Json& t : tools.items())
-    if ((t.has("function") ? t["function"] : t)["name"].str() == fn) return true;
-  return false;
-}
-
 // After the server closed a reasoning itself (the model stopped inside it, or the thinking budget ran out): whether a
 // stop the model draws now is refused, so that it goes on to its answer or call (#215, 2026-12-20: a stop right after
 // the close left the reply empty, which a harness shows as "Response interrupted"). Refused while the answer after the
@@ -678,7 +688,8 @@ inline size_t calls_at_end(const std::string& text, const Json& tools, bool fina
       if (may_become(p, func)) return true;
       if (text.compare(p, func.size(), func) != 0) return false;
       const size_t name = p + func.size(), ne = text.find(g.name_end, name);
-      if (ne == std::string::npos) return !final;
+      // (held back only while it can become a tool's name: reasoning that mentions "<tool_call>" goes on streaming)
+      if (ne == std::string::npos) return !final && starts_tool(tools, trim(text.substr(name)));
       if (!offers_tool(tools, trim(text.substr(name, ne - name)))) return false;
       const size_t end = text.find(close, ne);
       if (end == std::string::npos) return !final;

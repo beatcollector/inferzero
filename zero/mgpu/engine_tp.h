@@ -791,6 +791,11 @@ inline void Engine::tpo_chunk(int c) {
     o.pend[c] = nullptr;
   }
 }
+// (the FFN's sum of this chunk may still run: Nanbeige's norm between its two runs and the drafters' capture read x_
+//  before the chunk's next layer)
+inline void Engine::tpo_rows() {
+  if (tpo_ && tpo_->live) tpo_chunk(tpo_->chunk);
+}
 // (the sum thread given up on: the model faulted, so it is never freed while that thread may still use it, TpHold)
 inline void Engine::tpo_gave_up() {
   tp_->fault = true;
