@@ -95,6 +95,10 @@ That property is what every speed change is held to:
   The same greedy texts and drafts in every pair. The drafted passes were run on the author's NemoChonk branch, as main
   does not load that drafter yet. Lengths between 18,785 and 34,820 were not run. The iGPUs with 16-lane XMX take it by
   architecture, not timed there; off on the other kinds. GPU memory: 40 KB.
+  **The merged build (fabefabb) at its defaults** (catduckgnaf, the same five cards, model and 134,787-token prompt, 256
+  tokens, one run each): a plain token 36.4 ms by default against 46.0 with `ARC_QSA_PAR=0`, the reply 26.8 against 21.5
+  tokens/s, the prompt 1,934 both ways, the same text. A new build's first reply compiles its kernels: 32 tokens took
+  7.6 s once, about 1.2 s after that. Not run on main: drafted passes, several chats at once.
 
 - **2026-12-28, the layer split's prompt pipeline with chunks under 2,048 for dense weights decoded just in time,
   opt-in** (`ARC_PP_PIPE=1`, lact-lab, #337). Until now such a chunk left the pipeline out. The stages now hand over
