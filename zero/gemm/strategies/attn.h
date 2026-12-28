@@ -219,7 +219,7 @@ struct AttnSet {
   bool is(const gemm::AttnLayer& b) const {
     return a.nkv == b.nkv && a.hd == b.hd && a.v_is_k == b.v_is_k;
   }
-  cl_kernel prep = nullptr, gate = nullptr, q8 = nullptr, fx = nullptr;
+  cl_kernel prep = nullptr, gate = nullptr, gate_few = nullptr, q8 = nullptr, fx = nullptr;
   std::string q8_defs;
   int built_hpg = 0, fx_nt = 0, fx_nh = 0;
   bool q8x_on = false;
@@ -227,6 +227,7 @@ struct AttnSet {
 std::vector<AttnSet> attn_sets_;  // (one a geometry; empty where every layer has the model's)
 void attn_set_swap(AttnSet& s) {
   std::swap(k_attn_prep_, s.prep), std::swap(k_attn_gate_, s.gate), std::swap(k_attn_q8_, s.q8);
+  std::swap(k_attn_gate_few_, s.gate_few);
   std::swap(k_attn_fx_, s.fx), std::swap(attn_q8_defs_, s.q8_defs), std::swap(attn_built_hpg_, s.built_hpg);
   std::swap(fx_nt_, s.fx_nt), std::swap(fx_nh_, s.fx_nh), std::swap(attn_q8x_on_, s.q8x_on);
 }

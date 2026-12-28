@@ -20,6 +20,7 @@
     int E = 0, F = 0, nh = 0;  // (nh: this GPU's of a split)
     std::vector<Layer> layers;
     GpuWeight pre, post, head;
+    cl_kernel few = nullptr, post_few[2] = {}, post_quant[2] = {};  // (its width's norms: swap_norms)
     cl_mem norm = nullptr, in = nullptr, x = nullptr, h = nullptr;  // (in: [embedding | hidden state])
     std::unique_ptr<GgufFile> file;
   } kvd_d_;
@@ -27,6 +28,12 @@
   // (the models whose drafter is one of these; before the load, for the drafts a step)
   bool kvd_model() const { return hp.gemma4; }
 
+  // (the norms of a 1-8 row pass are built for one width, build_norm_few and post_norm_add: the drafter's own)
+  void swap_norms() {
+    std::swap(k_rmsnorm_few_, kvd_d_.few);
+    std::swap(k_post_few_, kvd_d_.post_few);
+    std::swap(k_post_quant_, kvd_d_.post_quant);
+  }
   struct KvdDims {
     Engine& e;
     int E, F, nh, n_ple;
@@ -43,8 +50,11 @@
       e.tp_ffn_whole_ = true;
       e.q2_off_ = true;  // (one int8 pass: a draft is checked by the model)
       e.x_ = e.kvd_d_.x, e.cur_T_ = 1;
+      e.swap_norms();
+      if (!e.k_rmsnorm_few_) e.build_norm_few();
     }
     ~KvdDims() {
+      e.swap_norms();
       e.hp.n_embd = E, e.hp.n_ff = F, e.hp.n_head = nh, e.hp.n_ple = n_ple;
       e.hp.softcap = cap, e.hp.moe = moe, e.hp.moe_beside_ffn = beside;
       e.q2_off_ = q2_off, e.tp_ffn_whole_ = ffn_whole, e.x_ = x, e.cur_T_ = T;

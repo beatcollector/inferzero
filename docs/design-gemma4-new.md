@@ -114,6 +114,13 @@ and a one-row product waits for memory, not for arithmetic. The file is found ne
 `--mtp-model`; one that does not fit is said in one line and the model runs without it. Counted from the code: 53 to
 61 launches a draft. Two drafts a step (three on the 26B), as before; to be measured again.
 
+**A token's folded norms** (`ARC_NORM_ONE`, main since 2026-12-28; not run on a GPU here yet): an output norm in one launch
+with the input norm after it. Gemma 4 needs four things of it: the layer's output scale (`-DPNA_SCALE` in the folded
+kernels too); with per-layer embeddings the next layer's norm only after their add (`ple_layer`), not after the FFN's; the
+drafter's own kernels, since they are built for one width (`KvdDims`); and a gate kernel a layer kind for short passes
+(`AttnSet`). The 26B's layers fold nothing: its experts run between the two norms. To check: the logits against
+`ARC_NORM_ONE=0`, bit for bit, with and without the drafter.
+
 **Images** (step 11's first part, branch `feat/gemma4-images`, untested on a GPU): the two encoders of
 `zero/vision_gemma4.h` on the shared encoder. The ViT of the 26B, 31B, E2B and E4B is a layer the shared code describes
 (`Encoder::Desc::sandwich`: a norm on both sides of each block, a gated FFN, the small models' clamp ranges): q, k and v
