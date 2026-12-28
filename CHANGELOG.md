@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`transcribez --out` takes a folder with a dot in its name** (`meeting.12-28`): with one input and one format it was
+  read as a file name. A name ending in a transcript format (`talk.srt`) is still the file to write.
 - **Qwen4 prompts in Balanced and Precise are a little faster on the A-series.** Expert groups with few tokens skip the
   empty half of their work. An A770, a 4K prompt in Balanced: UD-IQ4_XS +0.8 %, UD-IQ2_XXS +1.4 %. The answers are the
   same. Precise and the Arc 140T and 130T use it too, without a timing there yet.

@@ -88,7 +88,8 @@ void usage() {
           "  --format <list>             json, fw, captions, verbose_json, srt, vtt, sbv, srv3, ass, ttml, txt, md, csv,\n"
           "                              tsv (default json,srt,txt)\n"
           "  --max-chars N --max-lines N --max-cue-s S   subtitle cues (42, 2, 7); --word-cues: one word per cue\n"
-          "  --out <folder | file>       default %%USERPROFILE%%\\.inferzero\\transcripts (a file name: one input, one format)\n"
+          "  --out <folder | file>       default %%USERPROFILE%%\\.inferzero\\transcripts (one input and one --format:\n"
+          "                              a name ending in .srt, .txt, ... is the file to write)\n"
           "  --progress                  progress and segments as JSON lines on stdout (default: a bar on stderr)\n"
           "  --dump-encoder <f> --dump-logits <f>   the first window's encoder output / greedy logits (checks)\n");
 }
@@ -248,19 +249,25 @@ int main(int argc, char** argv) {
         });
         const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - tf).count();
         if (!json_progress) zlog::eprintf("\n");
+        auto low = [](std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; };
         // outputs: --out a folder (or nothing: the transcripts folder) -> <stem><ext>; a file name (one input, one format)
         fs::path dir = out.empty() ? fs::path(app_dir()) / "transcripts" : fs::path(out);
-        const bool to_file = !out.empty() && dir.has_extension() && files.size() == 1 && fmts.size() == 1;
+        // (a file name ends in a transcript format's extension; "meeting.12-28" is a folder, and so is one that is there)
+        auto ext_of = [&](const std::string& fm) {
+          return std::find_if(formats().begin(), formats().end(), [&](const Format& x) { return fm == x.name; })->ext;
+        };
+        const bool named = std::any_of(formats().begin(), formats().end(), [&](const Format& x) {
+          return low(dir.extension().string()) == fs::path(std::string("x") + x.ext).extension().string();
+        });
+        const bool to_file = named && files.size() == 1 && fmts.size() == 1 && !fs::is_directory(dir);
         if (!to_file) fs::create_directories(dir);
         // (two inputs of one name, talk.mp4 and talk.wav: named with their extension, talk.mp4.srt, not one over the other)
-        auto low = [](std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; };
         const bool twin = std::count_if(files.begin(), files.end(), [&](const fs::path& g) {
                             return low(g.stem().string()) == low(f.stem().string());
                           }) > 1;
         const std::string base = twin ? f.filename().string() : f.stem().string();
         for (const std::string& fm : fmts) {
-          const auto it = std::find_if(formats().begin(), formats().end(), [&](const Format& x) { return fm == x.name; });
-          const fs::path dst = to_file ? dir : dir / (base + it->ext);
+          const fs::path dst = to_file ? dir : dir / (base + ext_of(fm));
           std::ofstream o(dst, std::ios::binary);
           o << render(fm, r, co, f.stem().string(), opt.task);
           if (!o) throw std::runtime_error("cannot write " + dst.string());

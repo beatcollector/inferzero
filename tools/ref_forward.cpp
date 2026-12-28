@@ -1813,7 +1813,16 @@ int main(int argc, char** argv) {
     }
     std::stringstream ss(ids);
     std::string s;
-    while (std::getline(ss, s, ',')) toks.push_back(std::stoi(s));
+    try {
+      while (std::getline(ss, s, ',')) toks.push_back(std::stoi(s));
+    } catch (const std::exception&) {  // (stoi's own message is only "stoi")
+      zlog::eprintf("ref_forward: \"%s\" is not a token id (token %zu of %s)\n", s.c_str(), toks.size() + 1, argv[2]);
+      return 1;
+    }
+    if (toks.empty()) {
+      zlog::eprintf("ref_forward: no token ids in %s\n", argv[2]);
+      return 1;
+    }
   }
   const int T = (int)toks.size();
   const int nl = hp("block_count") - hp("nextn_predict_layers", 0), E = hp("embedding_length");
