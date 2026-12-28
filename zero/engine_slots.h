@@ -806,7 +806,9 @@
         run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
       }
     }
-    if (dfl_ && !dfl_acc_.empty()) {  // (a tensor split's other shards hold no accumulator)
+    // (a tensor split's other shards hold no accumulator; a layer split's earlier stages pass theirs on after the pass,
+    //  dfl_hand_out, and keep no waiting rows: the last stage alone has the rings that take them)
+    if (dfl_ && pp_last() && !dfl_acc_.empty()) {
       const size_t E4 = (size_t)hp.n_embd * 4;
       CL_CHECK(clEnqueueCopyBuffer(cl_.queue, dfl_acc_[0], dfl_vrows_, (size_t)row * E4, (size_t)h.dfl_pend * E4, E4, 0,
                                    nullptr, nullptr));
