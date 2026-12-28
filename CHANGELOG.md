@@ -25,9 +25,10 @@
 - **Prompt attention about 4 % faster on Meteor Lake iGPUs** (Core Ultra 100). Each step now prepares the next keys and
   values in a second buffer, so it waits once, not twice. The answers are the same. A 16K prompt
   on Qwen3.5 4B takes 0.7 % less time; at 4K the gain is too small to see.
-- **`ARC_QSA_PAR=1` (opt-in): long chats with NemoChonk generate faster** (catduckgnaf, PR #336). Choosing which
-  earlier tokens to look at ran on one core of the card; now it runs on all of them. After 135K tokens, four B50s and a
-  B60: 21.1 -> 25.7 tokens/s. The answers are the same. It starts at 16,384 tokens, below which it does not pay.
+- **Long chats with NemoChonk generate faster on the B-series** (catduckgnaf, PRs #336 and #339). Choosing which
+  earlier tokens to look at ran on one core of the card; now it runs on all of them, from 32,768 tokens on, below which
+  it hardly pays. Four B50s and a B60: after 135K tokens 21.1 -> 25.7 tokens/s, after 35K about 2 % more. The answers
+  are the same. The iGPUs with 16-lane XMX (Arc 140V, B390) take it too, not timed there. `ARC_QSA_PAR=0` turns it off.
 - **NemoChonk generates about 5 % faster on the B-series** (catduckgnaf, PR #335): four B50s and a B60 27.7 -> 29.2
   tokens/s without a drafter. The step that reads its three streams adds up a row's squares once, not once in every
   sub-group. The iGPUs with 16-lane XMX (Arc 140V, B390) take it too, not timed there.

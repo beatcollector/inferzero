@@ -103,6 +103,20 @@ That property is what every speed change is held to:
     `--attn-f32`, 1 GiB of weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs; the drafts before and
     after the shared passes the same.
   - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
+- **2026-12-28, the key selection over many work-groups is the B-series' default from 32,768 blocks**
+  (`GpuDefaults::qsa_par_from`, `ARC_QSA_PAR`; catduckgnaf, #339; opt-in from 16,384 before, the entry of #336 below).
+  Four Pro B50s and a Pro B60, NemoChonk UD-Q4_K_XL (a block a token), `--split layer`, driver 26.44.40734.8, off / on /
+  on / off, 256 tokens, ms:
+
+  | Prompt | A plain token, off | on | A drafted pass, off | on |
+  |---|---:|---:|---:|---:|
+  | 18,785 tokens | 36.2 / 36.1 | 35.9 / 35.8 | 45.1 / 45.6 | 45.7 / 45.8 |
+  | 34,820 tokens | 36.7 / 36.9 | 36.1 / 36.1 | 46.7 / 46.8 | 45.6 / 45.5 |
+  | 134,787 tokens (#336) | 46.6 / 46.6 | 37.9 / 38.0 | 57.1 (one run) | 52.4 (one run) |
+
+  The same greedy texts and drafts in every pair. The drafted passes were run on the author's NemoChonk branch, as main
+  does not load that drafter yet. Lengths between 18,785 and 34,820 were not run. The iGPUs with 16-lane XMX take it by
+  architecture, not timed there; off on the other kinds. GPU memory: 40 KB.
 
 - **2026-12-28, the layer split's prompt pipeline with chunks under 2,048 for dense weights decoded just in time,
   opt-in** (`ARC_PP_PIPE=1`, lact-lab, #337). Until now such a chunk left the pipeline out. The stages now hand over
