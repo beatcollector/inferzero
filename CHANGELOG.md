@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **NemoChonk with its drafter generates about 5 % faster on code and 2-3 % on prose** (measured by catduckgnaf, #283).
+  A further token is drafted only where the drafter gives the last one a probability of 0.9; it was 0.5, still the
+  default of the other models. A B60 and four B50s, one chat: code 62.7 -> 65.6-65.9 tokens/s, prose 50.6-51.0 ->
+  51.9-52.2. The texts are the same at any value, and `--mtp-min-p` sets another.
 - **NemoChonk keeps its speed after the first picture on a nearly full card** (catduckgnaf, #283). The memory kept free
   for the image encoder was 1.4 GiB too small. The first picture took the rest from the expert cache, which stayed smaller:
   a 60K prompt then ran at 540 tokens/s, not about 2,078. The whole encoder is counted at the start now, on the card

@@ -14,7 +14,7 @@ GGUF architecture `nemochonk`; the graph is llama.cpp's `src/models/nemochonk.cp
 | 32 recurrent layers | a DeltaNet with three updates a token, 24 heads | `zero/engine_qwen.h` `layer_gdn` |
 | 8 attention layers | 16 q heads on one kv head of 256, no positions; past 2,048 tokens its trained top 2,048 keys | `layer_attn` |
 | 28 expert layers | 512 experts, 10 a token, in a 768-wide latent space, no gate matrix, a shared expert beside them | `zero/engine_moe.h` |
-| Drafter | a file of its own (`mtp-*.gguf`), one layer, up to 3 drafts | `zero/engine_drafters.h` |
+| Drafter | a file of its own (`mtp-*.gguf`), one layer, up to 3 drafts, a further one only from 0.9 on (`--mtp-min-p`) | `zero/engine_drafters.h` |
 | Images | Pixtral's encoder (`mmproj-*.gguf`), one token per 28 x 28 pixels, a break after each row | `zero/vision_pixtral.h` |
 
 ## What runs

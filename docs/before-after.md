@@ -81,6 +81,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-28, NemoChonk drafts further only from a probability of 0.9** (`Hparams::mtp_min_p`; 0.5 before, still the
+  other models' default; `--mtp-min-p` sets it by hand). A draft that is refused costs its row in the check, and a
+  pass here is long. Measured by catduckgnaf (#283) with the option, on a B60 and four B50s, UD-Q4_K_XL, a layer
+  split, the server with one chat, 3 drafts a step, two runs each, tok/s:
+
+  | | 0.5 (before) | 0.9 (after) |
+  |---|---|---|
+  | Code | 62.7 / 62.8 | 65.6 / 65.9 |
+  | Prose | 50.6 / 51.0 | 51.9 / 52.2 |
+  | A file returned with changes | 80 | 81 |
+
+  The texts are equal. The B580 and the A770 are not measured.
+
 - **2026-12-28, the key selection over many work-groups is the B-series' default from 32,768 blocks**
   (`GpuDefaults::qsa_par_from`, `ARC_QSA_PAR`; catduckgnaf, #339; opt-in from 16,384 before, the entry of #336 below).
   Four Pro B50s and a Pro B60, NemoChonk UD-Q4_K_XL (a block a token), `--split layer`, driver 26.44.40734.8, off / on /
