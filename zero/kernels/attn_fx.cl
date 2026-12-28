@@ -156,14 +156,9 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     int8 a0 = (int8)0, a1 = (int8)0;
 #pragma unroll
     for (int kb = 0; kb < FX_KB; ++kb) {
-#ifndef FX_ABL_QK  // (ablations, timing only, wrong results; ARC_ATTN_FX=2 skips the start-up check)
       const short8 qk = FX_QA(kb);
       a0 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
       a1 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
-#else
-      a0 ^= as_int8(intel_sub_group_block_read8(kp0 + kb * 128)) ^ convert_int8(FX_QA(kb));
-      a1 ^= as_int8(intel_sub_group_block_read8(kp1 + kb * 128));
-#endif
     }
     const float ks0 = ksc[o0 * 16 + lane], ks1 = ksc[o1 * 16 + lane];
     float8 s0 = convert_float8(a0) * qsv * ks0, s1 = convert_float8(a1) * qsv * ks1;
@@ -214,21 +209,9 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
 #endif
 #pragma unroll
     for (int i = 0; i < FX_DG; ++i) {
-#if defined(FX_ABL_PV)  // (no V loads, no DPAS, no update)
-      o[i] += ps;
-#else
       const uint4 v0 = FX_VLD(vp0, 16 * i + lane), v1 = FX_VLD(vp1, 16 * i + lane);
-#if defined(FX_ABL_PVD)  // (the loads, no DPAS)
-      const int8 acc = as_int8((uint8)(v0, v1)) ^ convert_int8(pa);
-#else
       const int8 acc = tile_u8_r8(pa, as_int8((uint8)(v0, v1)), (int8)0);
-#endif
-#if defined(FX_ABL_UPD)  // (no rescale or float update)
-      o[i] += as_float8(acc);
-#else
       o[i] = fma(o[i], corr, convert_float8(acc) * ps);
-#endif
-#endif
     }
   }
 

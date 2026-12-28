@@ -20,7 +20,7 @@ struct AheadRow {
   long day = 0;                   // (the last day it was made, since 1970)
 };
 std::map<std::string, AheadRow> ahead_;  // (by the row's text without its day)
-std::string ahead_stamp_;                // (the sources' and the driver's hash)
+std::string ahead_stamp_;                // (the hash of the sources, the driver and its compiler)
 bool ahead_on_ = false, ahead_dirty_ = false, ahead_warm_ = false;
 
 static long ahead_today() {
@@ -45,19 +45,10 @@ std::filesystem::path ahead_marker() const {
   std::filesystem::path p = ahead_path();
   return p.replace_extension(".busy");
 }
-// every kernel file's bytes and the driver, hashed: another value is an update
+std::string kernels_sum_;  // (the kernel files this engine reads, src/kernels_sum.h; set in build_kernels)
+// the kernel files, the driver, its compiler and that one's settings, hashed: another value is an update
 std::string ahead_stamp() const {
-  std::vector<std::filesystem::path> files;
-  std::error_code ec;
-  for (std::filesystem::recursive_directory_iterator it(opt.kernel_dir, ec), end; !ec && it != end; it.increment(ec))
-    if (it->path().extension() == ".cl") files.push_back(it->path());
-  std::sort(files.begin(), files.end());
-  std::string all = cl_.device_id;
-  for (const auto& p : files) {
-    std::ifstream f(p, std::ios::binary);
-    all.append(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-  }
-  return ahead_hex(all);
+  return state_build_key(cl_.device_id, cl_.compiler_id, cl_.compiler_env, kernels_sum_);
 }
 static int ahead_threads() {
   if (const char* e = getenv("ARC_KERNEL_THREADS")) return std::clamp(atoi(e), 1, 64);
@@ -127,13 +118,12 @@ void compile_ahead() {
           path = cl_.bin_path(src, opts);
           have = !taken.insert(path.string()).second;
         }
-        std::error_code ec;
-        if (!have && !std::filesystem::exists(path, ec)) {
+        if (!have && cl_.load_bin(path, src, opts).empty()) {
           const ClRt::BuildBeat beat;
           cl_int err = 0;
           std::string log;
           const std::vector<uint8_t> bin = cl_.compile_native(src, opts, err, log);
-          if (err == 0 && !bin.empty()) cl_.save_bin(path, bin), ++made;
+          if (err == 0 && !bin.empty()) cl_.save_bin(path, bin, src, opts), ++made;
           else ++failed;
         }
       } catch (const std::exception&) {  // (a kernel file or a block of one that is gone: a row of an older version)

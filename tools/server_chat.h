@@ -324,10 +324,26 @@
     const bool lost_segment = lost_.has(P);
     prompt_plan::Grid grid;  // (the prompt checkpoints' places, set for each stage after the system prompt, below)
     size_t ckpt_from = 0;    // (the first one's distance counts from here: the system prompt's end)
+    auto jit_slot_piece = [&] { return std::max<size_t>(eng_.max_chunk, 8192); };
+    // ARC_PROMPT_CALL=N: calls of N tokens (a part of jit_slot_piece) while others generate, so they wait less (0: not
+    // set, or left out)
+    auto prompt_call = [&]() -> size_t {
+      static const int n = getenv("ARC_PROMPT_CALL") ? atoi(getenv("ARC_PROMPT_CALL")) : 0;
+      if (n <= 0) return 0;
+      if (n >= eng_.max_chunk && n % eng_.max_chunk == 0 && jit_slot_piece() % n == 0) return (size_t)n;
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_WRN("inferzero: ARC_PROMPT_CALL=%d left out: not a multiple of the chunk (%d) that divides %zu\n", n,
+                eng_.max_chunk, jit_slot_piece());
+      return 0;
+    };
+    // (beside others with ARC_PROMPT_CALL: the layer split's pipeline in calls of that length, not one chunk, which it
+    // runs serially)
     auto call_tokens = [&]() -> size_t {
       if (lost_segment) return eng_.max_chunk;
       for (int k = 0; k < (int)slots_.size(); ++k)
-        if (k != my_slot && slots_[k].busy) return eng_.max_chunk;
+        if (k != my_slot && slots_[k].busy)
+          return std::max<size_t>(eng_.max_chunk, std::min(prompt_call(), eng_.pp_pipe_seg()));
       return std::max<size_t>(eng_.prompt_seg(), eng_.pp_pipe_seg());
     };
     // the checkpoints of the next call, known before it runs: which stay with the new ones beside them, and the ones
@@ -360,16 +376,8 @@
       if (grid.at(at) && ckpt_kept((int)at)) eng_.ckpt_take();
     };
     const bool jit = !eng_.w8_resident && !eng_.w8_jit_chunked;  // (just-in-time weights, layer by layer)
-    auto jit_slot_piece = [&] { return std::max<size_t>(eng_.max_chunk, 8192); };
-    // ARC_PROMPT_CALL=N: calls of N tokens (a part of jit_slot_piece) while others generate, so they wait less
     auto jit_call = [&]() -> size_t {
-      static const int n = getenv("ARC_PROMPT_CALL") ? atoi(getenv("ARC_PROMPT_CALL")) : 0;
-      const bool fits = n >= eng_.max_chunk && n % eng_.max_chunk == 0 && jit_slot_piece() % n == 0;
-      static std::atomic<bool> said{false};
-      if (n > 0 && !fits && !said.exchange(true))
-        LOG_WRN("inferzero: ARC_PROMPT_CALL=%d left out: not a multiple of the chunk (%d) that divides %zu\n", n,
-                eng_.max_chunk, jit_slot_piece());
-      if (n > 0 && fits && gen_active_ > 0) return (size_t)n;
+      if (const size_t n = prompt_call(); n > 0 && gen_active_ > 0) return n;
       // (after shorter calls: up to the next checkpoint's place first)
       return jit_slot_piece() - (grid.step != 0 ? (done - grid.base) % jit_slot_piece() : 0);
     };
@@ -388,7 +396,11 @@
             prompt_turn();
             const size_t base = done;
             prompt_plan::Piece pc;
-            const size_t pipe_seg = (lost_segment || slots_.size() > 1) ? 0 : eng_.pp_pipe_seg();
+            // (another conversation answers or waits: shorter calls (ARC_PROMPT_CALL), its steps in between)
+            bool others = false;
+            for (int k = 0; k < (int)slots_.size(); ++k) others = others || (k != my_slot && slots_[k].busy);
+            const size_t pipe_all = lost_segment ? 0 : eng_.pp_pipe_seg();
+            const size_t pipe_seg = others ? std::min(pipe_all, jit_call()) : pipe_all;
             if (pipe_seg > 0) {
               pc.to = std::min(upto, done + pipe_seg);
               if (grid.step > 0) {
@@ -1179,7 +1191,9 @@
       send_tool_deltas(text, true);
     }
     const auto calls = parser.tool_calls(text);
-    if (!calls.empty()) finish = "tool_calls";
+    // (an answer that ran out of tokens says "length", its last call may be cut: a client ran it without the
+    //  arguments that were still to come)
+    if (!calls.empty() && finish == "stop") finish = "tool_calls";
     // ARC_LOG_TOOLCALLS=file: every answer that writes a tool call, raw text and parsed calls (to see what a model
     // wrote when a call fails), one JSON line each
     if (const char* lf = getenv("ARC_LOG_TOOLCALLS")) {

@@ -99,6 +99,17 @@ Copy-Item $omp $bin
 @("inferzero $version kit (built $(Get-Date -Format 'yyyy-MM-dd HH:mm'), commit $commit)",
   "Unpack over the inferzero $version folder: the testers' tools in bin\, the sources, the tests and bench\.") |
   Set-Content (Join-Path $kitBin "KIT.txt") -Encoding utf8
+# the programs belong to the package's kernel files (-NoBuild takes them as they are; an untracked .cl is in a build's
+# sum and not in the package): else every user of it would get the warning of src\kernels_sum.h
+. (Join-Path $PSScriptRoot "kernels-sum.ps1")
+$sum = Get-KernelsSum (Join-Path $stage "zero\kernels")
+foreach ($e in "runz", "serverz") {
+  $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $bin "$e.exe")))
+  if (-not $sum -or -not $text.Contains("inferzero-kernels:k$sum")) {
+    throw ("bin\$e.exe was not built with the package's zero\kernels (sum $sum): build it again, " +
+           "with no untracked .cl there")
+  }
+}
 # every file in exactly one of the two: the tracked files and the exes, nothing lost, nothing twice
 $rel = { param($dir)
   @(Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.FullName.Substring($dir.Length + 1).Replace("\", "/") }) }

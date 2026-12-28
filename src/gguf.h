@@ -29,6 +29,7 @@ enum GgmlType : uint32_t {
   // Unsloth's llama.cpp fork for DeepSeek-V4.1 (its Engram table): 32 E4M3 (fn) values sharing one E8M0 scale, 33
   // bytes. Upstream ggml gives 43 to plain F8_E4M3 (1 byte a value, no scale), which no model this engine runs uses.
   GGML_MXFP8 = 43,
+  GGML_Q1_0 = 41,  // blocks of 128: f16 scale + 1 bit a value, +d (1) or -d (0)
   GGML_Q2_0 = 42,  // blocks of 64: f16 scale + 2-bit codes, value (q - 1) * d (Qwen3.8 Flash Next down projections)
 };
 
@@ -52,7 +53,7 @@ inline const char* ggml_type_name(uint32_t t) {
     case GGML_IQ2_XXS: return "IQ2_XXS"; case GGML_IQ2_XS: return "IQ2_XS"; case GGML_IQ3_XXS: return "IQ3_XXS";
     case GGML_IQ1_S: return "IQ1_S"; case GGML_IQ3_S: return "IQ3_S"; case GGML_IQ2_S: return "IQ2_S"; case GGML_IQ1_M: return "IQ1_M";
     case GGML_MXFP4: return "MXFP4"; case GGML_MXFP8: return "MXFP8"; case GGML_Q2_0: return "Q2_0";
-    case GGML_NVFP4: return "NVFP4";
+    case GGML_NVFP4: return "NVFP4"; case GGML_Q1_0: return "Q1_0";
     case GGML_Q8_1: return "Q8_1"; case GGML_Q8_K: return "Q8_K"; case GGML_TQ1_0: return "TQ1_0"; case GGML_TQ2_0: return "TQ2_0";
     default: return "?";
   }
@@ -88,6 +89,7 @@ inline void ggml_block_info(uint32_t t, int& blk, int& bytes) {
     case GGML_NVFP4: blk = 64; bytes = 36; return;
     case GGML_MXFP8: blk = 32; bytes = 33; return;
     case GGML_Q2_0: blk = 64; bytes = 18; return;
+    case GGML_Q1_0: blk = 128; bytes = 18; return;
     // (known so a file holding them opens; Q8_1 decodes on the CPU at load, Q8_K / TQ1_0 / TQ2_0 are named in the error
     //  when a weight of theirs is used: QUEUE Q2 / Q4, 2026-11-21)
     case GGML_Q8_1: blk = 32; bytes = 36; return;

@@ -582,6 +582,44 @@
   uint64_t expert_beside_bytes(const XCache& x) const {
     return (stage_on_card() ? x.stage_bytes : 0) + (uint64_t)(0.1 * 1073741824.0);
   }
+  // the cache's size is the engine's own choice (no --expert-cache-gb / -pct, no ARC_XCACHE_GB)
+  bool cache_auto() const {
+    return !(opt.expert_cache_gb > 0) && !(opt.expert_cache_pct > 0) && !getenv("ARC_XCACHE_GB");
+  }
+  // What the engine holds beyond the budget Windows gives an iGPU, read once the cache is filled, goes back out of the
+  // automatic cache, a piece (up to 1 GiB) at a time: the budget at the cache's sizing (expert_cache_want) was read
+  // with the RAM the cache then took still free. The budget is read again after each piece, as it rises with the RAM
+  // given back. Never below what the cache needs at least (XCache::shrink refuses), and never a size given by hand:
+  // past the budget those get the warning alone. (--ctx auto and --plan-for plan by the GPU share, which does not move
+  // with what else is open: the context stays the planned one, and only the cache gives way here)
+  // (counted on the safe side: the staging is in "beside" although it is allocated by now, a few hundred MiB, and so
+  //  are encoders already loaded, in the reserve and in what is held. lm_late_step's order of a long prompt, by layers
+  //  or by chunks, was chosen with the size before this and stays: it moves speed only)
+  void cache_to_budget() {
+    uint64_t b = 0, u = 0;
+    if (!igpu_budget(b, u, true)) return;
+    const double GiB = 1073741824.0;
+    const uint64_t beside = expert_beside_bytes(*xc_) + snapshot_bytes() * std::max(opt.slots, 1) + opt.stream_reserve +
+                            (uint64_t)driver_slack();
+    const uint64_t b0 = b, held0 = std::max<uint64_t>(u, zrt::D().device_bytes), c0 = xc_->cache_bytes;
+    // (what went back counted here: Windows' figure of the use can lag behind a free, and each piece would then look
+    //  as if nothing had been given)
+    const auto room = [&] { return igpu::budget_room(b, held0 - (c0 - xc_->cache_bytes), beside); };
+    while (cache_auto() && room() < 0 && xc_->shrink(true)) {
+      uint64_t now = 0;
+      if (igpu_budget(now, u, true)) b = now;
+    }
+    if (xc_->cache_bytes < c0) {
+      gpu_bytes -= c0 - xc_->cache_bytes;
+      zlog::eprintf("inferzero: expert cache %.2f -> %.2f GiB: Windows lets this process keep %.2f GiB on the "
+                    "integrated GPU now, the engine held %.2f and needs %.2f beside it (ARC_WDDM_BUDGET=0: not "
+                    "checked)\n", c0 / GiB, xc_->cache_bytes / GiB, b0 / GiB, held0 / GiB, beside / GiB);
+    }
+    if (room() < 0)
+      LOG_WRN("inferzero: the model holds %.2f GiB more than Windows lets the integrated GPU keep now: launches may "
+              "run out of memory. Close other programs, or take a smaller %s\n", -room() / GiB,
+              cache_auto() ? "--ctx" : "expert cache (its size was set by hand)");
+  }
   // the expert cache's bytes with what is allocated now (say: its lines on stderr)
   uint64_t expert_cache_want(bool say, const XCache& x) {
     const double GiB = 1073741824.0;
@@ -597,6 +635,8 @@
     } else if (env_gb) {
       want = (uint64_t)(atof(env_gb) * GiB);
     } else {
+      // (since 2026-12-27 an iGPU's automatic cache is also held to what Windows lets the process keep at that moment
+      //  (the user's word; igpu_budget); the share stays theirs to set, and so does a cache size given by hand)
       // the whole process (weights, buffers, transient area, cache) within the GPU share Windows gives the iGPU, less
       // driver_slack() for the driver: the share is the user's setting, the rest of the RAM what they leave to Windows
       // (the user's rule since 2026-10-22; before: also RAM - a 14 GB Windows reserve, which held a 20.4 GiB share to
@@ -640,6 +680,19 @@
                  wu / GiB, wddm_name_.c_str(), room / GiB);
         wnote = s;
         want = std::min(want, room);
+      } else if (igpu_budget(wb, wu, false)) {
+        // (held: the engine's own count, which drops the moment a model is unloaded. Windows' figure can still hold the
+        //  model before this one for a while, and a cache made too small for it would not grow back; it is asked once
+        //  the cache is filled, cache_to_budget)
+        const uint64_t held = std::max<uint64_t>(zrt::D().device_bytes, gpu_bytes);
+        const int64_t r = igpu::budget_room(wb, held, used - gpu_bytes + slack);
+        const uint64_t room = r > 0 ? (uint64_t)r : 0;
+        if (room < want) {
+          char s[200];
+          snprintf(s, sizeof s, "; Windows budget now %.2f GiB: the cache at most %.2f GiB", wb / GiB, room / GiB);
+          wnote = s;
+          want = room;
+        }
       }
       if (say)
         zlog::eprintf("inferzero: memory limit %.2f GiB (GPU share %.2f - %.1f for the driver), model + buffers %.2f GiB%s\n",
@@ -764,6 +817,7 @@
     }
     xc_->st.plain.open();
     tier_fit_free_ram();
+    cache_to_budget();  // (an iGPU on Windows: before the lines below, which say what is left)
     zrt::print_memory();
     // (where the staging counts: a discrete card's in host memory, beside the cache; ARC_XSTAGE_VRAM=1 on the card's)
     const char* stage_at = zrt::integrated()  ? ""

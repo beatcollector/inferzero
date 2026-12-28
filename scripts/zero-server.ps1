@@ -112,10 +112,13 @@ param(
   # with the options given; the models from a saved serverz --list-models and the cards from a saved --list-gpus --json
   [string]$PlanGpus = "",
   [string]$PlanModels = "",
-  [string]$PlanCards = ""
+  [string]$PlanCards = "",
+  [switch]$Defaults       # restart: every option back to its default but those given now (scripts\restart-options.ps1)
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "modes.ps1")
+. (Join-Path $PSScriptRoot "restart-options.ps1")
+if ($Defaults -and $Action -ne "restart") { throw "-Defaults is for zero-server restart" }
 if ($PlanGpus) { $DryRun = $true; $Gpus = 1; $PSBoundParameters["Gpus"] = 1 }  # (each choice says its own cards)
 # (an option this script does not have went to $args and was ignored: "-Whispr on" started the server without
 #  speech. Now it stops, with the option meant: one dash or two, any case, the closest name)
@@ -546,7 +549,8 @@ zero-server: the inferzero server in the background (port $Port), for Pi, the we
 clients. Options take one dash or two, any case.
 
   zero-server start [-Model <shortcut|id|file>] [options]   start, or switch the model; waits until ready
-  zero-server restart [options]     restart with other options          zero-server stop      stop, free the GPU memory
+  zero-server restart [options]     restart with the same options, those given now win (-Defaults: only those)
+  zero-server stop                  stop, free the GPU memory
   zero-server status [-Json]        what runs, its command line         zero-server list      the models on this PC
   zero-server logs [-Follow]        the server's log                    zero-server doctor    a check to paste into a bug report
   zero-server model-dirs [-Add D] [-Remove D]   the folders searched for models (with the Hugging Face cache)
@@ -566,7 +570,8 @@ Common options for start / restart:
   -Npu on|off        part of each prompt on the NPU (27B)
   -Whisper auto|off  speech to text (Transcripts / Meetings tabs)
   -Slots <N>         conversations at once          -Host 0.0.0.0   reachable from other computers
-  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1)
+  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1,
+                     Muse Glimmer, NemoChonk, Nemotron-H)
   -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise;
                      Nanbeige4.3: balanced or precise)
   -DryRun           check the options, print the server's command line and a GPU memory estimate; start nothing
@@ -582,7 +587,10 @@ values and paths, WHEN IT FAILS what an error means.
   zero-server start [options]     start, or switch to another model; waits until ready. Also brings Pi's model
                                  list up to date (a model deleted from the Hugging Face cache leaves it, a new
                                  one appears), even when the server is already running.
-  zero-server restart [options]   restart with new options
+  zero-server restart [options]   restart with the options the running server was started with; those given now win.
+                                 -Defaults: only those given now. With another -Model, the options chosen for one
+                                 model stay behind (context, chunk, drafter, images, files, id), and with -Preset
+                                 the preset's count. A line names what was kept.
   zero-server status              running model, its context and chunk size, saved conversations
   zero-server stop                stop the server and free the GPU memory
   zero-server clear-cache         delete saved conversations (session cache). Saved system prompts (per project
@@ -688,7 +696,7 @@ Options for start / restart:
                                  take ~8 GB of GPU memory off the context (docs/qwen3-asr.md). Kept like -Npu
   -WhisperDevice gpu|npu         Whisper's encoder on the iGPU (default) or the NPU
   -Asr auto|off|<file.gguf>      Qwen3-ASR, the default speech model (auto: from the Hugging Face cache when it is
-                                 there; off: Whisper alone). Without -Whisper: Qwen3-ASR alone (~3.7 GB of GPU
+                                 there; off: Whisper alone). Without -Whisper: Qwen3-ASR alone (~3.4 GB of GPU
                                  memory instead of ~9.8; no translations, no live text, no word times). Kept like -Npu
   -AsrSlots <1-4>                Qwen3-ASR parts of a clip longer than 4 minutes decoded together (default 1; each
                                  more ~0.6 GB of GPU memory; 4: a 14-minute file 129 -> 80 s). Kept like -Asr
@@ -1335,6 +1343,13 @@ switch ($Action) {
 if (-not (Test-Path $exe)) { throw "$exe not found: build it with .\build.ps1 zero\serverz.cpp (or run setup)" }
 $running = Get-Running
 $st = if ($running -and (Test-Path $stateFile)) { Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json } else { $null }
+# (-Defaults: the slots, GPUs, NPU, mode and speech to text kept below are not either)
+if ($Defaults) {
+  if (-not $Mode) { $modeOwn = $true }
+  if ($st) {
+    foreach ($k in "extra", "whisper", "asr") { if ($st.PSObject.Properties[$k]) { $st.$k = "" } }
+  }
+}
 $models = Get-Models
 # -Model none: speech to text only (Qwen3-ASR; -Whisper auto for Whisper too), a chat model loaded later by the first
 # chat request naming one (the web UI's model menu)
@@ -1404,6 +1419,24 @@ if ($Model -eq "none" -or (-not $Model -and $Action -eq "restart" -and $running 
     }
     $m = $hits[0]
   }
+}
+# a restart takes the options the server was started with, those given now win (scripts\restart-options.ps1). Not with a
+# preset, which is a whole set of its own. The model is the same when the running one is the one the server was started
+# with, in whatever mode: another chosen in the web UI, or by -Model, leaves that model's own options out
+$kept = [ordered]@{}
+if ($Action -eq "restart" -and $st -and $st.given -and -not $Preset -and -not $Defaults -and
+    (-not $st.port -or "$($st.port)" -eq "$Port") -and  # (that server, not one started by hand since)
+    (-not $st.pid -or (Get-Process -Id $st.pid -ErrorAction SilentlyContinue))) {
+  $ids = @($running)
+  if ($re) { $ids += @("$($re.variant_of)", ($running -replace "-$([regex]::Escape("$($re.mode)"))$", "")) }
+  $sameModel = $(if ($Model) { $m.alias -eq $st.alias } else {
+      $st.alias -in $ids -or ($st.given.Alias -and $st.given.Alias -in $ids) })
+  $kept = Select-KeptOptions $st.given @($PSBoundParameters.Keys) $sameModel ("$Gpus" -eq "1")
+  foreach ($k in $kept.Keys) {
+    if ($k -eq "Drafter") { $drafterPick = $kept[$k]; continue }  # (a word; its folder or file: DFlash / DSpark)
+    Set-Variable -Name $k -Value $(if ($RestartDefaults[$k] -is [bool]) { [switch]$kept[$k] } else { $kept[$k] })
+  }
+  $Engine = if ($NoStream) { "zero-nostream" } else { "zero" }
 }
 # -Vision off / -NoMtp: the variant of the same file without the image projector / the MTP block (every
 # combination a file supports is listed by the server: <id>, <id>-mtp, <id>-vision, <id>-std)
@@ -1508,6 +1541,19 @@ $stAsr = $(if (-not $st) { "" } elseif ($st.PSObject.Properties["asr"]) { "$($st
 if (-not $Asr -and $Action -in "start", "restart" -and $stAsr) { $Asr = $stAsr }
 if ($AsrSlots -le 0 -and $Action -in "start", "restart" -and $st -and (Get-StateFlags $st) -match "--asr-slots ([0-9]+)") { $AsrSlots = [int]$Matches[1] }
 if ($AsrSlots -lt 0 -or $AsrSlots -gt 4) { throw "-AsrSlots: expected 1 to 4 (got $AsrSlots)" }
+if ($Action -eq "restart" -and $st -and -not $Json) {
+  # (the ones kept just above and below here too, so that the line names all of them)
+  $also = [ordered]@{}
+  if ($Slots -gt 1) { $also.Slots = $Slots }
+  if ($Gpus -gt 1) { $also.Gpus = $Gpus }
+  foreach ($k in "Npu", "Mode", "Whisper", "Asr") {
+    $v = "$((Get-Variable $k).Value)"
+    if ($v -and $v -ne "off") { $also[$k] = $v }
+  }
+  foreach ($k in @($also.Keys)) { if ($PSBoundParameters.ContainsKey($k)) { $also.Remove($k) } }
+  $t = "$(Get-OptionsText $also) $(Get-OptionsText $kept)".Trim()
+  if ($t -and -not $Preset) { Say "Kept from the running server: $t (-Defaults: none of them)" }
+}
 $ctxArg = if ($Ctx) { $Ctx } elseif ($Slots -gt 1 -or $Gpus -gt 1) { "auto" } elseif ($m.ctx) { "$($m.ctx)" } else { "auto" }  # (the listed context is for one slot on one GPU)
 # (-Vision off counts as well as the entry's own setting: a file outside the list has an entry of its own with no
 #  vision value and no variants, so the variant search above found nothing and --no-mmproj was never passed; a
@@ -1654,9 +1700,9 @@ $srvCmd = "`"$exe`" " + ($srvArgs -join " ")  # (issue #6: the server's own comm
 
 # A GPU memory estimate from the model's --list-models numbers (how --ctx auto counted): the fixed parts (weights,
 # MTP block / drafter, working buffers at the default chunk, snapshots, encoders) + the KV cache for the context
-# asked (per slot) + speech to text (~8 GiB with Whisper, ~3.7 GiB Qwen3-ASR alone; docs/qwen3-asr.md), against the
-# GPU memory less the driver's share. With -Ctx auto the server makes it fit itself. An estimate: another chunk or
-# -BudgetGb moves it.
+# asked (per slot) + speech to text (~8 GiB with Whisper, ~3.7 GiB for Qwen3-ASR alone, as the server keeps for it;
+# docs/qwen3-asr.md), against the GPU memory less the driver's share. With -Ctx auto the server makes it fit itself.
+# An estimate: another chunk or -BudgetGb moves it.
 function Get-Estimate {
   $mm = $m.memory
   if (-not $mm -or -not $mm.device) { return $null }
@@ -1699,10 +1745,19 @@ if ($PlanGpus) {
   $p.WaitForExit()
   exit $p.ExitCode
 }
+# (the options as checked above, for a restart: absolute paths, whatever folder it is typed in)
+$now = @{}
+foreach ($k in $RestartDefaults.Keys) { $now[$k] = (Get-Variable $k).Value }
+$now.Drafter = $(if ($drafterPick -and $drafterPick -ne "auto") { $drafterPick } else { "" })
+if ($DSpark) { $now.DSpark = $(if ($dspOff) { "off" } elseif ($dspPath) { $dspPath } else { "" }) }
+foreach ($k in "MtpModel", "Mmproj") { if ($now[$k]) { $now[$k] = (Resolve-Path -LiteralPath $now[$k]).Path } }
+if ($LogFile) { $now.LogFile = [IO.Path]::GetFullPath($LogFile) }
+$given = Get-GivenOptions $now
 if ($DryRun) {
   $what = if ($Action -eq "start" -and $same) { "keep the running server" } elseif ($running) { "switch the running server ($running)" } else { "start the server" }
   if ($Json) {
-    Out-Json ([ordered]@{ action = $what; model = $m.alias; file = $m.path; port = $Port; ctx = $ctxArg; command = $srvCmd; estimate = $est })
+    Out-Json ([ordered]@{ action = $what; model = $m.alias; file = $m.path; port = $Port; ctx = $ctxArg
+        command = $srvCmd; estimate = $est; given = $given })
     return
   }
   Say "Dry run: would $what with $($m.alias), context $ctxArg, port $Port"
@@ -1823,7 +1878,11 @@ try {
   foreach ($k in $envBefore.Keys) { if ($null -eq $envBefore[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $envBefore[$k] } }
 }
 if ($m -ne $none) { Set-Content $lastFile $m.path -Encoding utf8 }  # (none: the chat model used last stays the default)
-@{ pid = $p.Id; engine = $Engine; model = $m.name; path = $m.path; alias = $m.alias; ctx = $ctxArg; chunk = $(if ($Chunk -gt 0) { "$Chunk" } else { "default" }); sess = "$SessionCacheGb"; novision = $novision; extra = $extraKey; whisper = $(if ($Whisper -and $Whisper -ne "off") { "$Whisper" } else { "" }); asr = $(if ($Asr -and ($Asr -ne "off" -or ($Whisper -and $Whisper -ne "off"))) { "$Asr" } else { "" }); port = $Port; cmd = $srvCmd; started = (Get-Date).ToString("s") } |
+@{ given = $given; pid = $p.Id; engine = $Engine; model = $m.name; path = $m.path; alias = $m.alias; ctx = $ctxArg
+  chunk = $(if ($Chunk -gt 0) { "$Chunk" } else { "default" }); sess = "$SessionCacheGb"; novision = $novision
+  extra = $extraKey; whisper = $(if ($Whisper -and $Whisper -ne "off") { "$Whisper" } else { "" })
+  asr = $(if ($Asr -and ($Asr -ne "off" -or ($Whisper -and $Whisper -ne "off"))) { "$Asr" } else { "" })
+  port = $Port; cmd = $srvCmd; started = (Get-Date).ToString("s") } |
   ConvertTo-Json | Set-Content $stateFile -Encoding utf8
 
 $t0 = Get-Date

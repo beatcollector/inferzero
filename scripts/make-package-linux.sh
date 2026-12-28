@@ -81,6 +81,16 @@ printf 'inferzero %s (built %s, commit %s, %s)\nThe programs in this folder are 
 printf 'inferzero %s kit (built %s, commit %s)\nUnpack over the inferzero %s folder: %s\n' \
   "$version" "$(date '+%Y-%m-%d %H:%M')" "$commit" "$version" \
   "the testers' tools in bin/, the sources, the tests and bench/." > "$kit_stage/bin/KIT.txt"
+# the programs belong to the package's kernel files, as make-package.ps1 checks (src/kernels_sum.h)
+. scripts/kernels-sum.sh
+sum=$(kernels_sum "$stage/zero/kernels")
+for p in runz serverz; do
+  if [ -z "$sum" ] || ! grep -aqF "inferzero-kernels:k$sum" "$stage/bin/$p"; then
+    echo "bin/$p was not built with the package's zero/kernels (sum $sum): build it again," \
+         "with no untracked .cl there" >&2
+    exit 1
+  fi
+done
 # every file in exactly one of the two: the tracked files and the programs, nothing lost, nothing twice
 want=$( { git ls-files | while IFS= read -r f; do
             [ -f "$f" ] || continue

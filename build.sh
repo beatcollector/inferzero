@@ -69,6 +69,12 @@ elif [ -r /proc/cpuinfo ] && ! { grep -qw avx2 /proc/cpuinfo && grep -qw fma /pr
   echo "build.sh: this CPU has no AVX2 / FMA: built for it alone (-march=native), not for other machines"
 fi
 FLAGS=(-std=c++20 -O2 "${ARCH[@]}" -fopenmp -rdynamic -include src/cpu_check.h -include src/log.h -I third_party -pthread)
+# (the sum of the kernel files these programs belong to: their start warns where it reads others, src/kernels_sum.h)
+if [ -f scripts/kernels-sum.sh ]; then
+  . scripts/kernels-sum.sh
+  sum=$(kernels_sum zero/kernels)
+  [ -z "$sum" ] || FLAGS+=("-DINFERZERO_KERNELS=k$sum")
+fi
 # (-ldl: dlopen lives in libdl before glibc 2.34, e.g. Debian 11 / RHEL 8; harmless on newer systems)
 LIBS=(-ldl)
 # (a package's bin/PREBUILT.txt names its release; a build here is no longer that release)

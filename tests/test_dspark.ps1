@@ -46,7 +46,8 @@ try {
   } else {
     $pkg = Join-Path $T "pkg"
     New-Item -ItemType Directory -Force (Join-Path $pkg "scripts"), (Join-Path $pkg "bin"), (Join-Path $T "data\presets") | Out-Null
-    foreach ($f in "zero-server.ps1", "app-dir.ps1", "pc-kinds.ps1", "dspark.ps1", "modes.ps1") {
+    foreach ($f in "zero-server.ps1", "app-dir.ps1", "pc-kinds.ps1", "dspark.ps1", "modes.ps1",
+        "restart-options.ps1") {
       Copy-Item -LiteralPath (Join-Path $root "scripts\$f") -Destination (Join-Path $pkg "scripts\$f")
     }
     $cs = Join-Path $T "stub.cs"

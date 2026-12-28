@@ -1,7 +1,7 @@
 // Part of the non-GEMM kernels (zero/kernels/ops*.cl, KernelParts in zero/clrt.h): built after the parts before
 // it, whose definitions it uses. The DFlash2 block drafter (and dfl_add, which the multi-GPU path uses too).
 
-// ---- DFlash2 block drafter (z-lab/dflash model.py; zero/dflash.h). Rows of a block of DB positions.
+// ---- DFlash2 block drafter (z-lab/dflash model.py; zero/engine_drafters.h). Rows of a block of DB positions.
 // Grouped dynamic causal conv over the block rows: out[t][c] = sum_k (base[k][c] + dyn[t][half][k][g(c)]) x[t-k][c]
 // (x rows before 0 are zero), dyn rows [2][K][E/G] of ldd floats. grid (E, rows).
 __kernel void dfl_conv(__global const float* x, __global const float* dyn, int ldd, int half_, __global const float* base,

@@ -324,6 +324,11 @@ static const char* nemotron_note() {
   return "Nemotron-H (Nemotron-Labs Cascade 3): new, text only (its 30B checked on a B580 and an A770)";
 }
 
+// NemoChonk's, in the same places
+static const char* nemochonk_note() {
+  return "NemoChonk: new, text only (no images and no drafter yet)";
+}
+
 // DeepSeek-V4.1's, in the same places
 static const char* ds41_note() {
   return "DeepSeek-V4.1: experimental (its chat format has only run on a tiny test model so far)";
@@ -568,6 +573,9 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     m.supported = m.supported || m.arch == "nemotron_h_moe";
     if (m.arch == "nemotron_h_moe") m.note = nemotron_note();
     m.supported = m.supported || m.arch == "spark2_5";  // (Spark-X2.6, zero/engine_spark.h)
+    // (NemoChonk, #283: text; its image encoder and drafter are on feat/nemochonk-features)
+    m.supported = m.supported || m.arch == "nemochonk";
+    if (m.arch == "nemochonk") m.note = nemochonk_note();
     (void)gsq;
     if (m.arch == "gemma4") m.note = Engine::kNoGemma4;
     m.vision = mmproj;
@@ -577,7 +585,7 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     if (m.arch == "nemotron_h_moe" || m.arch == "nemochonk") nextn = 0;
     const bool has_mtp_blk = (m.arch == "qwen4exp" && drafter) ||
                              (nextn > 0 && m.arch != "deepseek41");
-    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" &&
+    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" && m.arch != "nemochonk" &&
                     m.arch != "inkling2" && m.arch != "inkling2_loop" && !find_dflash(c.path.string()).empty();
     m.mtp = has_mtp_blk || m.dflash_only;
     const auto k = known.find(m.file);
@@ -927,6 +935,51 @@ static bool device_integrated() {
 static std::string ctx_cache_file() {
   return plat::path_narrow(app_dir()) + ARC_DATA "ctx-auto.txt";
 }
+// What the context keys and the model list ask of a model's file, read once while the file is the same (its size and
+// time): opening one parses its whole header with the vocabulary, 17 ms, and one list asked the laptop's seven files
+// 500 times, 8 of the 16 s before every start (2026-12-28). A file that cannot be read: ok false, tried again next time
+struct ModelFacts {
+  bool ok = false;
+  std::string arch, expert_format;
+  bool qwen4 = false;  // (qwen4_file)
+  int64_t n_embd = 0, experts = 0;
+};
+static ModelFacts model_facts(const std::string& model) {
+  namespace fs = std::filesystem;
+  struct Row {
+    uintmax_t size;
+    fs::file_time_type time;
+    ModelFacts x;
+  };
+  static std::mutex mu;
+  static std::map<std::string, Row> known;
+  std::error_code e1, e2;
+  const uintmax_t size = fs::file_size(model, e1);
+  const fs::file_time_type time = fs::last_write_time(model, e2);
+  const bool stat = !e1 && !e2;
+  if (stat) {
+    std::lock_guard<std::mutex> l(mu);
+    const auto it = known.find(model);
+    if (it != known.end() && it->second.size == size && it->second.time == time) return it->second.x;
+  }
+  ModelFacts x;
+  try {
+    const GgufFile g(model);
+    x.arch = g.get_str("general.architecture", "");
+    x.expert_format = g.get_str("inferzero.expert_format", "");
+    x.qwen4 = qwen4_file(g);
+    x.n_embd = g.get_int(x.arch + ".embedding_length", 0);
+    x.experts = g.get_int(x.arch + ".expert_count", 0);
+    x.ok = true;
+  } catch (const std::exception&) {
+    return ModelFacts();
+  }
+  if (stat) {
+    std::lock_guard<std::mutex> l(mu);
+    known[model] = {size, time, x};
+  }
+  return x;
+}
 // (Flash Next's and NemoChonk's precise mode, whose f16 K/V rows take about twice the bytes of int8 ones, and
 //  their balanced mode, which kv8_model tells apart
 //  (ARC_FN_PRECISE=0 / --mode fast); in the context key, so a size
@@ -934,24 +987,14 @@ static std::string ctx_cache_file() {
 //  the other models' keys stay as they were now that it is on by default)
 static bool precise_model(const std::string& model, int opt_precise = -1) {  // (opt_precise: EngineOptions::fn_precise)
   static const bool env = Engine::fn_mode_env() != 0;
-  try {
-    const GgufFile g(model);
-    const std::string arch = g.get_str("general.architecture", "");
-    if (arch != "qwen4exp" && arch != "nemochonk") return false;
-  } catch (const std::exception&) {
-    return false;
-  }
+  const std::string arch = model_facts(model).arch;  // ("": not readable)
+  if (arch != "qwen4exp" && arch != "nemochonk") return false;
   return opt_precise >= 0 ? opt_precise != 0 : env;
 }
 // (Flash Next's HC mixer rows, BF16 by default since 2026-11-19 (0.73 GiB more than the Q8_0 rows of before): in its
 //  context key, so a size worked out with the smaller rows is not reused; the other models' keys are unchanged)
 static std::string hc_rows_tag(const std::string& model) {
-  try {
-    const GgufFile g(model);
-    if (g.get_str("general.architecture", "") != "qwen4exp") return std::string();
-  } catch (const std::exception&) {
-    return std::string();
-  }
+  if (model_facts(model).arch != "qwen4exp") return std::string();
   // (and the Q8_0-exact rows, 2026-12-07: Qwen4's mixers 0.5 GiB smaller than the f32 of before; "8" when on, "8f"
   //  since a Q8_0 file's own blocks are used, 2026-12-11: 1 GiB less on the GSQ-RCO files)
   return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8f" : "") +
@@ -964,22 +1007,13 @@ static bool kv8_model(const std::string& model, const EngineOptions& eo) {
   const int m = eo.fn_precise >= 0 ? eo.fn_precise : Engine::fn_mode_env();
   const bool own = m < 0 || m == Engine::kFnPreciseOwn;  // (the default mode, 2)
   if (!eo.attn_int8 || (!own && m != gemm::kModeDefault)) return false;
-  try {
-    const GgufFile g(model);
-    return g.get_str("general.architecture", "") == "qwen4exp";
-  } catch (const std::exception&) {
-    return false;
-  }
+  return model_facts(model).arch == "qwen4exp";
 }
 // (Nanbeige4.3's mode 1: other buffers than its default's, and rows a conversation saved in the default must not
 //  mix with)
 static bool nanbeige_precise(const std::string& model, const EngineOptions& eo) {
   if ((eo.fn_precise >= 0 ? eo.fn_precise : Engine::fn_mode_env()) != 1) return false;
-  try {
-    return GgufFile(model).get_str("general.architecture", "") == "nanbeige";
-  } catch (const std::exception&) {
-    return false;
-  }
+  return model_facts(model).arch == "nanbeige";
 }
 static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
   namespace fs = std::filesystem;
@@ -1113,7 +1147,12 @@ static bool cached_ctx(const std::string& key, const EngineOptions& eo, AutoCtx&
     if (c.size() > 12) r.w8 = atof(c[12].c_str());  // (m30's)
     if (c.size() > 13) r.xfloor = atof(c[13].c_str());  // (m32's)
     if (tight) {  // (a tight plan's: the bytes in host memory, the plan forced, the free RAM it was made for)
-      if (c.size() < 17 || !ctx_ram_holds(atof(c[16].c_str()), (double)plat::ram_available())) {
+      // (the 18th column: a plan that put no weight in host memory for want of RAM, good while no more than that much
+      //  is free. Never remembered until 2026-12-28: the model list worked out a 30B's four entries at every start,
+      //  3 s on a 32 GB laptop)
+      const double ram = (double)plat::ram_available();
+      if (c.size() < 17 || !(ctx_ram_holds(atof(c[16].c_str()), ram) ||
+                             (c.size() > 17 && ctx_none_holds(atof(c[17].c_str()), ram)))) {
         r = AutoCtx();
         continue;
       }
@@ -1150,9 +1189,11 @@ static size_t encoder_reserve(const std::string& model, const std::string& mmpro
   if (mp.empty())
     if (const auto own = model_mmprojs(fs::path(model)); !own.empty()) mp = own[0].string();
   if (mp.empty()) return 0;
+  const ModelFacts m = model_facts(model);
+  if (!m.ok || m.arch == "nemochonk") return 0;  // (NemoChonk: text only so far, server_load.h own_mmproj)
   try {
-    const GgufFile m(model), g(mp);
-    return encoder_gpu_bytes(m.get_str("general.architecture", ""), g, img_max);
+    const GgufFile g(mp);
+    return encoder_gpu_bytes(m.arch, g, img_max);
   } catch (const std::exception&) {
     return 0;
   }
@@ -1226,10 +1267,10 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
   AutoCtx m1, m2;  // (memory counts of each probe)
   // (a model that nearly fills the share, Engine::plan_tight: contexts under 4096 too, in steps of 1024. Its weights in
   //  host memory follow the RAM free at each start only where that is short: the result is remembered with the RAM its
-  //  probes needed (ram_need), and not at all when one of them had less)
+  //  probes needed, or with the RAM up to which they put none there (CtxRowRam), and not at all when one of them had
+  //  only a part of what it needed)
   bool tight = false, host = false, force_tight = false;
-  double ram_need = 0;
-  bool ram_short = false;
+  CtxRowRam row_ram;
   auto fit = [&](double budget_gb, bool& res, AutoCtx& mo) {
     EngineOptions e2 = eo;
     e2.tight = e2.tight || force_tight;
@@ -1251,8 +1292,7 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     int ctx = 0;
     tight = tight || probe.tight();
     host = host || probe.host_weight_bytes() > 0;
-    ram_need = std::max(ram_need, probe.host_plan().need);
-    ram_short = ram_short || probe.host_plan().cut;
+    row_ram.add(probe.host_plan());
     if (probe.tight())
       for (int c = 1024; c < 4096; c += 1024)
         if (need(c) <= budget) ctx = c;
@@ -1480,7 +1520,7 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
   const bool tight_row = host || tight;
   const std::string row_key = tight_row ? tight_key(key, eo) : key;
   // (not remembered: dyn_vram, the free VRAM moves; a tight plan short of RAM, or set by hand)
-  if (dyn_vram || zrt::plan_as.on || row_key.empty() || (tight_row && ram_short)) return r;
+  if (dyn_vram || zrt::plan_as.on || row_key.empty() || (tight_row && !row_ram.keeps())) return r;
   std::error_code ec;
   fs::create_directories(fs::path(ctx_cache_file()).parent_path(), ec);
   {
@@ -1507,7 +1547,8 @@ static AutoCtx auto_ctx(const std::string& model, EngineOptions eo, bool budget_
     o << "\t" << r.budget_gb << "\t" << (long long)r.w8 << "\t" << (long long)r.xfloor;
     if (tight_row)
       o << "\t" << (long long)(r.host_gb * 1073741824.0) << "\t" << (r.tight ? 1 : 0) << "\t"
-        << (long long)std::ceil(ram_need);
+        << (long long)(row_ram.none() ? kCtxNeedNever : std::ceil(row_ram.need));
+    if (tight_row && row_ram.none()) o << "\t" << (long long)row_ram.none_to;
     o << "\n";
   }
   return r;
@@ -1565,17 +1606,11 @@ static int moe_big_chunk_env() {
 }
 static bool moe_big_chunk_model(const std::string& model, int opt_precise) {
   if (moe_big_chunk_env() == 0) return false;
-  try {
-    const GgufFile g(model);
-    if (g.get_str("inferzero.expert_format", "") == "gsq2-v1") return false;
-    const std::string arch = g.get_str("general.architecture", "");
-    // (Qwen4 and Flash Next: the fast mode; Flash Next, not timed with it, only with the switch at 1)
-    if (arch == "qwen4exp")
-      return !precise_model(model, opt_precise) && (qwen4_file(g) || moe_big_chunk_env() == 1);
-    return arch == "qwen35moe";
-  } catch (const std::exception&) {
-    return false;
-  }
+  const ModelFacts m = model_facts(model);
+  if (!m.ok || m.expert_format == "gsq2-v1") return false;
+  // (Qwen4 and Flash Next: the fast mode; Flash Next, not timed with it, only with the switch at 1)
+  if (m.arch == "qwen4exp") return !precise_model(model, opt_precise) && (m.qwen4 || moe_big_chunk_env() == 1);
+  return m.arch == "qwen35moe";
 }
 template <class Probe>
 static AutoCtx moe_grow_chunk(const std::string& model, EngineOptions& eo, AutoCtx a, Probe probe, bool say) {
@@ -1903,15 +1938,11 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
     if (m.supported) {  // the values the server picks for this variant when not given (the launcher fills them in)
       Json d = Json::object();
       bool moe = m.arch == "qwen35moe" || m.arch == "qwen4exp";
-      int64_t n_embd = 0;
       std::string pt;  // image projector type
-      bool qwen4 = false;
-      try {
-        const GgufFile g(m.path);
-        n_embd = g.get_int(m.arch + ".embedding_length", 0);
-        moe = moe || g.get_int(m.arch + ".expert_count", 0) > 0;
-        qwen4 = qwen4_file(g);
-      } catch (const std::exception&) {}
+      const ModelFacts mf = model_facts(m.path);
+      const int64_t n_embd = mf.n_embd;
+      moe = moe || mf.experts > 0;
+      const bool qwen4 = mf.qwen4;
       if (m.vision) {
         std::error_code ec;
         for (const auto& p : model_mmprojs(std::filesystem::path(m.path))) {

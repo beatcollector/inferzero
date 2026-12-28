@@ -132,8 +132,7 @@
     if (!h8_env() && (p140_ || h8_auto_) && !q2mm_ && npu_wanted() && !opt.dry && first_for_device("h8_npu"))
       zlog::eprintf("inferzero: the NPU turns off H8, this GPU's prompt path: the GPU alone is likely faster "
                     "(an Arc B390's 27B 4K prompt 628 tok/s alone, at most 330 with the NPU)\n");
-    // (once per kind of GPU: a split model's shards each init, one kind; a layer split of unlike cards says it for each.
-    //  bench/gemm_sweep.ps1 reads this line)
+    // (once per kind of GPU: a split model's shards each init, one kind; a layer split of unlike cards each)
     if (h8_ && !h8p_ && !opt.dry && first_for_device("h8_on"))  // (h8p_: h8p_init's line)
       zlog::eprintf("inferzero: H8 on for the prompt GEMMs (Hadamard-rotated int8, one scale per %s)%s\n",
                     h8_row() ? "column and token" : "256 values",

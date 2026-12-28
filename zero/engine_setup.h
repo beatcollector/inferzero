@@ -722,6 +722,12 @@
     }();
     return e;
   }
+  // ARC_H8_SUMS=1 / 0, else the kind's (gemm::GpuDefaults::h8_sums): H8's DP4a prompt GEMM with running sums and two
+  // chunks of activations a read
+  bool h8_sums() const {
+    static const int env = getenv("ARC_H8_SUMS") ? (atoi(getenv("ARC_H8_SUMS")) != 0 ? 1 : 0) : -1;
+    return env >= 0 ? env == 1 : gemm_defaults().h8_sums;
+  }
   static int gemm_tm() {  // (16 or 32: gemm.cl keeps TM / 16 activation vectors per lane)
     static const int tm = [] {
       const int t = getenv("ARC_GEMM_TM") ? atoi(getenv("ARC_GEMM_TM")) : 16;
@@ -781,9 +787,10 @@
     //  -DACT32) pp4096 A B B A (TP 16 / 8 / 8 / 16) 111.5 / 137.6 / 127.0 / 109.4 tok/s, gate + up + down 23.7 / 17.8 /
     //  19.8 / 23.9 s. 2026-12-09)
     const bool tp8 = cl_.sg8 && qtype == 101 && !act32 && tmv == 16 && !(xmx < 0 ? xmx_ : xmx != 0);
+    const bool sums = qtype == 111 && !act32 && tmv == 16 && cg <= 1 && !(xmx < 0 ? xmx_ : xmx != 0) && h8_sums();
     return kernel("gemm", grf + more + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
-                              (tp8 ? " -DTP=8" : "") +
+                              (tp8 ? " -DTP=8" : "") + (sums ? " -DH8R_RUN -DH8R_RD2" : "") +
                               (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +
                               ((xmx < 0 ? xmx_ : xmx != 0) ? xmx_defs() + xe2_x2d() + xe2_wpf() : std::string()),
                   "gemm");
