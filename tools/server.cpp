@@ -1832,7 +1832,7 @@ static int server_main(int argc, char** argv) {
             "                        of --ctx tokens (auto: the context that fits N of them; MoE with experts on the\n"
             "                        SSD: 128K in all, at least 32K each); requests in different slots take turns step\n"
             "                        by step (a prompt piece, a generated token), and requests generating at the same\n"
-            "                        time run their next tokens in one pass (Qwen, Qwen4, Flash Next); a request\n"
+            "                        time run their next tokens in one pass; a request\n"
             "                        drafts only while at most two generate (ARC_NO_BATCH=1: turns only)\n"
             "  --dflash DIR|FILE     speculative decoding with a DFlash2 block drafter (z-lab Qwen3.8 27B, incoai\n"
             "                        Qwen3.6 35B-A3B: a folder; Muse Glimmer: unsloth's dflash-*.gguf; 7 drafts per\n"
