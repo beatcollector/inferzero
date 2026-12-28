@@ -94,6 +94,18 @@ That property is what every speed change is held to:
 
   The texts are equal. The B580 and the A770 are not measured.
 
+- **2026-12-28, an automatic expert cache gives back what the driver placed in system memory** (`zero/xcache.h`
+  `drop_piece`, `xcache_placement_check`; `ARC_XPLACE=0`: not checked). NemoChonk on two Pro B60s had 1.00 of its 16.85
+  GiB of cached experts there (#283): every use of them went over PCIe, and a warning was all that happened. Now such a
+  piece is read a second time, and if it is still slow it is freed; its experts come from the RAM tier as other misses
+  do. Checked at load, before and after the cache is filled. A size set by hand is kept, with the warning.
+  - No speed measured: no piece was ever slow by itself on the box's B580 and A770. `ARC_XPLACE_SLOW_TEST=N` takes
+    piece N for a slow one, a real gigabyte of the card's own memory, so the cost of a smaller cache is all it shows.
+  - The logits of a text of 6,000 characters and 16 tokens equal the untouched cache's in 18 of 18 cases, Linux: Qwen4
+    UD-IQ2_XXS and UD-IQ4_XS and Qwen3.6 35B UD-IQ4_XS on the A770, Qwen4 UD-IQ4_XS on the B580, each with piece 0, 2 and
+    none taken for slow (`ARC_XCHECK=1`) and with 5 GiB by hand; two simulated GPUs, and a layer split over both cards.
+    With a piece taken for slow, both checks gave one back, 2 GiB in all. Where every expert was cached (Qwen4
+    UD-IQ2_XXS, 9.38 GiB), the layers wait for their experts again after it: 680 waits in 16 tokens, before none.
 - **2026-12-28, one token's q, k, v and gate products of Muse Glimmer and Nemotron in one launch group, bit for bit**
   (`zero/engine_qwen.h` layer_attn). The group was there for models whose gate is part of q; a gate matrix of its own
   (Glimmer) or none (Nemotron) kept the launches one after the other. Groups work where `ARC_ZE_UNORDERED` is on: by
@@ -191,6 +203,9 @@ That property is what every speed change is held to:
     else.
   - The logits of a prompt and 16 tokens are the same with it on and off: Qwen3.5 4B, the 35B and Nemotron on all three
     GPUs, Qwen4 in its three modes on both cards, Glimmer and Qwen4 with its drafter on the A770.
+  - Inkling 2 Mini UD-IQ4_XS, measured on 2026-12-28 (Linux, off, on, `=2`, `=2`, on, off, twice a card, the mean in
+    tok/s; the logits the same): A770 39.29, 39.58 with it on (+0.7 %) and 39.65 with `=2`; B580 39.30, 39.59 (+0.7 %)
+    and 39.64.
   - A third form, Q8_0 in `gemv` without the window and a row ahead, was as fast on the A770 (63.74 against 63.83 at
     4 rows) and is not kept: the kernel alone was faster only on the 245K. `ARC_GEMV_TALL` (3 rows for tall Q8_0
     matrices, +3.1 % on the A770) has no matrix left and was not merged.
