@@ -844,14 +844,6 @@ inline std::shared_ptr<Client> client(const std::string& name, std::string& err)
   if (err.empty()) err = "no MCP server \"" + name + "\" in " + config_path().string();
   return nullptr;
 }
-inline void stop_all() {
-  std::map<std::string, std::shared_ptr<Client>> cs;
-  {
-    std::lock_guard<std::mutex> lk(manager().mu);
-    cs.swap(manager().clients);
-  }
-  for (auto& [n, c] : cs) c->stop();
-}
 
 // switches: {"global": [names], "projects": {"<id>": [names]}}
 inline std::mutex& enabled_mu() {

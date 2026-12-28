@@ -29,7 +29,7 @@
 // and the V rows in f16
 #define VC_T half
 #define VC_RAW ushort
-#define VLD4(p) vload_half4(0, p)
+#define VLD4(p) vload_half4(0, p)  // (this and the next: also as VLD##n, FA_LDP in ops_attn_g.cl)
 #define VLD8(p) vload_half8(0, p)
 #define VLD16(p) vload_half16(0, p)
 #define VST1(x, p) vstore_half(x, 0, p)
@@ -975,23 +975,6 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
   const float dtb = dt_bias[h], ssa = ssm_a[h];
 #endif
   float s[128];
-#ifdef GDN_LINE_SWAP
-  // lanes 2c and 2c+1 move the two 32-byte halves of one 64-byte line (message 0: the even lane's row, message 1:
-  // the odd lane's row) and swap 8 floats with each other
-  const int hf = lane & 1;
-  const float8 hm = (float8)(as_float(-(uint)hf));  // all ones on odd lanes: bitselect(a, b, hm) = hf ? b : a
-  __global const float* sp0 = S + ((size_t)h * 128 + (j & ~1)) * 128 + 8 * hf;
-#pragma unroll
-  for (int q = 0; q < 8; ++q) {
-    const float8 e0 = vload8(0, sp0 + 16 * q), e1 = vload8(0, sp0 + 128 + 16 * q);
-    const float8 r = intel_sub_group_shuffle_xor(bitselect(e1, e0, hm), 1);
-    const float8 lo = bitselect(e0, r, hm), hi = bitselect(r, e1, hm);
-    s[16 * q] = lo.s0; s[16 * q + 1] = lo.s1; s[16 * q + 2] = lo.s2; s[16 * q + 3] = lo.s3;
-    s[16 * q + 4] = lo.s4; s[16 * q + 5] = lo.s5; s[16 * q + 6] = lo.s6; s[16 * q + 7] = lo.s7;
-    s[16 * q + 8] = hi.s0; s[16 * q + 9] = hi.s1; s[16 * q + 10] = hi.s2; s[16 * q + 11] = hi.s3;
-    s[16 * q + 12] = hi.s4; s[16 * q + 13] = hi.s5; s[16 * q + 14] = hi.s6; s[16 * q + 15] = hi.s7;
-  }
-#else
   // 32 bytes per lane and message (vload16 = two d32x8 messages): all 16 state loads fit the 16 send tokens
   __global const float* sp = S + ((size_t)h * GDN_VD + j) * 128;
 #pragma unroll
@@ -1002,7 +985,6 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
     s[i + 8] = v16.s8; s[i + 9] = v16.s9; s[i + 10] = v16.sa; s[i + 11] = v16.sb;
     s[i + 12] = v16.sc; s[i + 13] = v16.sd; s[i + 14] = v16.se; s[i + 15] = v16.sf;
   }
-#endif
 #if defined(GDN_PF) && GDN_PF > 1
   // -DGDN_PF=P (ARC_GDN_PF, 2026-11-15): the operands of P tokens in flight instead of 1. A B70 took as long as a
   // B60 in gdn_recur (292 / 289 ms of a 27B 4K prompt, issue #27) with 60 % more Xe-cores: each token's step waits
@@ -1347,25 +1329,11 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
                                 as_uint((b0 + b1) + (b2 + b3)));
   }
 #endif  // GDN_PF
-#ifdef GDN_LINE_SWAP
-  __global float* so0 = Sout + ((size_t)h * 128 + (j & ~1)) * 128 + 8 * hf;
-#pragma unroll
-  for (int q = 0; q < 8; ++q) {
-    const float8 lo = (float8)(s[16 * q], s[16 * q + 1], s[16 * q + 2], s[16 * q + 3], s[16 * q + 4], s[16 * q + 5],
-                               s[16 * q + 6], s[16 * q + 7]);
-    const float8 hi = (float8)(s[16 * q + 8], s[16 * q + 9], s[16 * q + 10], s[16 * q + 11], s[16 * q + 12],
-                               s[16 * q + 13], s[16 * q + 14], s[16 * q + 15]);
-    const float8 r = intel_sub_group_shuffle_xor(bitselect(hi, lo, hm), 1);
-    vstore8(bitselect(lo, r, hm), 0, so0 + 16 * q);
-    vstore8(bitselect(r, hi, hm), 0, so0 + 128 + 16 * q);
-  }
-#else
   __global float* so = Sout + ((size_t)h * GDN_VD + j) * 128;
 #pragma unroll
   for (int i = 0; i < 128; i += 16)
     vstore16((float16)(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7], s[i + 8], s[i + 9],
                        s[i + 10], s[i + 11], s[i + 12], s[i + 13], s[i + 14], s[i + 15]), i / 16, so);
-#endif
 #ifdef GNORM_EPI
   // -DGNORM_EPI (ARC_GDN_NORM_EPI=1, one generated token, 2026-12-07; Phase 2 item 3 step 3, the gated norm in the
   // recurrence's epilogue): gated_norm_quant run here, one launch fewer a DeltaNet layer. The local size is 64 (the

@@ -45,7 +45,7 @@ inline float situ_act(float g, float u) {
 // (types with a vector decoder, vblock: the block is read straight into registers instead of a staged window;
 //  -DMOE_VBK, one token with ARC_MOE_T1_AHEAD: Q4_K / Q5_K too, whose vblock gives decode32's w, scales, mins, d
 //  and dmin (decode.cl) and whose lanes take the same blocks, so the same terms in the same order: bit-identical)
-#if (VB_TYPE || defined(GRID_OFF) || (defined(MOE_VBK) && (QT == Q4_K || QT == Q5_K))) && !defined(MOE_WINDOW)
+#if VB_TYPE || defined(GRID_OFF) || (defined(MOE_VBK) && (QT == Q4_K || QT == Q5_K))
 #define MOE_VB 1
 #endif
 inline void moe_stage(__local uint* lgrid, __local uint* laux, __global const uint* tabs) {
@@ -867,9 +867,9 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #define RG_B(x, i) intel_sub_group_shuffle((x), (i))
 // (Q4_0 / Q8_0: each 32-block read straight from global memory with vblock, gemv_v's decoder, instead of copying the
 // whole superblock into registers first: that copy (36 / 68 words per lane) made moe_rg spill 2.6 KB per thread on
-// Q4_0 experts. The same bytes and the same weights: bit-identical. -DRG_COPY: the copy, for A/B)
+// Q4_0 experts. The same bytes and the same weights: bit-identical)
 // (IQ4_XS in the 32 / 64-slot tiles too: its superblock copy (34 words a lane) beside 32 / 64 slots' sums spilled)
-#if (QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
+#if QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)
 #define RG_VB 1
 #endif
 #ifdef XCACHE

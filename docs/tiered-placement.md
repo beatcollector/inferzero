@@ -1,5 +1,8 @@
 # Tiered placement: one model over every GPU, the CPU and the SSD (design, 2026-11-20)
 
+`zero/xe2/` in the text below is gone since 2026-12-26: its files are `zero/gemm/switches.h`,
+`zero/gemm/strategies/h8_wide.h`, `zero/gemm/strategies/expert_x.h` and `zero/cpu/`.
+
 The user's request (2026-11-20), for every model the engine runs, dense and MoE:
 
 - fill the VRAM of the first card, then the second card's, then RAM, then the SSD (an A580 + A770 user; skipzx-lab's

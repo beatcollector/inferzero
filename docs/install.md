@@ -119,7 +119,9 @@ were tested together, not one by one.
 
 From the sources instead: `./build.sh` (g++ 13 or newer) builds `runz`, `serverz`, `mgpu_probe`, `ref_forward` (the f32
 reference for KL checks) and `gpu_bench` into `bin/`. The benchmarks have Linux versions in bash: `bench/website_bench.sh`,
-`bench/gpu_sweep.sh` (the `.ps1` files on Windows). Nothing on Linux needs Python.
+`bench/gpu_sweep.sh` (the `.ps1` files on Windows). Nothing on Linux needs Python. `bin` and `zero/kernels` belong
+together: copy both from the same build to another place, never the programs alone (they warn at the start where the
+two differ).
 `scripts/make-package-linux.sh` makes the package (into `dist/`). Not on Linux yet: the window launcher, speech
 recording, the NPU (built, not run), `web_view` (Edge); audio formats other than WAV and scanned-PDF pages need
 `ffmpeg` / `pdftoppm` if installed ([linux-port.md](linux-port.md)).
@@ -159,7 +161,7 @@ and refused when loaded; its folder can be deleted.
 |---|---|---|
 | OS | Windows 11, 64-bit | Windows 11 Home 25H2 (build 26200) |
 | GPU | Intel Core Ultra with Intel Arc integrated graphics: Meteor Lake / Arrow Lake (Xe-LPG), and Lunar Lake / Panther Lake (Xe2 / Xe3: the 8-lane kernels are built with 16 lanes there, and the prompt GEMMs use XMX after a start-up check; a user's Arc B390 runs the 27B's 4K prompt at 583-592 tok/s, the 35B's at 1,370). The engine needs OpenCL 3.0 with `cl_intel_subgroups` and `cl_khr_integer_dot_product` (DP4a). Discrete Arc cards work experimentally, one or several for one model (`--gpus N`): the B-series (B580, Pro B60, Pro B70) and the A-series (Alchemist: A770, A750, A580). A dense model that nearly fills a card keeps part of its weights in RAM (a B580 12 GB runs the 27B that way): [xe2-tuning.md](xe2-tuning.md), [multi-gpu.md](multi-gpu.md). The kernels are compiled through OpenCL, so a card OpenCL does not list (an eGPU without Resizable BAR, as a user reports) cannot run them unless another card of the same kind is listed. | Core Ultra 5 125H, Arc iGPU 112 EU; users: Arc Pro B60 x1-4, Pro B70, B580, A770 x1-2, Arc 140T, Arc B390 |
-| Memory | 16 GB works for the 4B / 9B models; 32 GB for the 27B–35B models and long contexts. The iGPU can use part of the RAM (`bin\clinfo.exe`, "global mem": set in Intel Graphics Software; 20.4 GiB of 32 GB on the test laptop now); inferzero uses all of it but 0.5 GiB for the driver, the rest of the RAM stays with Windows. Each model's context follows that setting. | 32 GB LPDDR5x-6400 |
+| Memory | 16 GB works for the 4B / 9B models; 32 GB for the 27B–35B models and long contexts. The iGPU can use part of the RAM (`bin\clinfo.exe`, "global mem": set in Intel Graphics Software; 20.4 GiB of 32 GB on the test laptop now); inferzero uses all of it but 0.5 GiB for the driver, the rest of the RAM stays with Windows. (Large MoE models: when other programs leave little RAM free, the automatic expert cache takes less, what Windows allows at that moment.) Each model's context follows that setting. | 32 GB LPDDR5x-6400 |
 | CPU | AVX2 (every Core Ultra has it; the build uses `/arch:AVX2`). On Linux, a CPU without AVX2 / FMA (Ivy Bridge, an older Xeon) runs a build made on it: `bash build.sh` builds for the CPU it runs on there (issue #50) | |
 | Graphics driver | Intel Arc & Iris Xe graphics driver (it contains the OpenCL runtime; nothing else to install) | 32.0.101.9033 |
 | Compiler | Visual Studio 2026 Build Tools with the **Desktop development with C++** workload (MSVC + Windows SDK); not for the ready-to-use package | VS Build Tools 18 |
@@ -197,7 +199,8 @@ command-line tool for runs, benchmarks and accuracy checks) and `bin\clinfo.exe`
 `tools\server.cpp` (the HTTP API) on the Level Zero engine. Run the programs from the project folder, because they
 read `zero\kernels\*.cl` and `webui\` from there. They are built with the C++ runtime inside (`/MT`) and the OpenMP
 runtime `vcomp140.dll`, which `build.ps1` copies into `bin\` from Visual Studio's redistributable folder: the folder
-runs on a PC without Visual Studio or the Visual C++ Redistributable.
+runs on a PC without Visual Studio or the Visual C++ Redistributable. `bin` and `zero\kernels` belong together: copy
+both from the same build to another place, never the programs alone (they warn at the start where the two differ).
 
 For discrete cards, the package also holds `mgpu_probe.exe`, `event_probe.exe` and `bench\replay_probe.exe` (what
 moving data and syncing between GPUs, and launching kernels, cost). To build them:
@@ -226,8 +229,8 @@ builds or against the f32 references (`tools\glimmer_vit_ref`, `tools\inkling2v_
 `bin\vision_testz MODEL MMPROJ bench\small-text.png --compare --steps 128` times the encoder's XMX forms against today's
 and prints their effect on the answer. `runz --bench-batch N --prof-gen`
 shows each kernel's GPU time of a decoding step alone and batched; `ARC_KLIST=1` prints the cache file and build
-options of every kernel, to read the driver's own assembly with Intel's `ocloc disasm`
-(docs/kernel-audit-2026-10-27.md). The source builds warning-free at
+options of every kernel, to read the driver's own assembly with Intel's `ocloc disasm`.
+The source builds warning-free at
 `/W4 /permissive-`; `.github/workflows/ci.yml` builds every exe and runs the model-free unit tests on each push.
 
 ## 6. Download models
@@ -247,8 +250,8 @@ same cache, if you have it.)
 | `9b` | Qwen3.5 9B (with MTP head) | `powershell -File scripts\get-models.ps1 9b` | 6.1 GB |
 | `4b` | Qwen3.5 4B (with MTP head) | `powershell -File scripts\get-models.ps1 4b` | 3.0 GB |
 | `35b` | Qwen3.6 35B-A3B UD-IQ4_XS (Unsloth's MTP repository: MTP block + image projector) | `powershell -File scripts\get-models.ps1 35b` | 18.2 GB + projector |
-| `35b-mtp` | Qwen3.6 35B-A3B UD-Q3_K_M of the same repository | `powershell -File scripts\hf-get.ps1 unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q3_K_M.gguf mmproj-BF16.gguf` | |
-| (`35b`) | Qwen3.6 35B-A3B, 2-bit GSQ, no MTP (what `setup.cmd -Models 35b` downloads) | see step 7 (download 12.6 GB, then convert) | 11.7 GB |
+| `35b` (`35b-mtp` when the repository without MTP is there too) | Qwen3.6 35B-A3B UD-Q3_K_M of the same repository | `powershell -File scripts\hf-get.ps1 unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q3_K_M.gguf mmproj-BF16.gguf` | |
+| (`35b`) | Qwen3.6 35B-A3B, 2-bit GSQ, no MTP (what `setup.cmd -Models 35b-gsq` downloads) | see step 7 (download 12.6 GB, then convert) | 11.7 GB |
 | `qwen4` | Qwen4 35B-A3B UD-IQ4_XS (experimental; with MTP and its image projector); the first start writes an 18 GB expert file | `powershell -File scripts\get-models.ps1 qwen4` | 32.0 + 0.9 GB |
 | `inkling` | Inkling 2 Mini UD-IQ4_XS (text only) and its DSpark drafter; the first start writes a 15 GB expert file | `powershell -File scripts\get-models.ps1 inkling` | 15.7 + 0.5 GB |
 | `glimmer` | Muse Glimmer 1.5 30B UD-IQ4_XS, its DFlash2 drafter and its image projector | `powershell -File scripts\get-models.ps1 glimmer` | 20.7 GB in all |
@@ -303,7 +306,7 @@ This starts inferzero. The first start of each model compiles its GPU
 kernels (up to a minute or two); they are cached in `%USERPROFILE%\.inferzero\kernels`, so later starts take 5–40 s
 (mostly reading the model file). The first inferzero start of a mixture-of-experts model also writes its expert
 file once (35B UD-IQ4_XS: 16 GB, about 2.5 minutes; Qwen3.8 Flash Next: 56 GB, about 9.5 minutes; later loads through the
-server ~21–26 s) to `%USERPROFILE%\.inferzero\zero\`; it can be deleted at any time and is written again when missing. Then open the web
+server ~21–26 s): next to the GGUF when that is inside `%USERPROFILE%\.inferzero`, else in `zero\models\<model name>\` there; it can be deleted at any time and is written again when missing. Then open the web
 UI at http://127.0.0.1:8090/ or call the OpenAI API at `http://127.0.0.1:8090/v1`. `zero-server status` shows what
 is running and `zero-server stop` frees the GPU memory. Without Pi the command is `zero-server.cmd` in the inferzero
 folder (setup offers to put the folder on PATH); `zero-server help` lists the commands (`list`, `logs`, `doctor`,
