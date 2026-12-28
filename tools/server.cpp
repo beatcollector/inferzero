@@ -1027,12 +1027,21 @@ class Server {
       for (size_t b = 0; b < st.size(); ++b) st[b]->rows.assign(lv.begin() + b * V, lv.begin() + (b + 1) * V);
     }
   }
+  // generating requests take their steps together (Engine::forward_batch)
+  bool batching() const {
+    static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
+    return slots_.size() > 1 && !off && eng_.batch_ok();
+  }
+  // a request drafts only while at most kDraftChats generate: one plain pass for all of them reads the weights once,
+  // where drafts take a pass of each request's own (or of two, 8 rows: verify_batch, where the model has it).
+  // (2 since 2026-12-27: with 1, two chats of code wrote 18-20 % fewer tokens/s than main on a 125H, the 4B with MTP;
+  //  the limit was 5 %. The cards' timings are still to come)
+  static constexpr int kDraftChats = 2;
+  bool may_draft() const { return gen_active_ <= kDraftChats || !batching(); }
   // the step `me` of the request in slot `slot` (the engine lock held, the slot bound; bound again on return)
   void gen_step(std::unique_lock<std::mutex>& lk, GenStep& me, int slot) {
-    bool can = slots_.size() > 1;
-    static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
-    can = can && !off &&
-          (me.max_drafts == 0 ? eng_.batch_ok() : eng_.batch_verify_ok() && eng_.batch_verify_rows() >= 4);
+    const bool can = batching() &&
+                     (me.max_drafts == 0 || (eng_.batch_verify_ok() && eng_.batch_verify_rows() >= 4));
     if (!can && !gen_wait_.empty()) {
       // (this step cannot lead a pass, e.g. its drafts take a pass of their own: the waiting steps run alone now, else
       //  a step without drafts waited for the other request's whole answer)
@@ -1823,9 +1832,8 @@ static int server_main(int argc, char** argv) {
             "                        of --ctx tokens (auto: the context that fits N of them; MoE with experts on the\n"
             "                        SSD: 128K in all, at least 32K each); requests in different slots take turns step\n"
             "                        by step (a prompt piece, a generated token), and requests generating at the same\n"
-            "                        time run their next tokens and drafts in one pass (Qwen; Flash Next\n"
-            "                        without a drafter; DFlash2 drafts are checked in turn; ARC_NO_BATCH=1: turns\n"
-            "                        only)\n"
+            "                        time run their next tokens in one pass (Qwen, Qwen4, Flash Next); a request\n"
+            "                        drafts only while at most two generate (ARC_NO_BATCH=1: turns only)\n"
             "  --dflash DIR|FILE     speculative decoding with a DFlash2 block drafter (z-lab Qwen3.8 27B, incoai\n"
             "                        Qwen3.6 35B-A3B: a folder; Muse Glimmer: unsloth's dflash-*.gguf; 7 drafts per\n"
             "                        step); default with --mtp: a *DFlash2* drafter\n"

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Three or more conversations at once answer faster with a drafter loaded** (`--slots`). They now share one plain pass
+  instead of drafting in turns; one or two conversations draft as before. Four chats together, Qwen3.5 4B with MTP on a
+  Core Ultra 5 125H: code 39 -> 55 tokens/s, prose 29 -> 55. Each answer is the same as when its conversation runs alone.
+  Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
+  pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
+  (PR #268), led here.
+
+## 2026-12-28: released as 2026.12.28.01
+
 - **A tool call cut off by the token limit is no longer reported as finished.** An answer that ran out of tokens
   (`max_tokens`, a full context) inside a tool call said `finish_reason: "tool_calls"`, and a client ran the tool with
   arguments missing. It says `length` now (`max_tokens` in the Anthropic format), on every model.

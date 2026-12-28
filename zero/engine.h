@@ -1213,6 +1213,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     swa_lo_ = 0;
     att_hi_ = att_lo_ = 0;  // (the shared attention's rings, engine_rings.h)
     pend_toks_.clear();
+    dfl_pend_ = 0;
     last_drafts_.clear();  // (a verification pass never settled, a batch that threw: nothing left of them)
     mtp_tier_.reset();
     vrows_ = dfl_used_ = spec_ = false;
@@ -1880,7 +1881,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // state): possible while the rings still hold the window before P (engine_rings.h). Others use snapshot()/restore().
   bool rewind(int P) {
     TP_MIRROR(rewind(P), TpMirror::kNone, 0);
-    return att_rings() && att_rewind(P);
+    if (!att_rings()) return false;
+    flush_mtp_pending();  // (its waiting rows count back from this position)
+    return att_rewind(P);
   }
 
   // Logits predicting the token after row `row` of the last processed chunk (for perplexity evaluation).
@@ -1972,6 +1975,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (has_mtp) {
       CL_CHECK(clEnqueueCopyBuffer(cl_.queue, s.h, hlast_, 0, 0, mtp_hw() * 4, 0, nullptr, nullptr));
       pend_toks_.clear();
+      dfl_pend_ = 0;
       mtp_tier_.reset();
     }
     pos = s.pos;
@@ -2335,9 +2339,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                                   std::memory_order_relaxed);
     switch (p.route) {
       case gemm::Route::HostCpuGemv:
-        if (mm_host_cpu(name, w, Mp, C, c_off, acc)) return;
-        plan_gemv(w, p.gemv);  // (not reached: host_cpu_gemv takes what host_cpu_takes said; the GPU's GEMV if not)
-        return mm_gemv(name, w, p.gemv, Mp, C, c_off, acc, act32);
+        return mm_host_cpu(name, w, Mp, C, ldc, c_off, acc);
       case gemm::Route::Gemv: return mm_gemv(name, w, p.gemv, Mp, C, c_off, acc, act32);
       case gemm::Route::GemvMt: return mm_gemv_mt(name, w, p.mt, Mp, C, ldc, c_off, acc);
       default: break;
@@ -2354,17 +2356,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     mm_tile(name, w, p.tile, Mp, C, ldc, c_off, acc, act32);
   }
-  // the CPU's share of one token: a matrix in host memory computed by the CPU (ARC_HOST_CPU=1, zero/cpu/engine_hostcpu.h)
-  bool mm_host_cpu(const char* name, const GpuWeight& w, int Mp, cl_mem C, int c_off, int acc) {
+  // the CPU's share of a pass of 1-8 rows: a matrix in host memory computed by the CPU (ARC_HOST_CPU=1,
+  // zero/cpu/engine_hostcpu.h)
+  void mm_host_cpu(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc) {
     const GemmRouteScope rs(*this, gemm::Route::HostCpuGemv);  // (builds and launches no kernel)
-    if (!host_cpu_gemv(w, Mp, C, c_off, acc)) return false;
+    host_cpu_gemv(w, Mp, C, ldc, c_off, acc);
     rd_bytes += raw_bytes(w);
     if (profile) {  // (the CPU's time in the profile, a row of its own: "gemm_up (CPU)")
       const std::string n = std::string(name) + " (CPU)";
       prof_ms[n] += hcpu_last_ms_;
       prof_n[n]++;
     }
-    return true;
   }
   // (--prof's bytes, zero/engine.h launch_bytes: the bytes a launch reads and writes at least once, its weight's
   //  form as that kernel reads it, the activations' int8 rows and their per-32 scales, the output's floats (read too
