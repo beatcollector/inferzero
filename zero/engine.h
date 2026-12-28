@@ -2485,7 +2485,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     h8_pre_live_ = false;  // (aq_ gets new rows: rmsnorm_h8's rotation is no longer theirs; audit 2026-11-14 I3)
     float eps = hp.eps;
     int wh = 0;
-    set_args(k_rmsnorm_, 0, x, row_off, w, K, Mp, T, eps, aq_, asc_, absum_, big_, wh, act32);
+    const cl_mem pw = post_norm_take(x, row_off, K, T, outch_ < 0);  // (block_out's output norm in this launch)
+    cl_kernel k = pw ? kernel("ops", rmsnorm_defs_ + " -DPNX=" + std::to_string(K), "rmsnorm_quant") : k_rmsnorm_;
+    set_args(k, 0, x, row_off, w, K, Mp, T, eps, aq_, asc_, absum_, big_, wh, act32);
+    if (pw) set_args(k, 13, x_, big_, pw, hp.post_eps);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
     if (wide_rows(T)) {  // (a work-group per 16 superblocks, each summing the row itself; the valid rows only)
       gws[0] = 256 * (size_t)((K / 256 + 15) / 16);
@@ -2494,8 +2497,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // (--prof's bytes: the valid rows' floats and the norm weight read; the int8 rows, their scales (per 32 or 256)
     //  and per-16 sums written, and H8R's float copy where the engine keeps one, H8F)
     launch_bytes((uint64_t)T * K * 4 + (uint64_t)K * 4 +
-                 (uint64_t)T * (K + K / (act32 ? 32 : 256) * 4 + K / 16 * 2 + (h8f_off_ ? (uint64_t)K * 4 : 0)));
-    run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
+                 (uint64_t)T * (K + K / (act32 ? 32 : 256) * 4 + K / 16 * 2 + (h8f_off_ ? (uint64_t)K * 4 : 0)) +
+                 (pw ? (uint64_t)T * K * 8 + (uint64_t)K * 4 : 0));  // (the output's rows read, x written, its weight)
+    run(pw ? "post_norm_quant" : "rmsnorm_quant", k, 2, gws, lws);
   }
 
   // ---------------------------------------------------------------- forward pieces
@@ -2623,9 +2627,13 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       if (dfl_) dfl_capture(L.il, T, Mp);
       return;
     }
+    // (the attention's output norm in the FFN's input norm: block_out, post_norm_take. Where layer_ffn runs next)
+    post_pend_ = nullptr;
+    post_next_ = post_norm_x() && !dbg_rows && !hp.moe_beside_ffn && !hp.moe_layer(L.il);
     if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
     else if (tp_att_idle_) tp_attn_idle(L.attn_out_norm);  // (ARC_TP_ATT_KVSPLIT: no attention here, its weights, KV)
     else layer_attn(L, T, Mp);
+    post_next_ = false;
     if (dbg_rows) dbg_row(T - 1);
     if (hp.moe_beside_ffn) experts_beside(L, T, Mp);  // (into lat_; layer_ffn joins them)
     if (hp.moe_layer(L.il) && !hp.moe_beside_ffn) layer_moe(L, T, Mp);

@@ -90,6 +90,7 @@ $rules = @(
   @('^PROMPT_GRF$', 'the prompt GEMMs', 'yes'),
   @('^OUTCH$', 'the prompt GEMMs', 'no'),  # (the residual's outlier channel kept exact around every product)
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
+  @('^POST_NORM_X$', 'the prompt GEMMs', 'yes'),  # (their input norm)
   @('^W8_ROWS$', 'the prompt GEMMs', 'yes'),
   @('^(TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q|MT_STACK)', 'the generation GEMVs and the head', 'yes'),
@@ -275,6 +276,10 @@ $overrides["FA_XMX"] = (
 $overrides["FA_XMX_WG"] = (
   "stays with ARC_FA_XMX: its shape (token groups of 8, q heads, sub-groups a token group, dims a V read), for " +
   "sweeps")
+# (perf/post-norm-next: the attention's output norm in the FFN's input norm, rmsnorm_quant / rmsnorm_h8r -DPNX)
+$overrides["POST_NORM_X"] = (
+  "opt-in (bit for bit; Muse Glimmer, Gemma 4: a launch less a layer): the B580, the A770 and the 245K to time, " +
+  "then the default where it is not slower")
 # (feat/hc-w8: Flash Next's prompt mixers as two-pass int8 GEMMs; KL-checked, opt-in until measured)
 $overrides["HC_W8"] = "the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08, Lunar Lake since 2026-12-09, Alchemist since 2026-12-10 (DP4a, KL-checked; a 140V +5.6 % precise pp4096; an A770 +4.7 %, +18.7 % with MOE_Q2_GEMM, #125; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere"
 $overrides["HC_W8_ONE"] = "on for Alchemist since 2026-12-25 (every Alchemist card with DPAS " +

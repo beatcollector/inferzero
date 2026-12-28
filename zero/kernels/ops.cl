@@ -199,6 +199,33 @@ __kernel void ple_gate_quant(__global const float* g, __global const float* pl, 
   quant_store16(v, 0, m, M, NPL, aq, asc, absum, act32);
 }
 
+// -DPNX=K (rmsnorm_quant, rmsnorm_h8r; ARC_POST_NORM_X, zero/engine_qwen.h block_out): post_norm_add's work first in
+// the same work-group, x += rmsnorm(t) * pw at peps (below), the new row kept in local memory for the norm that reads
+// it: one launch instead of two, and x read once instead of three times. Each sum over the same values in the same order as
+// the two kernels', so the same bits. One work-group a row, row_off 0
+#ifdef PNX
+#define PNX_ARG , __global float* xw, __global const float* pt, __global const float* pw, float peps
+// writes the row to xr and xn (work-item i's values i, i + 256, ..: a barrier before others read them); returns this
+// work-item's part of the new row's sum of squares
+inline float pnx_row(__local float* xn, __global float* xr, __global const float* tr, __global const float* w, int K,
+                     float eps, bool valid) {
+  float st = 0.0f, ss = 0.0f;
+  if (valid)
+    for (int i = get_local_id(0); i < K; i += get_local_size(0)) st += tr[i] * tr[i];
+  st = work_group_reduce_add(st);
+  const float r = rsqrt(st / K + eps);
+  if (valid)
+    for (int i = get_local_id(0); i < K; i += get_local_size(0)) {
+      const float v = xr[i] + tr[i] * r * w[i];
+      xr[i] = v;
+      xn[i] = v;
+      ss += v * v;
+    }
+  return ss;
+}
+#else
+#define PNX_ARG
+#endif
 // y = rmsnorm(x[row_off + m]) * w, quantized for the next GEMM. Optionally also stores y as f32.
 // Work-group: 256 items per row; grid (256, M), or (256 * G, T) for a 1-8 token pass: each of the G work-groups
 // sums the whole row's squares the same way (bit-identical r) and quantizes its share of the superblocks.
@@ -209,14 +236,25 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
 #ifdef OUTCH
                             , __global float* kept
 #endif
-) {
+                            PNX_ARG) {
+#ifdef PNX
+  __local float xn[PNX];
+#endif
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
+#ifdef PNX
+  __local const float* xr = xn;
+  float ss = pnx_row(xn, xw + (size_t)m * K, pt + (size_t)m * K, pw, K, peps, valid);
+#else
   __global const float* xr = x + (size_t)(m + row_off) * K;
   float ss = 0.0f;
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += xr[i] * xr[i];
+#endif
   ss = work_group_reduce_add(ss);
+#ifdef PNX
+  barrier(CLK_LOCAL_MEM_FENCE);
+#endif
   const float r = rsqrt(ss / K + eps);
   const int lane = get_sub_group_local_id();
   // (superblocks over every sub-group of the grid: grid (256, M) is one work-group per row as before; a 1-8 token
@@ -631,16 +669,24 @@ __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const float* w, int K, int M, int M_valid,
                           float eps, __global char* aq, __global float* asc, __global ushort* absum,
                           __global float* hout, int write_h, int act32, __global uint* restrict aqh,
-                          __global float* restrict asch) {
+                          __global float* restrict asch PNX_ARG) {
   __local float rowv[H8N_K];
   __local float red[16];
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
+#ifdef PNX
+  __local const float* xr = rowv;
+  float ss = pnx_row(rowv, xw + (size_t)m * K, pt + (size_t)m * K, pw, K, peps, valid);
+#else
   __global const float* xr = x + (size_t)(m + row_off) * K;
   float ss = 0.0f;
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += xr[i] * xr[i];
+#endif
   ss = work_group_reduce_add(ss);
+#ifdef PNX
+  barrier(CLK_LOCAL_MEM_FENCE);
+#endif
   const float r = rsqrt(ss / K + eps);
   const int lane = get_sub_group_local_id();
   for (int s = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); s < K / 256;

@@ -606,6 +606,10 @@
   std::vector<Layer> layers_;
   cl_kernel k_rope_tab_ = nullptr;
   cl_kernel k_post_join_ = nullptr;  // (post_norm_add -DPNA_BESIDE: Hparams::moe_beside_ffn)
+  std::string rmsnorm_defs_;            // (k_rmsnorm_'s build options, for its -DPNX form)
+  bool post_next_ = false;              // (run_layer: the norm of x_ follows the attention at once, block_out)
+  cl_mem post_pend_ = nullptr;          // (block_out's output norm weight, left to that norm: post_norm_take)
+  int post_pend_T_ = 0;
   cl_kernel k_post_norm_ = nullptr;  // (ops.cl post_norm_add: Hparams::post_norms' output norms, block_out)
   // the Qwen hybrids' RoPE table (ARC_ROPE_TAB) and the rows it holds: rotary positions from qrt_pos_, qrt_T_ of them
   cl_kernel k_attn_prep_t_ = nullptr, k_rope_tab_q_ = nullptr;

@@ -1050,7 +1050,29 @@
   void block_out(const char* name, const GpuWeight& wt, int Mp, int act32, cl_mem w, int T) {
     if (!hp.post_norms) return tp_out(name, wt, Mp, act32);
     tp_out_to(name, wt, Mp, act32, big_, false);
+    if (post_next_) {  // (left to the FFN's input norm, which runs next: post_norm_take)
+      post_pend_ = w, post_pend_T_ = T;
+      return;
+    }
     post_norm_add(w, T);
+  }
+  // ARC_POST_NORM_X=1 (2026-12-28, opt-in until timed): the attention's output norm and its add to x_ done by the FFN's
+  // input norm, which reads the rows it makes (rmsnorm_quant / rmsnorm_h8r -DPNX): a launch less a layer, the same bits
+  bool post_norm_x() const {
+    static const bool on = getenv("ARC_POST_NORM_X") && atoi(getenv("ARC_POST_NORM_X")) != 0;
+    return on && hp.post_norms;
+  }
+  // for a norm of x's rows about to launch: the output norm's weight block_out left, if this launch can take it (one
+  // work-group a row, the row in local memory, able: the caller's own limits); one it cannot take runs here first
+  cl_mem post_norm_take(cl_mem x, int row_off, int K, int T, bool able) {
+    const cl_mem w = post_pend_;
+    if (!w) return nullptr;
+    post_pend_ = nullptr;
+    if (able && x == x_ && row_off == 0 && K == hp.n_embd && T == post_pend_T_ && (size_t)K * 4 + 64 <= 60 * 1024 &&
+        !(wide_rows(T) && K > 4096))
+      return w;
+    post_norm_add(w, post_pend_T_);
+    return nullptr;
   }
   // x_ += rmsnorm(big_) * w at post_eps, T rows (block_out, and a split's shard without attention heads); the sum
   // times `scale` after a layer's FFN (Layer::out_scale)

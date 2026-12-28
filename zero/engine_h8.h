@@ -420,15 +420,18 @@
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     // (gemm_xw8's packed order where it will read them, as h8_act writes it: since 2026-11-17, so the 140T preset, whose
     //  GEMMs read the packed order, can take the fused norm; before, ARC_H8_NORM fell back to rmsnorm_quant there)
+    const cl_mem pw = post_norm_take(x, row_off, K, T, true);  // (block_out's output norm in this launch)
     cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" +
                                     std::to_string(hb) + " -DH8N_K=" + std::to_string(K) +
-                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) + h8n_form_defs(hb),
+                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) +
+                                    h8n_form_defs(hb) + (pw ? " -DPNX=" + std::to_string(K) : std::string()),
                          "rmsnorm_h8r");
     float eps = hp.eps;
     int wh = 0, KK = K, MM = Mp, TT = T, a32 = act32;
     set_args(k, 0, x, row_off, w, KK, MM, TT, eps, aq_, asc_, absum_, big_, wh, a32, h8_aq_, h8_asc_);
+    if (pw) set_args(k, 15, x_, big_, pw, hp.post_eps);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-    run("rmsnorm_h8r", k, 2, gws, lws);
+    run(pw ? "post_norm_h8r" : "rmsnorm_h8r", k, 2, gws, lws);
     h8_pre_live_ = true, h8_pre_M_ = Mp, h8_pre_K_ = K;
   }
   // ---- ARC_H8_OUT=1 (2026-11-22, opt-in; the A770 plan's H8 passes): the inputs of the DeltaNet and attention output
