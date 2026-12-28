@@ -193,6 +193,9 @@ Unit "The launchers' switches: greyed with the right reason, every switch with a
 Unit "The models' modes: old switches, saved options, presets, kept choices" (Get-Command powershell).Source @(
   "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
   "tests\test_launcher_modes.ps1") "test_launcher_modes: all passed"
+Unit "zero-server restart: the options it takes over, and the ones it leaves" (Get-Command powershell).Source @(
+  "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+  "tests\test_restart_options.ps1") "test_restart_options: all passed"
 Unit "Inkling 2's DSpark drafter: found next to the model, passed by zero-server (dry runs)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_dspark.ps1") "test_dspark: all passed"
 Unit "The list of ARC_* switches the programs read is current (src/arc_switches.h)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_switch_list.ps1") "is current"
 Unit "Every kernel has a route in docs/routes.md (the migration leaves none behind)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_route_table.ps1") " 0 problem\(s\)"
@@ -237,6 +240,9 @@ Unit "the RAM tier's free space: merged, no slivers, slots (#133)" .\bin\test_ti
 Unit "drafting off only while it loses (#122's numbers)" .\bin\test_draft_guard.exe @() "ALL OK"
 Unit "a long prompt's calls, checkpoints and retries" .\bin\test_prompt_plan.exe @() "ALL OK"
 Unit "the data folder under a name outside the code page (#131)" .\bin\test_app_dir.exe @() "test_app_dir: all passed"
+Unit "a cached kernel file without its kernel (#125)" .\bin\test_kcache.exe @() "ALL OK"
+Unit "the program and its kernel files belong together (#125)" .\bin\test_kernels_sum.exe @() "ALL OK"
+Unit "a saved system prompt belongs to the build that made it (#125)" .\bin\test_state_key.exe @() "ALL OK"
 Unit "serverz's kernel and web UI folders: the program's own first" .\bin\test_find_dir.exe @() "ALL OK"
 Unit "a card's PCIe link, and the number a GPU order gives it" .\bin\test_pcie_link.exe @() "ALL OK"
 Unit "experts in ordinary RAM (#131)" .\bin\test_plain_tier.exe @() "ALL OK"

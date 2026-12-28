@@ -1,6 +1,7 @@
 # Design: one shared GEMM layer for every model
 
-Status: draft for the user's review (2026-11-24). Nothing is built yet.
+Status: written as a draft on 2026-11-24, built since in `zero/gemm/` (what is where: AGENTS.md's map). The text keeps the
+plan as it was; a part that was dropped says so.
 
 ## 1. Why
 

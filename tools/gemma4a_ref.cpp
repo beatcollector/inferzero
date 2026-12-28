@@ -9,7 +9,7 @@
 // an RMS norm without weight and the projection into the language model. Weights are the mmproj's (BF16 / F32) as
 // f32, activations f32, sums of products in f32 FMA (8 lanes), norms in double.
 // Compares with the GPU encoder's rows that bin/vision_testz.exe writes (<clip>.g4a.bin) and writes its own rows with
-// the same header to <clip>.g4a.ref.bin (for vision_testz ARC_AUDIO_EMB and tools/ref_forward REF_EMB).
+// the same header to <clip>.g4a.ref.bin (for tools/ref_forward REF_EMB).
 // Lower-precision simulations (environment): REF_AW=f16 the weights rounded to f16 as the GPU stores them.
 // usage: gemma4a_ref mmproj.gguf clip   (after: vision_testz model.gguf mmproj.gguf clip)
 #include "../src/audio.h"

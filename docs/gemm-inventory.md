@@ -1,5 +1,9 @@
 # GEMM inventory: the contract the shared GEMM layer must meet
 
+(A record of 2026-11-27. `ARC_Q2` is gone too.)
+`zero/xe2/` in the text below is gone since 2026-12-26: its files are `zero/gemm/switches.h`,
+`zero/gemm/strategies/h8_wide.h`, `zero/gemm/strategies/expert_x.h` and `zero/cpu/`.
+
 Phase 0 of the move to one shared GEMM layer ([docs/design-shared-gemm.md](design-shared-gemm.md)), approved by the
 user on 2026-11-27. The direction:
 1. collect the fastest GEMM and GEMV forms, their scaling forms included;

@@ -5,6 +5,7 @@
 #include "../zero/gemm/accuracy.h"
 #include "../zero/gemm/modes.h"
 #include <cstdio>
+#include <cstring>
 
 using namespace gemm;
 
@@ -71,6 +72,19 @@ int main() {
   for (const auto& t : models)
     for (int mode = 0; mode <= 2; ++mode)
       check(mode_form(t.k, mode).h8_dense == (t.k == ModeKind::Qwen35Moe && mode != 1), t.name, "H8 dense", mode, 0);
+  // (two modes with states that can be saved and other results: never one folder, which mixed Qwen3.6 35B-A3B's
+  //  precise and balanced chats until 2026-12-28)
+  for (const auto& t : models)
+    for (int a = 0; a <= 2; ++a)
+      for (int b = 0; b <= 2; ++b) {
+        const ModeForm x = mode_form(t.k, a), y = mode_form(t.k, b);
+        const bool same = !strcmp(mode_states(t.k, a), mode_states(t.k, b));
+        if (x.runs == y.runs) check(same, t.name, "one form, two folders of states", a, b);
+        else if (x.kv != KvForm::F16 && y.kv != KvForm::F16) check(!same, t.name, "two modes share states", a, b);
+      }
+  check(!strcmp(mode_states(ModeKind::Qwen4, 2), "-kv8") && !*mode_states(ModeKind::Qwen4, 0) &&
+            !*mode_states(ModeKind::Qwen35Moe, 2) && !*mode_states(ModeKind::Other, 2),
+        "all", "a folder name of the releases before changed", -1, 0);
   // (the model whose class asks for two passes, Qwen3 dense, is "other": no mode lowers it)
   check(accuracy_of(AccuracyModel{true}) == Accuracy::TwoPass, "Qwen3 dense", "its class", -1, 0);
   printf("test_modes: %d cases, %d failed\n%s\n", cases, fails, fails ? "FAILED" : "ALL OK");

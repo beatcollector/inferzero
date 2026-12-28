@@ -139,6 +139,53 @@ try {
     Write-Text "data\presets\own.json" '{"Model":"qwen4","Precise":true}'
     $o = Plan @("start", "-Preset", "own")
     Check "an old -Precise preset leaves Fast ($o)" ($o.Contains("would switch") -and -not $o.Contains("--mode")) $true
+    # restart takes the options of the start (the rule itself: test_restart_options.ps1): what a start remembers, from
+    # its dry run, put into server.json; then the restart's command
+    $j = (Plan @("start", "-Model", "qwen4", "-Ctx", "4096", "-Host", "0.0.0.0", "-Mmproj", $mine, "-NoTerminal",
+        "-ExpertRamGb", "2.5", "-Json")) | ConvertFrom-Json
+    Check "a start remembers" (($j.given.PSObject.Properties | ForEach-Object { $_.Name }) -join " ") `
+      "Ctx Mmproj ListenHost ExpertRamGb NoTerminal"
+    function Write-Given($given, [string]$id = "qwen4", [string]$flags = "") {
+      Write-Text "data\server.json" (ConvertTo-Json @{ path = (Join-Path $dir "qwen4.gguf"); alias = $id
+        engine = "zero"; extra = "$flags|think 8192"; ctx = "4096"; port = $port; given = $given })
+    }
+    Write-Given $j.given
+    $served.body = Get-ServedJson "qwen4" "balanced" ""
+    $o = Plan @("restart")
+    Check "restart: all of them ($o)" ($o.Contains("--ctx 4096") -and $o.Contains("--host 0.0.0.0") -and
+      $o.Contains("--mmproj") -and $o.Contains("--no-terminal") -and $o.Contains("--expert-ram-gb 2.5") -and
+      $o.Contains("Kept from the running server: -Ctx 4096 -Mmproj")) $true
+    $o = Plan @("restart", "-Ctx", "auto", "-Host", "127.0.0.1")
+    Check "restart: those given now win ($o)" ($o.Contains("--ctx auto") -and $o.Contains("--host 127.0.0.1") -and
+      -not $o.Contains("0.0.0.0") -and $o.Contains("--no-terminal")) $true
+    $served.body = Get-ServedJson "qwen4-fast" "fast" "qwen4"
+    $o = Plan @("restart")
+    Check "restart: the same model in another mode ($o)" ($o.Contains("--ctx 4096") -and
+      $o.Contains("--mode fast")) $true
+    foreach ($c in @(@("flash-next", @("restart")), @("qwen4", @("restart", "-Model", "flash-next")))) {
+      $served.body = Get-ServedJson $c[0] "balanced" ""
+      $o = Plan $c[1]
+      Check "restart: another model leaves its options out ($o)" ($o.Contains("flash.gguf") -and
+        -not $o.Contains("--ctx 4096") -and -not $o.Contains("--mmproj") -and $o.Contains("--host 0.0.0.0")) $true
+    }
+    $served.body = Get-ServedJson "qwen4" "fast" ""
+    Write-Given $j.given "qwen4" "--slots 2 --mode fast"
+    $o = Plan @("restart")
+    Check "restart: slots and mode named too ($o)" $o.Contains("server: -Slots 2 -Mode fast -Ctx 4096") $true
+    $o = Plan @("restart", "-Defaults", "-NoSwap")
+    Check "restart -Defaults ($o)" ($o.Contains("--no-swap") -and -not $o.Contains("Kept from") -and
+      -not ($o -match "--(host|slots|mode|mmproj|no-terminal|expert-ram-gb)\b|--ctx 4096")) $true
+    Write-Text "data\presets\swap.json" '{"Model":"qwen4","NoSwap":true}'
+    $o = Plan @("restart", "-Preset", "swap")
+    Check "restart -Preset: the preset's own set ($o)" ($o.Contains("--no-swap") -and
+      -not $o.Contains("--host")) $true
+    $o = Plan @("start", "-Model", "qwen4", "-NoSwap")
+    Check "a start takes none over ($o)" ($o.Contains("--no-swap") -and -not $o.Contains("--host")) $true
+    Write-State "qwen4.gguf" "qwen4" "--slots 2"
+    $o = Plan @("restart")
+    Check "a server.json of before: as before ($o)" ($o.Contains("--slots 2") -and -not $o.Contains("--ctx 4096")) $true
+    $o = Plan @("start", "-Defaults")
+    Check "-Defaults is restart's ($o)" $o.Contains("-Defaults is for zero-server restart") $true
     [IO.File]::Delete((Join-Path $dir "data\server.json"))
     # the options of before 2026-12-25, in a preset and in options.json (nothing runs on this port)
     $tcp2 = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)

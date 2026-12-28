@@ -34,6 +34,9 @@ and the RAM are the planned ones, read where the engine reads its own: `zrt::Pla
 not, 8-lane sub-groups, XMX, 2D block loads), the device's `global_mem`, the Windows budget, and `plat::ram_planned`.
 `--ctx auto`'s remembered rows (`ctx-auto.txt`) are neither read nor written.
 
+An integrated GPU's plan counts the GPU share. On Windows a real load can end with a smaller expert cache,
+never a larger one: it also keeps to what Windows allows at that moment, which no plan can know. The context is the planned one.
+
 A Windows build plans Windows and a Linux build plans Linux (the OS is in the first line). On this laptop the plan at
 its own size gives what a real load of Qwen4 35B-A3B gives: 131,072 tokens, chunks of 4,096, an expert cache of
 11.34 GiB (68 %, 7,074 slots), staging 264 MiB.

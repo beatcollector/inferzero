@@ -89,7 +89,9 @@ stay f16, 24 MB, where int8 left one token of a clip 30 % off). 60 s of a record
 (`asr_testz --kl-files`, `ref_forward` with `REF_EMB`), 167 transcript positions: KL max 0.000003 (f16) / 0.000002
 (int8), the top token the same everywhere. `ARC_ASR_Q2=0`: the f16 encoder. The server now keeps **one slot** by
 default (`--asr-slots N`, `zero-server -AsrSlots N`, 1-4; each more ~0.6 GiB, faster only for clips over 4 minutes):
-Qwen3-ASR alone 3.15 GiB in the server. No register spills in the encoder's kernels (the driver's `ARC_ZE_KPROPS`
+Qwen3-ASR alone 3.15 GiB in the server (2026-12-28, Windows' count for `serverz -m none` on a Core Ultra 5 125H: 2.94 GiB
+loaded, 3.12 GiB = 3.35 GB after a 1-minute clip, 3.17 GiB = 3.41 GB after 4 minutes; the server keeps 3.65 GiB free for
+it, an estimate on the safe side, and that is the figure in its log). No register spills in the encoder's kernels (the driver's `ARC_ZE_KPROPS`
 and ocloc 2026.1); 8 rows per GEMM tile instead of 16 was slower (int8 +7 %, f16 +36 %).
 
 The GEMM form of the weights is decoded just in time for each 512-token prompt chunk (`w8_budget_gb` 0, `chunk`
