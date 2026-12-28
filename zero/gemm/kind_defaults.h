@@ -656,7 +656,7 @@ struct GpuDefaults {
   // bit 2 fast hc_up1 (-DHC_UP_OPT); bit for bit; set in defaults_for)
   int hc_dec = 0;
 
-  // the DFlash2 drafter's attention: work-groups a KV head of 8 query heads (dfl_attn_t -DDFT_P, ARC_DFL_ATTN_P; set in
+  // the DFlash2 drafter's attention: work-groups a KV head of 8 query heads (dfl_attn_t's DFT_G, ARC_DFL_ATTN_P; set in
   // defaults_for)
   int dfl_attn_p = 1;
 

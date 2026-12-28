@@ -42,7 +42,7 @@ SERVERZ="$ROOT/bin/serverz"
 # ---- the catalog: key|name|repo|GB|disk GB|RAM GB|mtp|files (space-separated)|drafter repo|drafter file|extra repo|extra file|extra into|words
 # (words: the model's, as serverz --list-models "opts" gives them (dense moe moe_std qsa flashnext mtp h8;
 #  by_layers is m_words'), vision and
-#  dspark (Inkling 2's drafter), dflash (a DFlash2 GGUF in the model's repository and no MTP block: Muse Glimmer),
+#  dspark (Inkling 2's drafter), dflash (a DFlash2 / DSpark GGUF beside the model, no MTP block: Glimmer, Spark-X2.6),
 #  for the switches; df=NAME: a DFlash2 drafter for it is a cache repository whose name holds NAME and DFlash)
 CATALOG=(
 "4b|Qwen3.5 4B (fastest; MTP, reads images)|unsloth/Qwen3.5-4B-MTP-GGUF|3.7||16|1|Qwen3.5-4B-UD-Q4_K_XL.gguf mmproj-F16.gguf||||||dense mtp h8 vision"
@@ -55,6 +55,12 @@ CATALOG=(
 "Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf "\
 "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"\
 "||||||dense dflash vision"
+"nb3b|Nanbeige4.3 3B (small and new; text only; drafter)|Xylolabs/Nanbeige4.3-3B-GGUF|4.4||16|1|"\
+"Nanbeige4.3-3B-Q6_K.gguf Nanbeige4.3-3B-Dflash2-Q8_0.gguf"\
+"|Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF|Nanbeige4.3-3B-Dflash2-Q8_0.gguf||||dense dflash"
+"spark|Spark-X2.6 4B (small and new; text only; drafter)|XHToken/Spark-X2.6-4B-GGUF|4.8||16|1|"\
+"Spark-X2.6-4B-Q4_K_M.gguf Spark-X2.6-4B-DSpark.gguf|XHToken/Spark-X2.6-4B-DSpark-GGUF|Spark-X2.6-4B-DSpark.gguf"\
+"||||dense dflash"
 "nemotron|Nemotron Cascade 3 30B-A3B (new; mixture of experts; text only)|"\
 "mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-i1-GGUF|18.0|35|32|0|"\
 "Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf||||||moe"
@@ -762,7 +768,10 @@ if [ -f "$ROOT/scripts/launcher-gpus.sh" ]; then . "$ROOT/scripts/launcher-gpus.
 else GL_N=0; gl_list() { return 1; }; gl_ready() { return 0; }; gl_tick_plan() { return 1; }; fi
 tui_cut_v() { local s=$1 n=$2; if [ ${#s} -le "$n" ]; then printf -v TUI_CUT '%-*s' "$n" "$s"; else TUI_CUT="${s:0:$((n - 1))}~"; fi; }  # (tui_cut into TUI_CUT)
 # the modes of a model that has more than one (serverz --mode, docs/design-three-modes.md); none is chosen for the user
-m_modes() { sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'; }  # KEY
+m_modes() {  # KEY
+  if [ "$1" = nb3b ]; then printf 'balanced precise'; return 0; fi  # (Nanbeige4.3: its fast mode is the balanced one)
+  sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'
+}
 mode_text() {  # MODE: what it is
   case "$1" in
     fast) printf 'the fastest; less exact, most of all on code and tables';;
@@ -790,15 +799,15 @@ mode_pick() {  # KEY
   MODE=${TUI_MODE[$1]:-}
   if [ -n "$MODE" ]; then say "mode: $MODE, as chosen before (--mode changes it)"; return 0; fi
   if [ "$YES" = 1 ] || ! [ -t 0 ] || ! [ -t 1 ]; then
-    say "mode: the model's default (--mode fast, balanced or precise)"; return 0
+    say "mode: the model's default (--mode ${ms// /, })"; return 0
   fi
   say ""; say "Mode, speed against accuracy:"
   for s in $ms; do printf '  %-9s %s\n' "$s" "$(mode_text "$s")"; done
   while :; do
     read -r -p "Which one? " s || return 130
     s=${s,,}
-    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;;
-      *) say "fast, balanced or precise"; continue;; esac
+    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;; *) MODE="";; esac
+    [[ -n "$MODE" && " $ms " == *" $MODE "* ]] || { MODE=""; say "one of: ${ms// /, }"; continue; }
     TUI_MODE[$1]=$MODE; tui_mem_save; return 0
   done
 }
@@ -1134,8 +1143,12 @@ tui_toggle() {  # the focused item: Space
   local k=${TUI_KEYS[$TUI_SEL]} it=${TUI_ITEMS[$TUI_FOC]} c d w nx="" first="" take=0
   case "$it" in
     mode)
-      case "${MODE:-${TUI_MODE[$k]:-}}" in fast) TUI_MODE[$k]=balanced;; balanced) TUI_MODE[$k]=precise;;
-        *) TUI_MODE[$k]=fast;; esac
+      for w in $(m_modes "$k"); do  # (the one after the chosen, else the first)
+        [ -n "$first" ] || first=$w
+        [ "$take" = 1 ] && { nx=$w; break; }
+        [ "${MODE:-${TUI_MODE[$k]:-}}" = "$w" ] && take=1
+      done
+      TUI_MODE[$k]=${nx:-$first}
       MODE="";;  # (--mode of the command line was the first choice; the menu's counts from here)
     draft)
       c=$(tui_draft_choices "$k"); d=${TUI_DRAFT[$k]:-$(tui_draft_default "$k")}

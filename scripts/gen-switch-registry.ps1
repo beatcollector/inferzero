@@ -91,9 +91,9 @@ $rules = @(
   @('^OUTCH$', 'the prompt GEMMs', 'no'),  # (the residual's outlier channel kept exact around every product)
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
   @('^W8_ROWS$', 'the prompt GEMMs', 'yes'),
-  @('^(TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
+  @('^(TIGHT_SMALL|DENSE_FOLD|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q|MT_STACK)', 'the generation GEMVs and the head', 'yes'),
-  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|ROPE_TAB)', 'attention', 'yes'),
+  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|KV_BLK|ROPE_TAB)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^XHOST', 'the expert cache and its file', 'no'),
@@ -106,11 +106,12 @@ $rules = @(
   @('^(WH_Q2|WH_RB)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(VIT_Q2|VIT_XMX|VIT_ATTN_XMX|ASR_Q2)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(ASR_|WH_|VIT_|VIS_|MEDIA_)', 'the encoders (vision, audio, speech)', 'no'),
-  @('^F32_XMX', 'the prompt GEMMs', 'yes'),
+  @('^(F32_XMX|FFN_GELU)', 'the prompt GEMMs', 'yes'),
   @('^(FN_|HC_|HCF_|QSA)', 'a model''s own path: Flash Next', 'yes'),
   @('^(DS_)', 'a model''s own path: DeepSeek-V4.1', 'yes'),
   @('^(INK_)', 'a model''s own path: Inkling 2', 'yes'),
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
+  @('^(NB_)', 'a model''s own path: Nanbeige4.3', 'yes'),
   @('^(STREAM_)', 'a model''s own path: NemoChonk', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
@@ -160,6 +161,7 @@ $overrides = @{
   DFL_GAPMAX = $reg; ECOQOS = $reg; WH_Q2 = $reg; XPF_MIN = $reg; XWARM = $reg; DS_KV32 = $reg
   Q3_KF32 = $reg  # (memory: server_catalog.h's estimate key reads them)
   Q3_Q2 = $hid  # (one pass on a two-pass model, for a KL bisect: zero/gemm/accuracy.h)
+  NB_FLOAT = $hid; NB_Q2 = $hid  # (Nanbeige4.3's more precise forms: zero/engine_nanbeige.h)
   FN_AB32 = $reg; FN_HCBF16 = $reg; HC_Q8EXACT = $reg; HC_EXACT = $reg
   FN_RT32 = $reg; HC_F32 = $reg; HEAD_Q = $reg; HEAD_Q4 = $reg; ASR_Q2 = $reg
   VIT_Q2 = $reg; W8_MINS = $reg; INK_RESIDENT = $reg; NPU_DOWN = $reg; NPU_MIN = $reg; NPU_QKV = $reg; NPU_SHARE = $reg
@@ -240,6 +242,8 @@ $overrides["MTP_VOCAB_TIER"] = "opt-in (2-hit non-ASCII full-head fallback for A
 $overrides["DFL_ATTN"] = ("the default since 2026-12-21 (the DFlash2 drafter's attention split over the keys; " +
   "the drafts only, the answers unchanged; the laptop's Muse Glimmer 186 -> 13 ms a step); =0 the old dfl_attn; " +
   "=2 the shared float attention's split form, off until measured")
+$overrides["DFL_Q4"] = "a GGUF drafter's float matrices as Q4_0, not Q8_0 (the drafts only, the answers " +
+  "unchanged): on for Spark-X's DSpark file; =1 / =0 for any drafter"
 $overrides["DFL_GEMV"] = ("the default since 2026-12-21 (the DFlash2 drafter's 16-row products, where its weights " +
   "have no resident W8 form, as one pass of the 9-16-row many-row GEMV, each weight read once; the drafts only, " +
   "the answers unchanged); =2 two passes of 8 rows; =0 the prompt tile")
@@ -248,6 +252,8 @@ $overrides["MOE_RG_TM"] = "opt-in (=32 / =64; 16-lane XMX, bit for bit, 0 scratc
 $overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)"
 $overrides["ROPE_TAB"] = ("the default on Alchemist and the B-series since 2026-12-12 (bit for bit; an A770's 27B " +
   "+2.6 %, a Pro B60's Qwen4 +1.1 %), =0 off; =1 elsewhere to try")
+$overrides["KV_BLK"] = "opt-in (bit for bit: a prompt chunk's K / V written a 16-key block at a time): the box to " +
+  "measure, then the default where it wins"
 $overrides["PROMPT_GRF"] = ("the default (256) on Alchemist and the 140T since 2026-12-11 (bit for bit, prompts " +
   "only; an A770's W8 decode 52.4 -> 15.9 ms in a 27B 4K prompt, a 140T's 160.9 -> 92.0), =128 off; =256 " +
   "elsewhere to try")
@@ -416,8 +422,15 @@ $overrides["KV8_PRECISE"] = "alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line n
 # (feat/kv-v4r: the int8 cache's V rotated per head and stored in 4 bits, opt-in until KL-checked and measured)
 $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners"
 # (feat/kv-v8r: the same rotation with the rows kept in int8: 1 V, 2 q and K, 3 both)
-$overrides["KV_V8R"] = "default 3 in Qwen4's balanced mode on the GPUs with XMX (KL-checked: the int8 cache's rows " +
+$overrides["KV_V8R"] = "default 3 in Qwen4's balanced mode on the GPUs with XMX, 2 for Nanbeige4.3 " +
+  "(KL-checked: the int8 cache's rows " +
   "rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere"
+$overrides["H8_PARTS"] = "the matrices H8 runs on: 0 all, 1 not the FFN's down, 2 its gate and up only (KL-checked); " +
+  "unset, the model's mode (zero/gemm/modes.h)"
+$overrides["HEAD_Q2"] = "1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's " +
+  "mode (zero/gemm/modes.h)"
+$overrides["DENSE_FOLD"] = "fewer launches a layer, bit for bit (Nanbeige4.3: q / k / v and gate / up stacked, with " +
+  "H8 up to 8 rows only; the attention's merge quantizes; Spark-X2.6: the same, its gates with q / k / v): on; =0 off"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"
@@ -438,6 +451,8 @@ $overrides["MOE_COMBINE"] = "opt-in everywhere (bit for bit, barrier-free 128-GR
 $overrides["F32_XMX"] = "KL-checked, not bit for bit: a prompt chunk's f32 products (Qwen4's precise router, its " +
   "PLE block) on XMX in BF16 halves: the default on the B-series since 2026-12-24; =1 on, =0 off; =2 / =3 " +
   "emulated, tests"
+$overrides["FFN_GELU"] = "opt-in (KL-checked: Spark-X's gelu in the up product of prompt chunks, one launch fewer a " +
+  "layer): the box to measure, then the default where it wins"
 $overrides["F32_XMX_TM"] = "ARC_F32_XMX's tokens a sub-group, 8 / 16 / 32 / 64: unset 16 at 16 lanes, " +
   "8 at 8; for tuning"
 # (Phase 1's gate: the model files' products through the shared layer, bit for bit either way; deleted at Phase 4)

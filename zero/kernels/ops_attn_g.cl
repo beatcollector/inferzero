@@ -24,7 +24,12 @@ __kernel void rope_table(__global float2* rt, int hd, int pos0, float theta_base
 // HD dims with the angles of rt (rope_table of these rows; theta_base <= 0: no RoPE), V as projected. The f32 query
 // goes to qf [M][nh][HD], the float K / V rows to kc / vc [kv head][cap][HD], slot = pos % cap (attn_fa_g reads them).
 // Lane l holds dims [VPL*l, VPL*l + VPL). qkv rows: [q nh*HD | k nkv*HD | v nkv*HD].
+// -DNO_QKNORM: q and k as projected, the positions kept; -DROPE_NORM: RoPE on consecutive pairs (2i, 2i + 1), angle i
+// (Nanbeige4.3's; the names and the rotation of attn_prep's sized forms, ops_attn.cl).
 // grid (16*(nh+nkv), M), local (16, 1).
+#if defined(ROPE_NORM) && defined(HD) && HD < 128
+#error "attn_prep_g: -DROPE_NORM reads 4 pairs a lane or more, heads of 128 dims on"
+#endif
 #define VPL (HD / 16)
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, __global const float* qn,
@@ -40,14 +45,15 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
   float v[VPL];
   LOADF(v, src + VPL * lane, VPL)
 #ifndef PREP_PLAIN  // (-DPREP_PLAIN: q, k and v as projected, no norms and no positions: Nemotron-H)
+  // (norm weights, RoPE pairs and table in pieces of 8: whole-row copies spilled 4.6 KB per thread at HD 512)
+#define PRP (VPL < 8 ? VPL : 8)
+#ifndef NO_QKNORM
   float ss = 0.0f;
 #pragma unroll
   for (int i = 0; i < VPL; ++i) ss += v[i] * v[i];
   ss = sub_group_reduce_add(ss);
   const float r = rsqrt(ss / HD + eps);
   __global const float* nw = isq ? qn : kn;
-  // (norm weights, RoPE pairs and table in pieces of 8: whole-row copies spilled 4.6 KB per thread at HD 512)
-#define PRP (VPL < 8 ? VPL : 8)
 #pragma unroll
   for (int c0 = 0; c0 < VPL; c0 += PRP) {
     float nwv[PRP];
@@ -55,6 +61,24 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
 #pragma unroll
     for (int i = 0; i < PRP; ++i) v[c0 + i] *= r * nwv[i];
   }
+#endif
+#ifdef ROPE_NORM
+  if (theta_base > 0.0f) {  // (uniform; dims 2i and 2i + 1 are both in this lane, the table's row as wide as the head)
+  __global const float* rtl = (__global const float*)(rt + (size_t)m * (HD / 2)) + VPL * lane;
+#pragma unroll
+  for (int c0 = 0; c0 < VPL; c0 += PRP) {
+    float rtv[PRP];
+    LOADF(rtv, rtl + c0, PRP)
+#pragma unroll
+    for (int i = 0; i < PRP; i += 2) {
+      const float a = v[c0 + i], b = v[c0 + i + 1];
+      const float c = rtv[i], sn = rtv[i + 1];
+      v[c0 + i] = a * c - b * sn;
+      v[c0 + i + 1] = a * sn + b * c;
+    }
+  }
+  }
+#else
   // NEOX RoPE: element e pairs with e +- HD/2, which lives in lane l ^ 8
   if (theta_base > 0.0f) {  // (uniform)
   __global const float* rtl = (__global const float*)(rt + (size_t)m * (HD / 2) + (VPL * lane) % (HD / 2));
@@ -72,6 +96,7 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
     }
   }
   }
+#endif
 #undef PRP
 #endif
   if (isq) {
@@ -98,7 +123,8 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
 // heads: out [head / hpo][Mp rows][hpo][HD]. K_I8: the rows in int8.
 // -DFA_KV: the first set alone, K and V in rows of their own, each row the values of its nkv heads side by side
 // (kc / vc the rings, kn / vn this pass's rows), a row inside the span nc_lo .. nc_hi reading up to nc_hi; no sinks,
-// the output as without FA_SETS (the DFlash2 drafter's block)
+// the output as without FA_SETS (the DFlash2 drafter's block). -DFA_BLOCK_WIN: every row reads from where the
+// launch's first row does (DSpark's block)
 #ifdef FA_SETS
 #ifndef FA_KV
 #define FA_SECOND  // (the second set, the sinks, the output's rotation and groups)
@@ -126,8 +152,13 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
 #error "FA_KV: f32 rows"
 #endif
 #define FA_SET_ARGS , __global const float* kn, __global const float* vn, int pn, int nc_lo, int nc_hi
+#ifdef FA_BLOCK_WIN
+#define FA_KV_FROM(p) pos0
+#else
+#define FA_KV_FROM(p) (p)
+#endif
 #define FA_SET_LIST(t)                                                                             \
-  const int set_p = pos0 + (t), set_s0 = win > 0 ? max(0, set_p - win + 1) : 0;                    \
+  const int set_p = pos0 + (t), set_s0 = win > 0 ? max(0, FA_KV_FROM(set_p) - win + 1) : 0;        \
   const int set_hi = ((set_p >= nc_lo && set_p <= nc_hi) ? nc_hi : set_p) - set_s0;
 inline __global const float* fa_kv_row(int p, int pn, __global const float* ring, int cap, __global const float* rows,
                                        int nkv, int g) {
@@ -452,10 +483,15 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
 }
 #else   // FA_KV
 // attn_fa_gc and the quantization of its rows for the next product (ops.cl quant_store16; M rows, those from M_valid
-// on as zeros) in one launch: the same values. grid (256, M), local (256, 1)
+// on as zeros) in one launch: the same values. -DFA_GATE: each head's values times the sigmoid of its own value in
+// gate [rows][ldg], as attn_gate_quant -DGATE_HEAD. grid (256, M), local (256, 1)
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa_gcq(__global const float* part, int nh, int pos0, int M_valid, int win, int nc_lo, int nc_hi,
-                          int M, __global char* aq, __global float* asc, __global ushort* absum) {
+                          int M, __global char* aq, __global float* asc, __global ushort* absum
+#ifdef FA_GATE
+                          , __global const float* gate, int ldg
+#endif
+                          ) {
   const int m = get_group_id(1), lane = get_sub_group_local_id();
   FA_SET_LIST(m)
   for (int s = get_sub_group_id(); s < nh * HD / 256; s += get_num_sub_groups()) {
@@ -477,6 +513,9 @@ __kernel void attn_fa_gcq(__global const float* part, int nh, int pos0, int M_va
         den = fma(q[HD], w, den);
       }
       num /= den;
+#ifdef FA_GATE
+      num /= 1.0f + exp(-gate[(size_t)m * ldg + h]);
+#endif
     }
     const float v[16] = {num.s0, num.s1, num.s2, num.s3, num.s4, num.s5, num.s6, num.s7,
                          num.s8, num.s9, num.sa, num.sb, num.sc, num.sd, num.se, num.sf};

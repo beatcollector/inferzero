@@ -199,6 +199,9 @@ TUI_KEYS=(qwen4); TUI_SEL=0; TUI_FOC=0; GL_WHY=""; tui_toggle; a=${TUI_MODE[qwen
 tui_item_line_v qwen4 mode; TUI_MODE=(); tui_mem_load; mode_ready qwen4
 [ $? = 0 ] && [ "$a ${TUI_MODE[qwen4]}" = "fast balanced" ] && [[ "$TUI_LINE" == *"(Balanced)"* ]]
 ok $? "Space steps the mode, and it is kept ($TUI_LINE)"
+TUI_KEYS=(nb3b); a=""; for i in 1 2 3; do tui_toggle; a+=" ${TUI_MODE[nb3b]}"; done; tui_item_line_v nb3b mode
+[ "$a" = " balanced precise balanced" ] && [[ "$TUI_LINE" != *Fast* ]]
+ok $? "a model with two modes: Space goes between them ($a | $TUI_LINE)"
 YES=1; mode_pick qwen4 > "$T/o"; a=$MODE; TUI_MODE=(); MODE=""; mode_pick flash >> "$T/o" < /dev/null; b=$MODE; YES=0
 [ "$a" = balanced ] && [ -z "$b" ] && grep -q "the model's default" "$T/o"
 ok $? "a start without a terminal never waits"

@@ -68,6 +68,7 @@
     const bool rq256 = !h8f_defs_.empty() && zrt::integrated() && zrt::xe_lpg() && !cl_.xmx;
     if (outch_ < 0) outch_find();  // (ARC_OUTCH=1, zero/engine_outch.h)
     const std::string oc = outch_ < 0 ? std::string() : " -DOUTCH=" + std::to_string(outch_);
+    if (head2_) k_rmsnorm_head_ = kernel("ops", head2_defs_, "rmsnorm_quant");  // (the output norm, both passes' rows)
     k_rmsnorm_ = kernel("ops", (rq256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + h8f_defs_ + oc,
                         "rmsnorm_quant");
     if (hp.inkling) {  // (Inkling 2: its own kernels, built as used, zero/engine_inkling.h; quant_rows' k_swiglu_)
@@ -82,7 +83,7 @@
       if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());  // (once: a second build_kernels, H8 off, reuses it)
       return;
     }
-    k_swiglu_ = kernel("ops", h8f_defs_, "swiglu_quant");
+    k_swiglu_ = kernel("ops", h8f_defs_ + (hp.gelu_erf ? " -DSWI_GELU" : ""), "swiglu_quant");
     if (getenv("ARC_CT")) conv_ct_ = std::max(1, atoi(getenv("ARC_CT")));
     {
       const char* g = getenv("ARC_CONV_GRF");
@@ -132,13 +133,20 @@
                                   [](const gemm::AttnLayer& a) { return a.ring; });
     if (ring && kv_v4r())  // (attn_prep: V4R's window copy follows the position, not a ring)
       throw std::runtime_error("ARC_KV_V4R: not built for a model whose layers keep K / V in a ring");
-    // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v)
-    const std::string gate_sep = sized && hp.attn_gate_sep ? " -DGATE_SEP" : "";
+    // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v, one value a
+    //  head with -DGATE_HEAD (the sized prep alone); no gate, -DGATE_NONE: q's rows the same, and attn_gate_quant only
+    //  quantizes; -DNO_QKNORM: q and k as projected; -DROPE_HALVES: NEOX RoPE over each layer's own count of dims)
+    const std::string gate = hp.attn_gate == gemm::AttnGate::Own    ? " -DGATE_SEP"
+                             : hp.attn_gate == gemm::AttnGate::None ? " -DGATE_NONE"
+                             : hp.attn_gate == gemm::AttnGate::Head ? " -DGATE_HEAD"
+                                                                    : "";
+    const std::string attn_form = gate + (hp.qk_norm ? "" : " -DNO_QKNORM");
     const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +
-                                              (hp.rope_norm ? " -DROPE_NORM" : "") + (ring ? " -DPREP_RING" : "") +
-                                              (hp.attn_plain ? " -DPREP_PLAIN" : "") +
-                                              gate_sep
-                                        : hp.attn_plain ? " -DPREP_PLAIN" : "";
+                                              (hp.rope_norm     ? " -DROPE_NORM"
+                                               : hp.rope_halves ? " -DROPE_HALVES"
+                                                                : "") +
+                                              (ring ? " -DPREP_RING" : "") + attn_form
+                                        : attn_form;
     k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt() + prep_defs, "attn_prep");
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
     //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
@@ -153,10 +161,20 @@
       k_rope_tab_q_ = p("rope_table_q");
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
+    // (ARC_KV_BLK=1, opt-in, bit-identical: a prompt chunk's K and V written a 16-key block at a time, attn_prep
+    //  -DKV_BLK, by prep_blocks' rule in layer_attn. Built as the text rows' attn_prep is, the angles' table included;
+    //  not with ARC_KV_V4R, whose V is in blocks of its own)
+    static const bool kv_blk = getenv("ARC_KV_BLK") && atoi(getenv("ARC_KV_BLK")) != 0;
+    if (kv_blk && opt.attn_int8 && !kv_v4r()) {
+      const std::string o = sb_opt(256) + kv8_ring_opt() + prep_defs + (k_attn_prep_t_ ? " -DROPE_TAB" : "");
+      k_attn_prep_b_ = kernel("ops", chunk_grf(9) + o + " -DKV_BLK", "attn_prep");
+      static std::atomic<bool> said{false};
+      if (!opt.dry && !said.exchange(true))
+        LOG_INF("inferzero: ARC_KV_BLK=1: a prompt chunk's K and V written a 16-key block at a time\n");
+    }
     // (the sized prep's heads: the gate read at their size, -DGATE_HD)
-    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + kv8r_gate_opt() + (hp.attn_plain ? " -DNO_GATE" : "") +
-                                     (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
-                                     gate_sep, "attn_gate_quant");
+    gate_defs_ = (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") + gate;
+    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + kv8r_gate_opt() + gate_defs_, "attn_gate_quant");
     k_gdn_gates_ = kernel("ops", gdn_defs_, "gdn_gates");
     const std::string big = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq());
     k_attn_ = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + fa_vb_def() + fa_u1_def() + attn_fa_defs(), "attn_fa");
@@ -525,7 +543,12 @@
     //  #1), not a limit found; the room left after the context is the limit as on a discrete card, the user: "the
     //  resident can be set as big as memory allow", and the start line says how much it took (engine.h))
     const double room0 = room;
-    for (Layer& L : layers_)
+    for (Layer& L : layers_) {
+      // (a later run of the same layer: its matrices with the copies made for the first)
+      if (hp.loop_layers > 0 && L.il - hp.loop_layers >= layers_.front().il) {
+        share_loop_weights(L, *(&L - hp.loop_layers));
+        continue;
+      }
       for (GpuWeight* w : {&L.qkv, &L.z, &L.ssm_out, &L.ab, &L.wq, &L.wk, &L.wv, &L.wo, &L.gate, &L.up, &L.down}) {
         if (!w->raw || w->wq || w->type == GGML_Q8_0 || !is_w8_type(w->type) || w->role >= kRoles - 1) continue;
         const size_t qb = w8_bytes_q(w->N, w->K), hb = w8_bytes_h(w->N, w->K);
@@ -538,11 +561,19 @@
         w8_part_bytes_ += (double)(qb + hb);
         ++w8_part_n_;
       }
+    }
     if (w8_part_n_ == 0)
       zlog::eprintf("inferzero: ARC_W8_PARTIAL_GB=auto: no room for resident W8 (%.2f GiB left after the context)\n", room0 / GiB);
   }
+  // the prompt layout (gemm.cl QTYPE) of a type that is decoded to W8
+  int w8_gemm_qtype(uint32_t type) const {
+    if (per32_min_type(type) && w8_mins_on()) return kGemmQ8M;  // (kernel() builds their decode -DPMIN)
+    // (the values, scales and mins as the file has them: variant 102 / 103)
+    if (w8_requant(type) && w8_mins_on()) return 100 + w8_variant_mins(type);
+    return w8_variant(type) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(type);
+  }
   GpuWeight make_weight(uint32_t type, const uint8_t* data, size_t nbytes, int N, int K, int role = kRoles - 1,
-                        const cl_mem* view = nullptr) {
+                        const cl_mem* view = nullptr, bool view_iq3t = false) {
     // (QUEUE Q2, 2026-11-21 to 2026-11-23: Q4_1, Q5_0 and Q8_1 were decoded here on the CPU and stored as Q8_0, 1.7x
     //  Q4_1's bytes; #88's B580 ran out of memory partly from that copy. Since 2026-11-23 they run on the GPU in their
     //  own form, decode.cl decode32)
@@ -551,9 +582,10 @@
     w.type = type;
     w.N = N;
     w.K = K;
+    w.iq3t = view_iq3t;  // (a view: its stack's layout, which a resident copy below is decoded from)
     if (view) up_name_.clear();  // (a view uploads nothing: no name left over for the next upload)
-    w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
-    w.host = !view && up_host_;  // (a view: its stack's, set by the caller as iq3t is)
+    w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);
+    w.host = !view && up_host_;  // (a view: its stack's, set by the caller)
     // Q8_0 (per-32 float scales) is fastest in its own repacked kernel; everything else goes through W8. The
     // repacked copy is kept only with resident weights of a dense model; otherwise (MoE: ~1.5 GB of Q8_0 matrices
     // stored twice, or just-in-time models) prompt chunks decode the raw rows into the same form (decode_w8, PER32).
@@ -578,12 +610,8 @@
     if (!is_w8_type(type)) throw std::runtime_error(std::string("unsupported weight type ") + ggml_type_name(type));
     // per-32-scale types (Q4_0, IQ4_NL, Q2_0) decode into the native Q8_0 GEMM form (per-32 f32 scales; there is no
     // such W8 variant)
-    w.gemm_qtype = w8_variant(type) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(type);
-    if (w8_requant(type) && w8_mins_on()) {  // (the values, scales and mins as the file has them: variant 102 / 103)
-      w.w8_mins = true;
-      w.gemm_qtype = 100 + w8_variant_mins(type);
-    }
-    if (per32_min_type(type) && w8_mins_on()) w.gemm_qtype = kGemmQ8M;  // (kernel() builds their decode -DPMIN)
+    w.gemm_qtype = w8_gemm_qtype(type);
+    w.w8_mins = w8_requant(type) && w8_mins_on();
     const size_t qb = w8_bytes_q(N, K), hb = w8_bytes_h(N, K);
     if (!absent && (w8_resident || w8_part_take(role, qb + hb))) {
       w.wq = buf(qb);
@@ -744,22 +772,11 @@
     L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
     L.qz.host = up_host_;
     has_qz_ = true;
-    const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
-    auto view = [&](int row0, int N) -> cl_mem {
-      if (!L.qz.raw) return nullptr;  // (dry load; a stack gemm_check's load left out gives views left out, clrt.h)
-      cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};  // (the slack upload_padded leaves: the
-                                                                               //  GEMV reads up to BBP + 63 past a row)
-      cl_int err;
-      cl_mem m = clCreateSubBuffer(L.qz.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
-      CL_CHECK(err);
-      mems_.push_back(m);
-      return m;
-    };
+    auto view = [&](int row0, int N) { return stack_view(L.qz, row0, N); };
     const cl_mem vq = view(0, C), vz = view(C, Di);
-    L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq);
-    L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz);
-    L.qkv.iq3t = L.z.iq3t = L.qz.iq3t;  // (views of the stack: its layout; rows start at whole pairs)
-    L.qkv.host = L.z.host = L.qz.host;  // (and its memory)
+    L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq, L.qz.iq3t);
+    L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz, L.qz.iq3t);
+    L.qkv.host = L.z.host = L.qz.host;  // (views of the stack: its memory)
     L.qkv.stack_n = L.z.stack_n = L.qz.N;  // (one token's GEMV: the stack's plan, pair64_rows)
     if (L.qz_ab) {
       const cl_mem va = view(C + Di, nab);
@@ -769,11 +786,38 @@
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), tp_rows(nab), E, weight_role(p + "ssm_alpha.weight"));
     }
   }
+  // rows [row0, row0 + N) of a stack's raw rows as a buffer of their own
+  cl_mem stack_view(const GpuWeight& s, int row0, int N) {
+    if (!s.raw) return nullptr;  // (dry load; a stack gemm_check's load left out gives views left out, clrt.h)
+    const size_t sbr = (size_t)s.K / 256 * raw_padded_sb_bytes(s.type);
+    cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};  // (the slack upload_padded leaves: the
+                                                                             //  GEMV reads up to BBP + 63 past a row)
+    cl_int err;
+    cl_mem m = clCreateSubBuffer(s.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
+    CL_CHECK(err);
+    mems_.push_back(m);
+    return m;
+  }
+  // whether matrices can be loaded as views of one stack: one type and row length, every view starting at a multiple
+  // of 64 rows (the block reads' alignment, IQ3_S's pairs of planes), the rows a multiple of 16
+  bool can_view(std::initializer_list<std::string> names) {
+    if (hp.n_embd_file) return false;  // (padded one by one, load_w_pad)
+    const GgufTensor& t0 = mat(T(*names.begin()));
+    uint64_t row = 0;
+    for (const std::string& n : names) {
+      const GgufTensor& t = mat(T(n));
+      if (t.type != t0.type || t.dims[0] != t0.dims[0] || t.dims[0] % 256 || t.dims[1] % 16 || row % 64) return false;
+      row += t.dims[1];
+    }
+    return true;
+  }
   // Two matrices with the same K stacked by rows, requantized to Q8_0 (the tiny DeltaNet gate projections).
   // Matrices of one quantized type and row length as one stack of rows, their GGUF blocks copied as they are (the
   // values unchanged; a row's result does not depend on the others): one GEMV / GEMM instead of one per matrix.
   // BF16 / F16 / F32 matrices (Qwen3-ASR's BF16 file) are requantized to Q8_0 row by row, as a single one is.
-  GpuWeight load_w_stack(std::initializer_list<std::string> names) {
+  // parts, one a name (can_view): the stack holds the raw rows for the GEMVs only, each part is a view of its rows with
+  // its own role and GEMM form, as load_w makes it.
+  GpuWeight load_w_stack(std::initializer_list<std::string> names, std::initializer_list<GpuWeight*> parts = {}) {
     const GgufTensor& t0 = T(*names.begin());
     const bool flt = float_type(t0.type);
     if (flt) note_requant(t0.type);
@@ -803,8 +847,26 @@
     });
     up_name_.clear();
     for (const std::string& n : names) up_name_ += (up_name_.empty() ? "" : " + ") + n;
-    if (flt) return make_weight(GGML_Q8_0, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
-    return make_weight(t0.type, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
+    const uint32_t type = flt ? (uint32_t)GGML_Q8_0 : t0.type;
+    if (!parts.size()) return make_weight(type, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
+    if (parts.size() != names.size()) throw std::logic_error("load_w_stack: a part for each matrix");
+    GpuWeight s;
+    s.type = type, s.N = N, s.K = K, s.role = kRoles - 1;
+    s.raw = upload_padded(type, cat.data(), cat.size(), K % 512 == 0, &s.iq3t);
+    s.host = up_host_;
+    size_t off = 0;
+    int row = 0;
+    auto part = parts.begin();
+    for (const std::string& n : names) {
+      const int Np = (int)T(n).dims[1];
+      const size_t nb = matrix_bytes(type, Np, K);
+      const cl_mem v = stack_view(s, row, Np);
+      GpuWeight& w = **part++;
+      w = make_weight(type, cat.data() ? cat.data() + off : nullptr, nb, Np, K, weight_role(n), &v, s.iq3t);
+      w.host = s.host;
+      row += Np, off += nb;
+    }
+    return s;
   }
   GpuWeight load_q8_concat(const std::string& a, const std::string& b) {
     const GgufTensor &ta = mat(T(a)), &tb = mat(T(b));
@@ -911,10 +973,11 @@
   // (fn_mode_env: the switches' value, in engine_slots.h with the other public ones the server reads)
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
   //  token, with its attention in float already; the two passes 0.00045 and 100 %. IQ4_XS, 2026-12-24)
-  // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; Qwen3.6 35B-A3B two, every other model
-  //  one so far, mode 2)
+  // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; a model without a kind of its own one so
+  //  far, mode 2)
   gemm::ModeKind mode_kind() const {
-    return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.arch == "qwen35moe"});
+    return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.arch == "qwen35moe",
+                            hp.arch == "nanbeige"});
   }
   // the mode asked for: 0 / 1 / 2, or -1 for the model's own
   int mode_asked() const {
@@ -1366,7 +1429,12 @@
       L.il = il;
       L.att = attn_layer(il);  // (its window, ring and RoPE: layer_attn's)
       L.ffn = il < (int)hp.ffn_kind.size() ? hp.ffn_kind[il] : 0;
-      const std::string p = "blk." + std::to_string(il) + ".";
+      if (hp.loop_layers > 0 && il - hp.loop_layers >= lb) {  // (a later run of a layer loaded above)
+        share_loop_weights(L, layers_[il - hp.loop_layers - lb]);
+        if (!tp_att_idle_) alloc_kv(L);
+        continue;
+      }
+      const std::string p = "blk." + std::to_string(hp.file_layer(il)) + ".";
       if (hp.hc) {
         for (int b = 0; b < 2; ++b) {
           const std::string hp_ = p + (b ? "hc_ffn" : "hc_attn");
@@ -1394,7 +1462,7 @@
         L.attn_norm = load_vec(p + "attn_norm.weight", hp.n_embd);
         // (the FFN's input norm: Qwen3.5's post_attention_norm; ffn_norm where post_attention_norm is a norm of the
         //  attention's output, Hparams::post_norms, loaded with post_ffw_norm into Layer::attn_out_norm / ffn_out_norm)
-        const bool ffn_norm = hp.qwen3 || hp.post_norms;
+        const bool ffn_norm = hp.qwen3 || hp.post_norms || !f_.find(p + "post_attention_norm.weight");
         L.post_norm = load_vec(p + (ffn_norm ? "ffn_norm.weight" : "post_attention_norm.weight"), hp.n_embd);
         if (hp.post_norms) {
           L.attn_out_norm = load_vec(p + "post_attention_norm.weight", hp.n_embd);
@@ -1443,14 +1511,19 @@
           expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");
           expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
         }
-      } else if ((hp.qwen3 || (float_type(f_.get(p + "ffn_gate.weight").type) && !getenv("ARC_NO_GU_FLT"))) &&
+      } else if ((hp.qwen3 || (dense_stack() && !ffn_gelu_fused()) ||  // (that form reads gate and up apart)
+                  (float_type(f_.get(p + "ffn_gate.weight").type) && !getenv("ARC_NO_GU_FLT"))) &&
                  f_.get(p + "ffn_gate.weight").type == f_.get(p + "ffn_up.weight").type) {
         L.gate = load_w_stack({p + "ffn_gate.weight", p + "ffn_up.weight"});  // (rows [gate | up], L.up empty: layer_ffn)
         L.down = load_w(p + "ffn_down.weight");
         expect(L.gate, 2 * hp.n_ff, hp.n_embd, p + "ffn_gate.weight + ffn_up.weight");
       } else {
-        L.gate = load_w(p + "ffn_gate.weight");
-        L.up = load_w(p + "ffn_up.weight");
+        if (dense_fold() && can_view({p + "ffn_gate.weight", p + "ffn_up.weight"})) {
+          L.gus = load_w_stack({p + "ffn_gate.weight", p + "ffn_up.weight"}, {&L.gate, &L.up});
+        } else {
+          L.gate = load_w(p + "ffn_gate.weight");
+          L.up = load_w(p + "ffn_up.weight");
+        }
         L.down = load_w(p + "ffn_down.weight");
         expect(L.gate, hp.n_ff, hp.n_embd, p + "ffn_gate.weight");
         expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");
@@ -1458,6 +1531,11 @@
       if (!hp.moe && !hp.ffn_relu2) expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
       clFinish(cl_.queue);
     }
+    // (the norm between two runs of the layers is the head's own, which only the last stage of a layer split loads)
+    if (hp.loop_norm && !out_norm_ && std::any_of(layers_.begin(), layers_.end(), [&](const Layer& L) {
+          return loop_ends(L.il);
+        }))
+      out_norm_ = load_vec("output_norm.weight", hp.n_embd);
     // MTP (nextn) block: eh_proj + one gated-attention layer + FFN, sharing the output head
     const std::string mp = "blk." + std::to_string(hp.n_layer) + ".";
     const size_t g_mtp = gpu_bytes;

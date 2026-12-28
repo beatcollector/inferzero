@@ -21,6 +21,8 @@ struct FloatSets {
   // form's partials for the pass's rows ([rows][heads][kSetSplits][hd + 2] floats)
   cl_mem vrows = nullptr, vring = nullptr, part = nullptr;
   int span_lo = -1, span_hi = -1;
+  cl_mem gate = nullptr;  // (keys.gate: the gates before their sigmoid [rows][ldgate], a value a head)
+  int ldgate = 0;
   const char* step = "attention";  // (its name in the profile)
 };
 
@@ -73,6 +75,10 @@ void float_sets_kv(const FloatSets& d, const gemm::FloatLaunch& l, int T, int Mp
   run(d.step, k, 3, l.gws, l.lws);
   cl_kernel kc = kernel("ops", l.defs + h8f_defs_, "attn_fa_gcq");
   set_args(kc, 0, d.part, nh, pp, n, w, lo, hi, MM, aq_, asc_, absum_);
+  if (d.keys.gate) {
+    int ldg = d.ldgate;
+    set_args(kc, 11, d.gate, ldg);
+  }
   size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
   run(d.step, kc, 2, gws, lws);
   h8_last_K_ = -1;  // (new rows in aq_, as quant_rows notes)

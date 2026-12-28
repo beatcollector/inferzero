@@ -178,6 +178,9 @@
     cl_mem S_next = nullptr, conv_pre = nullptr, xin = nullptr, abin = nullptr, qkvin = nullptr;
     // attention
     GpuWeight wq, wk, wv, wo;
+    // up to 8 rows: q | k | v (or q | k; Spark-X: qkv | the heads' gates) and gate | up as one GEMV each; the matrices
+    // are views of them (dense_fold(), zero/engine_nanbeige.h)
+    GpuWeight wqs, gus;
     cl_mem q_norm = nullptr, k_norm = nullptr, kc = nullptr, vc = nullptr, kq = nullptr, ksc = nullptr,
            vq = nullptr, vsc = nullptr;
     cl_mem vwin = nullptr;  // (ARC_KV_V4R_WIN: the recent keys' int8 V, engine_setup.h kv_v4w)
@@ -194,7 +197,7 @@
     uint32_t ex_type[3] = {};  // (standard expert tensors: their GGUF types; ex_q = the GPU raw form)
     std::vector<cl_mem> ex_sub[3];  // views of ex_q per group of moe_group_ experts (prompt GEMM path, made on use)
     gemm::AttnLayer att;  // (its window, ring and RoPE, Hparams::attn_layers: layer_attn passes them on)
-    GpuWeight wg;       // (the attention's output gate as a matrix of its own, Hparams::attn_gate_sep)
+    GpuWeight wg;       // (the attention's output gate as a matrix of its own, gemm::AttnGate::Own / Head)
     // (the attention's and the FFN's output norms before the residual add, Hparams::post_norms: block_out)
     cl_mem attn_out_norm = nullptr, ffn_out_norm = nullptr;
     cl_mem router_bf16 = nullptr;  // Flash Next precise: the router rows in BF16 (read by gemv_bf16 with f32 inputs)
@@ -455,9 +458,11 @@
   }
   // (a saved state loads only into the same layout: 4 | 8: the float attention's K / V rows; 16: the two-pass experts;
   //  128: ARC_KV_V4R's rotated 4-bit V, which a state saved without it, or loaded without it, must not be mixed with;
-  //  512, 1024: ARC_KV_V8R's rotated V, its rotated K, the same way)
+  //  512, 1024: ARC_KV_V8R's rotated V, its rotated K, the same way; 8192: Nanbeige4.3's mode 1, whose rows a mode
+  //  2 state's would spoil)
   int state_flags() const {
-    return (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0) | kv8r() << 9;
+    return (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0) | kv8r() << 9 |
+           (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 ? 8192 : 0);
   }
   // header and device ranges of save_state()
   void save_layout(int keep_from, std::vector<int32_t>& hdr, std::vector<Seg>& segs, bool host_snapshot = true) {
@@ -536,10 +541,12 @@
   bool stream_ = false;            // experts streamed (also set in dry runs, where xc_ stays null)
   uint64_t stream_bytes_ = 0;      // all routed experts in the GPU form
   std::vector<cl_mem> mems_;       // every buffer and sub-buffer, released with the engine
+  cl_kernel k_rmsnorm_head_ = nullptr;  // (Engine::head2_)
   cl_kernel k_rmsnorm_ = nullptr, k_swiglu_ = nullptr, k_gdn_conv_ = nullptr, k_conv_upd_ = nullptr,
             k_gdn_recur_ = nullptr, k_gnorm_ = nullptr, k_attn_prep_ = nullptr, k_attn_ = nullptr,
             k_attn_gate_ = nullptr, k_gdn_gates_ = nullptr, k_attn_q8_ = nullptr,
             k_attn_comb_ = nullptr;
+  cl_kernel k_attn_combq_ = nullptr;  // (attn_combine_q, dense_fold(): built at its first use)
   cl_kernel k_conv_upd_c_ = nullptr, k_gnorm_c_ = nullptr;  // (over 8 rows: engine.h chunk_grf)
   // (DeltaNet with fewer launches, bit-identical, ARC_GDN_FUSE=0 off: gdn_conv storing the conv history for one
   //  token, gdn_recur computing the gates; not in verification passes, whose replay needs the separate results)
@@ -590,6 +597,7 @@
   cl_kernel k_post_norm_ = nullptr;  // (ops.cl post_norm_add: Hparams::post_norms' output norms, block_out)
   // the Qwen hybrids' RoPE table (ARC_ROPE_TAB) and the rows it holds: rotary positions from qrt_pos_, qrt_T_ of them
   cl_kernel k_attn_prep_t_ = nullptr, k_rope_tab_q_ = nullptr;
+  cl_kernel k_attn_prep_b_ = nullptr;  // (ARC_KV_BLK: the prompt chunks' attn_prep, K / V a 16-key block at a time)
   cl_mem qrope_tab_ = nullptr;
   int qrt_pos_ = -1, qrt_T_ = 0;
   // the float attention's RoPE table and the rows it holds (pos, T)
