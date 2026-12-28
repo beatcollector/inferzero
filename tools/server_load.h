@@ -217,10 +217,10 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   //  and, for another model after a switch, says so and loads that one as without it)
   eo.mtp_model_soft = true;
   bool dfl_auto = false;
-  // (not for the models whose engine refuses DFlash2: DeepSeek-V4.1, Inkling 2, Gemma 4 (its own drafter). A drafter
-  //  of matching sizes found for one would fail its load; 2026-11-27)
+  // (not for the models whose engine refuses DFlash2: DeepSeek-V4.1, Inkling 2. A drafter of matching sizes found for
+  //  one would fail its load; 2026-11-27)
   const std::string arch = gguf_arch_peek(model);
-  const bool dfl_none = arch == "gemma4" || arch == "deepseek41" || arch == "inkling2" || arch == "inkling2_loop";
+  const bool dfl_none = arch == "deepseek41" || arch == "inkling2" || arch == "inkling2_loop";
   if (eo.mtp && eo.dflash.empty() && so.dflash_auto && !dfl_none) {  // (before --ctx auto: the drafter takes GPU memory)
     bool ask = false;
     eo.dflash = find_dflash(model, &ask);
@@ -237,8 +237,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     eo.mtp_block = true;
   }
   if (eo.mtp && !eo.dflash.empty())
-    zlog::eprintf("drafting: %s\n", eo.mtp_block ? "DFlash2 and the MTP block (where the file has one), picked per step"
-                                                 : "DFlash2 only (no MTP block)");
+    zlog::eprintf("drafting: %s\n", eo.mtp_block && arch != "gemma4"
+                                        ? "DFlash2 and the MTP block (where the file has one), picked per step"
+                                        : "DFlash2 only (no MTP block)");
   eo.min_chunk = picture_chunk(model, so.mmproj, so.img_max);  // (Gemma 4: a picture is one chunk)
   AutoCtx used_ctx;  // (--ctx auto's count, for the log's memory line)
   std::vector<double> pp_host_gb;  // (--split layer, --ctx auto: each stage's weights in host memory from its probe)

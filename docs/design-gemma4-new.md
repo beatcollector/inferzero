@@ -147,7 +147,13 @@ rows are read in order, as text. `tools/gemma4a_ref.cpp` is the f32 reference of
   `--split layer` are the shared ones. A file that is not Google's Q4_0 is listed with the reason it cannot load.
 - The E4B as a transcript model (`model: e4b`, `tools/server_whisper_asr.h`) and the launchers' entries (branch
   `feat/gemma4-launchers`).
-- Missing: DFlash2, the web UI's choice of the E4B for transcripts and its checks.
+- DFlash2 drafters in GGUF form (2026-12-28, builds and CPU checks only, not run on a GPU yet): the 26B's, the 31B's
+  with heads of 256 dims and E2B's, by the shared drafter code (`zero/engine_drafters.h`). What theirs need beyond
+  Qwen's: a factor on the block's embeddings (`dflash.embedding_scale`), a softcap of their own on the drafts' logits
+  (`dflash.final_logit_softcapping`), a SiLU FFN on a GELU model (`-DSWI_SILU`). With Google's drafter beside the
+  model that one drafts, and DFlash2 on request (`--draft dflash`, the `-df` entry, `--dflash FILE`), until both are
+  timed. `make_tiny_gemma4 --dflash FILE` writes a test drafter.
+- Missing: the web UI's choice of the E4B for transcripts and its checks.
 
 **The splits** (step 10, not run on a GPU yet).
 - By tensors (`zero/mgpu/engine_tp_shard.h`): one block of q heads a GPU, the same in every layer, each a power of two

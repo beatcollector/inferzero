@@ -595,10 +595,10 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     // (DeepSeek-V4.1: its drafter is not supported yet; models without an MTP block can still use a DFlash2 drafter)
     // (Nemotron-H and NemoChonk: a block in the file is not run, Engine::has_nextn)
     if (m.arch == "nemotron_h_moe" || m.arch == "nemochonk") nextn = 0;
-    // (Gemma 4: its drafter, an mtp-*.gguf beside it, zero/engine_draft_kv.h; DFlash2 not written for it yet)
+    // (Gemma 4: its own drafter, an mtp-*.gguf beside it, zero/engine_draft_kv.h, before a DFlash2 one: find_dflash)
     const bool has_mtp_blk = ((m.arch == "qwen4exp" || m.arch == "gemma4") && drafter) ||
                              (nextn > 0 && m.arch != "deepseek41");
-    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" && m.arch != "nemochonk" && m.arch != "gemma4" &&
+    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" && m.arch != "nemochonk" &&
                     m.arch != "inkling2" && m.arch != "inkling2_loop" && !find_dflash(c.path.string()).empty();
     m.mtp = has_mtp_blk || m.dflash_only;
     const auto k = known.find(m.file);
@@ -761,8 +761,9 @@ static bool dflash_gguf_fits(const std::filesystem::path& p, int64_t n_embd, int
     if (!g.find("selector_hidden.weight") || !g.find("selector_predecessor.weight") ||
         !g.find("selector_successor.weight"))
       return false;
-    if (g.get_int("dflash.embedding_length", 0) != n_embd || g.get_int("dflash.attention.key_length", 128) != 128 ||
-        g.get_int("dflash.attention.value_length", 128) != 128)
+    const int64_t hd = g.get_int("dflash.attention.key_length", 128);  // (256: Gemma 4 31B's)
+    if (g.get_int("dflash.embedding_length", 0) != n_embd || (hd != 128 && hd != 256) ||
+        g.get_int("dflash.attention.value_length", hd) != hd)
       return false;
     const int64_t ntl = g.get_int("dflash.num_target_layers", 0);
     if (ntl > 0 && ntl != n_layer) return false;
@@ -792,9 +793,11 @@ static std::string find_dflash(const std::string& model, bool* on_request) {
   //  version is skipped. 2026-12-04: Qwen4-35B-A3B loaded Qwen3.6-35B-A3B's drafter. No version in any of them: the
   //  shapes alone decide, as before, so a renamed file still finds its drafter)
   std::string ver = qwen_version(fs::path(model).filename().string());
+  bool gemma4 = false;
   try {
     const GgufFile g(model);
     const std::string arch = g.get_str("general.architecture", "");
+    gemma4 = arch == "gemma4";
     n_embd = g.get_int(arch + ".embedding_length", 0);
     const int64_t loops = std::max<int64_t>(1, g.get_int(arch + ".num_loops", 1));
     n_layer = (g.get_int(arch + ".block_count", 0) - g.get_int(arch + ".nextn_predict_layers", 0)) * loops;
@@ -806,6 +809,13 @@ static std::string find_dflash(const std::string& model, bool* on_request) {
   }
   if (n_embd <= 0 || n_layer <= 0) return "";
   std::error_code ec;
+  // (Gemma 4 with Google's drafter beside it: that one by default, DFlash2 on request until a card has timed both)
+  bool own = false;
+  if (gemma4)
+    for (const auto& f : dir_list(fs::path(model).parent_path()))
+      own = own || (f.path().extension() == ".gguf" &&
+                    lower_ascii(f.path().filename().string()).rfind("mtp-", 0) == 0);
+  if (on_request) *on_request = own;
   const std::string base = gguf_base_name(fs::path(model).filename().string());
   // (a GGUF drafter in llama.cpp's form next to the model, as Unsloth's repositories put it (Muse Glimmer:
   //  dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf): one whose name holds the model's base name first (a folder of several
@@ -887,7 +897,7 @@ static std::string find_dflash(const std::string& model, bool* on_request) {
       }
     }
     if (!best.empty()) {
-      if (on_request) *on_request = best_ask;
+      if (on_request) *on_request = best_ask || own;
       return best.lexically_normal().string();
     }
   }
@@ -1786,7 +1796,7 @@ static std::map<std::string, bool> model_words(const ModelInfo& m) {
   // (by_layers, 2026-12-25: the layer split takes it, Engine::load_weights' rule: every model but DeepSeek)
   // (dflash, 2026-12-21: drafts with a DFlash2 GGUF and has no MTP block (Muse Glimmer): the MTP block's switches are
   //  not its, and its Drafting is Off or DFlash2)
-  const bool glim = m.arch == "muse-glimmer";
+  const bool glim = m.arch == "muse-glimmer" || (m.arch == "gemma4" && m.dflash_only);
   return {{"dense", !m.moe}, {"moe", m.moe}, {"moe_std", m.moe && m.arch == "qwen35moe"}, {"qsa", m.qsa},
           {"flashnext", m.flashnext}, {"mtp", m.mtp && !glim}, {"dflash", m.mtp && glim},
           {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported && m.arch != "deepseek41"}};

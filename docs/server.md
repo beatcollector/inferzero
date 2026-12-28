@@ -337,6 +337,8 @@
   `.gguf` file (Muse Glimmer: `dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` from unsloth's Muse-Glimmer-1.5-30B-GGUF). It drafts a
   block of 7 tokens per pass from the main model's hidden states. The model's MTP block stays loaded and each step
   picks the drafter: DFlash2 while its drafts are accepted, else MTP. Greedy answers are identical to plain decoding.
+  Gemma 4 beside Google's own drafter (`mtp-*.gguf`) uses a DFlash2 one only with `--draft dflash`, the `-df` entry or
+  `--dflash FILE`, and then alone.
   A `.gguf` drafter is read in llama.cpp's DFlash2 form (`dflash.*` keys, Q8_0 weights). A drafter that cannot be
   read (another kind of file, a missing `config.json`) logs one line and the model runs without it; `--ctx auto`
   drops a drafter that leaves no room for the smallest context, with one warning.

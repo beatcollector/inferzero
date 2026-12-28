@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Gemma 4 can draft with a DFlash2 drafter** (a `.gguf` in llama.cpp's form: `--dflash FILE`, or found next to the
+  model). The 26B's, the 31B's and E2B's drafters are read with their own settings. Where Google's own drafter lies
+  next to the model, that one stays the default and `--draft dflash` or the `-df` entry picks DFlash2. The answers are
+  plain decoding's. Not run on a GPU yet.
 - **A tool call cut off by the token limit is no longer reported as finished.** An answer that ran out of tokens
   (`max_tokens`, a full context) inside a tool call said `finish_reason: "tool_calls"`, and a client ran the tool with
   arguments missing. It says `length` now (`max_tokens` in the Anthropic format), on every model.

@@ -38,6 +38,7 @@
 // shared expert's swiglu_quant in the routed experts' gate / up launch: the same functions, so the same bytes;
 // zero/engine_setup.h swq_src)
 inline float silu(float x) { return x / (1.0f + exp(-x)); }
+inline float gelu_erf(float x) { return 0.5f * x * (1.0f + erf(x * 0.70710678118654752f)); }
 
 // Quantizes superblock s of row m to int8. Lane l holds v[i] = element s*256 + 16*l + i.
 // Scale per 256 elements (asc [K/256][M]) or, with act32, per 32 elements (asc [K/32][M]).
@@ -149,9 +150,12 @@ inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool
 #ifdef SWI_CLAMP  // (DeepSeek-V4.1's shared expert: silu(min(g, L)) * clamp(u, -L, L))
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = silu(fmin(gv[i], SWI_CLAMP)) * clamp(uv[i], -SWI_CLAMP, SWI_CLAMP);
+#elif defined(SWI_GELU)  // (Spark-X, Hparams::gelu_erf)
+#pragma unroll
+      for (int i = 0; i < 16; ++i) v[i] = gelu_erf(gv[i]) * uv[i];
 #else
 #pragma unroll
-#ifdef FFN_GELU
+#if defined(FFN_GELU) && !defined(SWI_SILU)  // (SWI_SILU: a drafter's silu FFN on a model whose own is GELU)
       for (int i = 0; i < 16; ++i) v[i] = gelu_tanh(gv[i]) * uv[i];
 #else
       for (int i = 0; i < 16; ++i) v[i] = silu(gv[i]) * uv[i];

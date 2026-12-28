@@ -1570,8 +1570,6 @@
       clFinish(cl_.queue);
     }
     bind_qsa_tails();
-    // (a drafter of the model's own that reads its K / V: zero/engine_draft_kv.h)
-    if (opt.mtp && opt.mtp_block && pp_last() && kvd_model() && opt.dflash.empty()) kvd_load();
     // DFlash2 (with or without the MTP block: with both, mtp_draft picks one per step; Flash Next: the features are the
     // means of the residual streams, the PLE / QSA state rolled back in verify_done)
     // (a drafter that cannot be read (a tensor or key missing, a shape, the GPU's memory): one line, and the model runs
@@ -1585,11 +1583,16 @@
       } catch (const std::exception& e) {
         LOG_WRN("--dflash: %s; the model runs without the drafter\n", e.what());
         dfl_drop(m0);
+        if (kvd_model()) opt.mtp_drafts = std::min(opt.mtp_drafts, xe2_mtp_drafts(mtp_block_drafts()));
       }
     }
+    // (a drafter of the model's own that reads its K / V: zero/engine_draft_kv.h. In a DFlash2 drafter's place where
+    //  that one could not be read)
+    if (opt.mtp && opt.mtp_block && pp_last() && kvd_model() && opt.dflash.empty()) kvd_load();
     // (--mtp with a DFlash2 drafter, an auto-found one too, on a file without the MTP block: the drafter drafts alone.
     //  The start-up line said "DFlash2 and the MTP block" and the stats showed 0 MTP steps; cjm801, #81, 2026-11-23)
-    if (opt.mtp && !opt.dflash.empty() && opt.mtp_block && pp_last() && !mtp_block_ && !opt.dry)
+    if (opt.mtp && !opt.dflash.empty() && opt.mtp_block && pp_last() && !mtp_block_ && !opt.dry &&
+        !kvd_model())
       LOG_INF("--mtp: %s, so the DFlash2 drafter is used instead of MTP (--no-dflash: plain decoding)\n",
               f_.find(mp + "nextn.eh_proj.weight") ? "MTP is not supported for this model"
                                                    : "this model file has no MTP block");

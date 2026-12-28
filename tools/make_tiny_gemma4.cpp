@@ -25,8 +25,12 @@
 // model's K / V, zero/engine_draft_kv.h), its matrices Q4_0 / Q8_0 / F16 by --kind as the 12B's, 26B's and E4B's are.
 // Its drafts are mostly wrong (random weights), so a run with it checks the steps and that the text stays the same.
 //
+// --dflash FILE: also a DFlash2 drafter of that model (arch dflash, 2 layers, the second without a window), by --kind
+// as the 31B's (heads of 256 dims, the embeddings as they are, a block of 16), the 26B's (heads of 128, the embeddings
+// times sqrt(n_embd), a softcap of 30, a block of 16) and E2B's (heads of 128, a block of 8).
+//
 // usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] [--mats-type T]
-//        [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE]
+//        [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE] [--dflash FILE]
 #include "tiny_gguf.h"  // (Rng, the encoders, MatTypes, Model: the GGUF writer)
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +47,7 @@ const int NL = 6, HD = 512, HD_SWA = 256, SWA = 16, NV = 512, NPL = 256;
 const int NE = 32, NE_USED = 8, FF_EXP = 448;
 const std::vector<int64_t> SWA_PATTERN = {1, 1, 0, 1, 1, 0};
 const char* USAGE = "usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] "
-                    "[--mats-type T] [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE]\n";
+                    "[--mats-type T] [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE] [--dflash FILE]\n";
 
 // what differs between the family's branches
 struct Kind {
@@ -68,7 +72,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string out = argv[1];
-  std::string kind = "dense", drafter;
+  std::string kind = "dense", drafter, dflash;
   Kind k;
   kind_of(kind, k);
   uint64_t seed = 1;
@@ -81,6 +85,7 @@ int main(int argc, char** argv) {
     if (a == "--seed" && i + 1 < argc) seed = strtoull(argv[++i], nullptr, 10);
     else if (a == "--scale" && i + 1 < argc) init = std::max(0.01, atof(argv[++i]));
     else if (a == "--drafter" && i + 1 < argc) drafter = argv[++i];
+    else if (a == "--dflash" && i + 1 < argc) dflash = argv[++i];
     else if (a == "--embd" && i + 1 < argc) {
       E = atoi(argv[++i]);
       if (E < 256 || E > 8192 || E % 256) err = "--embd: a multiple of 256, 256 to 8192";
@@ -282,6 +287,64 @@ int main(int argc, char** argv) {
       d.write(drafter);
       printf("%s: its drafter, %d layers of %d, %d q heads, matrices %s\n", drafter.c_str(), DL, DE, dh,
              ggml_type_name(mt));
+    }
+    if (!dflash.empty()) {
+      const int DL = 2, DF = 1024, DH = 4, DKV = 2, DHD = k.moe || k.ple ? 128 : 256, DB = k.ple ? 8 : 16, DR = 32;
+      const uint64_t uG = DF, uH = DHD, uQ = DH * DHD, uK = DKV * DHD, uR = DR, uC = 4 * E / 16;
+      const std::vector<int64_t> tl = {2, 4, 6};
+      const std::string q = "dflash.";
+      Model d;
+      d.str("general.architecture", "dflash");
+      d.str("general.name", "Gemma 4 tiny " + kind + " DFlash2 drafter (random weights, inferzero test)");
+      d.u32("general.alignment", 32);
+      d.u32(q + "block_count", DL);
+      d.u32(q + "context_length", 4096);
+      d.u32(q + "embedding_length", E);
+      d.u32(q + "feed_forward_length", DF);
+      d.u32(q + "attention.head_count", DH);
+      d.u32(q + "attention.head_count_kv", DKV);
+      d.u32(q + "attention.key_length", DHD);
+      d.u32(q + "attention.value_length", DHD);
+      d.f32(q + "attention.layer_norm_rms_epsilon", 1e-6);
+      d.u32(q + "attention.sliding_window", 2048);
+      d.arr(q + "attention.sliding_window_pattern", 7, std::vector<int64_t>{1, 0});
+      d.b(q + "attention.causal", false);
+      d.f32(q + "rope.freq_base", k.moe ? 1000000.0 : 10000.0);
+      d.u32(q + "block_size", DB);
+      d.u32(q + "conv_kernel_size", 2);
+      d.u32(q + "conv_group_size", 16);
+      d.u32(q + "selector_rank", DR);
+      d.u32(q + "selector_top_k", 16);
+      d.arr(q + "target_layers", 5, tl);
+      d.f32(q + "embedding_scale", k.moe ? std::sqrt((double)E) : 1.0);
+      if (k.moe) d.f32(q + "final_logit_softcapping", 30.0);
+      d.u32("tokenizer.ggml.mask_token_id", 4);
+      d.tensor("fc.weight", mat(E, (int)tl.size() * E), Q40, S{uE, tl.size() * uE});
+      d.tensor("enc.output_norm.weight", normw(E), F32, S{uE});
+      d.tensor("output_norm.weight", normw(E, 10.0, 1.0), F32, S{uE});
+      d.tensor("selector_hidden.weight", mat(DR, E), F16, S{uR, uE});
+      for (const char* n : {"selector_predecessor.weight", "selector_successor.weight"})
+        d.tensor(n, randn((size_t)NV * DR, 0.3), F16, S{uV, uR});
+      for (int il = 0; il < DL; ++il) {
+        const std::string b = "blk." + std::to_string(il) + ".";
+        d.tensor(b + "attn_norm.weight", normw(E), F32, S{uE});
+        d.tensor(b + "ffn_norm.weight", normw(E), F32, S{uE});
+        d.tensor(b + "attn_q.weight", mat(DH * DHD, E), Q40, S{uQ, uE});
+        d.tensor(b + "attn_k.weight", mat(DKV * DHD, E), Q40, S{uK, uE});
+        d.tensor(b + "attn_v.weight", mat(DKV * DHD, E), Q40, S{uK, uE});
+        d.tensor(b + "attn_output.weight", mat(E, DH * DHD), Q40, S{uE, uQ});
+        d.tensor(b + "attn_q_norm.weight", normw(DHD), F32, S{uH});
+        d.tensor(b + "attn_k_norm.weight", normw(DHD), F32, S{uH});
+        d.tensor(b + "ffn_gate.weight", mat(DF, E), Q40, S{uG, uE});
+        d.tensor(b + "ffn_up.weight", mat(DF, E), Q40, S{uG, uE});
+        d.tensor(b + "ffn_down.weight", mat(E, DF), Q40, S{uE, uG});
+        for (const char* n : {"attn", "ffn"}) {
+          d.tensor(b + n + "_conv_proj.weight", mat((int)uC, E, 0.1), F16, S{uC, uE});
+          d.tensor(b + n + "_conv_base", randn((size_t)4 * E, 0.5), F32, S{2, 2, uE});
+        }
+      }
+      d.write(dflash);
+      printf("%s: its DFlash2 drafter, %d layers, %d heads of %d, a block of %d\n", dflash.c_str(), DL, DH, DHD, DB);
     }
     printf("%s: %s, %d layers, n_embd %d, %d q / %d and %d kv heads of %d and %d, FFN %d, vocabulary %d%s%s\n",
            out.c_str(), kind.c_str(), NL, E, k.heads, k.kv_swa, k.kv_full, HD_SWA, HD, k.ff, NV,

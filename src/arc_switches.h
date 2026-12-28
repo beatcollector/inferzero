@@ -51,6 +51,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_DFL_MIX",
     "ARC_DFL_ONE",
     "ARC_DFL_P",
+    "ARC_DFL_Q4",
     "ARC_DFL_TOPK",
     "ARC_DIST_KEEP",
     "ARC_DRIVER_RESERVE_GB",

@@ -117,6 +117,7 @@ struct Hparams {
   //  Layer::attn_out_norm / ffn_out_norm, before the residual add, post_norms (block_out); the logits times
   //  logit_scale before the softcap, folded into output_norm's weights (load_head))
   bool embd_norm = false, post_norms = false;
+  bool gelu_erf = false;  // (the FFN's gate through the exact gelu, not silu: Spark-X)
   float post_eps = 0.0f, logit_scale = 1.0f;
   // (Gemma 4's: a token's embedding times embd_scale, an image's rows as they are; the FFN's gate through GELU, its
   //  tanh form, in place of SiLU, -DFFN_GELU in every kernel (Engine::kernel); each layer's rows times
@@ -2326,7 +2327,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   int aq_max_k() const {
     return std::max({hp.n_embd, 2 * hp.n_embd, std::max(hp.n_ff, mtp_g_ff_), hp.ssm_d_inner,
                      std::max(hp.n_head, mtp_g_nh_) * att_hd_max(), hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp,
-                     dfl_ ? std::max(dfl_F_, dfl_nh_ * 128) : 0});
+                     dfl_ ? std::max(dfl_F_, dfl_nh_ * dfl_hd_) : 0});
   }
   // (ARC_ZE_UNORDERED=1 launch groups, #135: a dense product of T rows is one GEMV launch, plan_dense's Gemv or GemvMt
   //  route: one token, or 2-8 rows with the one-pass activations. With two passes at 2-8 rows matmul runs a second
