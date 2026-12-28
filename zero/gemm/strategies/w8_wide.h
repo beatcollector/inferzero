@@ -7,12 +7,13 @@
 // on DP4a. gemm_w8x is the same product with ~5x fewer instructions and ~8x fewer loads a DPAS (ocloc 26.40,
 // dg2-g10).
 //
-// ARC_GEMM_W8X: unset, on Alchemist and the Arc 140T / 130T for Nanbeige's products off H8 (the other models as before
-// until a card measures it), where it equals DP4a bit for bit, seen at start; a discrete card also times it there,
-// each weight layout apart, and takes it where it beats DP4a by 3 % on a model-sized product (the 140T / 130T by
-// architecture, without the timing); 0 off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a
-// sub-group, not 32 x 16 (for an A B on a card). Whatever the switch, a layout that differs from DP4a stays on DP4a.
-// With ARC_XMX_TRY=2 / 3 and ARC_GEMM_W8X=1 the DPAS is emulated, right / wrong (tests on a GPU without it).
+// ARC_GEMM_W8X: unset, on Alchemist and the Arc 140T / 130T for Nanbeige's products off H8 (the other models as
+// before until a card measures it), where it equals DP4a bit for bit, seen at start; a discrete card also times it
+// there, each weight layout apart, and takes it where it beats DP4a by 3 % on a model-sized product (the 140T / 130T
+// by architecture, without the timing); 0 off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the
+// same with 16 tokens x 32 columns a sub-group, not 32 x 16 (for an A B on a card). Whatever the switch, a layout
+// that differs from DP4a stays on DP4a. With ARC_XMX_TRY=2 / 3 and ARC_GEMM_W8X=1 the DPAS is emulated, right / wrong
+// (tests on a GPU without it).
 uint32_t w8x_ok_ = 0;  // (a bit for each layout and activation form that passed: w8x_bit)
 
 static int w8x_env() {
