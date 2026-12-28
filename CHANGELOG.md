@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **NemoChonk keeps its speed after the first picture on a nearly full card** (catduckgnaf, #283). The memory kept free
+  for the image encoder was 1.4 GiB too small. The first picture took the rest from the expert cache, which stayed smaller:
+  a 60K prompt then ran at 540 tokens/s, not about 2,078. The whole encoder is counted at the start now, on the card
+  that holds it, so the context or the cache is that much smaller from the start. `--mmproj -` (no pictures) gives the
+  room back.
 - **A tool call cut off by the token limit is no longer reported as finished.** An answer that ran out of tokens
   (`max_tokens`, a full context) inside a tool call said `finish_reason: "tool_calls"`, and a client ran the tool with
   arguments missing. It says `length` now (`max_tokens` in the Anthropic format), on every model.

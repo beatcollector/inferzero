@@ -23,7 +23,9 @@ GGUF architecture `nemochonk`; the graph is llama.cpp's `src/models/nemochonk.cp
 - **Modes:** one form, one int8 pass with an int8 K/V cache: it passes the limits of all three modes
   ([design-three-modes.md](design-three-modes.md), section 4). `ARC_FN_Q2=1`: the two passes with an f16 cache of before
   2026-12-26, closer to f32 and a third of the prompt speed.
-- **Memory:** the expert file, the RAM tier, the GPU's expert cache, CPU experts (`ARC_XCPU=1`, opt-in), `--ctx auto`.
+- **Memory:** the expert file, the RAM tier, the GPU's expert cache, CPU experts (`ARC_XCPU=1`, opt-in), `--ctx auto`. The
+  image encoder loads at the first picture, and the room for it and its largest picture (about 4.1 GiB) is kept from the
+  start on the card that runs it; `--mmproj -` frees that.
 - **Several GPUs:** `--gpus N` divides the experts, `--split layer` the layers; the drafter and images on both.
 - **Server:** slots, prompt checkpoints, saved chats, packages, tool calls held to their schemas,
   thinking levels low / high / max. It always reasons: thinking "off" is answered with `low`.
