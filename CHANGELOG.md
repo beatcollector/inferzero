@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+- **A tool call cut off by the token limit is no longer reported as finished.** An answer that ran out of tokens
+  (`max_tokens`, a full context) inside a tool call said `finish_reason: "tool_calls"`, and a client ran the tool with
+  arguments missing. It says `length` now (`max_tokens` in the Anthropic format), on every model.
+- **NemoChonk is in the model lists** (Windows launcher, web UI, API) when its files are in a models folder, with its
+  modes Fast and Precise. Text only: its images and its drafter are not in yet, and a projector next to it is left
+  alone.
+- **Outdated code and docs cleaned up.** Out: `ARC_HC_UPMIX_AHEAD` (slower or flat on a B580 and an Arc 140T), kernel
+  code that no option could turn on, and functions nothing called. The kernels that run are the same. Corrected in the
+  guides: Flash Next starts in Balanced, where expert files are kept, which models split over GPUs, and the default
+  draft counts.
+- **`ARC_PP_PIPE=1` (opt-in, `--split layer`) also works with chunks under 2,048 on dense models that do not fit
+  decoded in GPU memory** (lact-lab, #337). The cards pass each other pieces of at least 2,048 tokens, so the weights
+  are not decoded more often. Two A770s, a 16K prompt: Qwen3.8 27B 1,599 -> 2,503 tokens/s with `--chunk 1024`,
+  1,389 -> 2,203 with `--chunk 512`. The same logits bit for bit.
+- **Prompt attention about 4 % faster on Meteor Lake iGPUs** (Core Ultra 100). Each step now prepares the next keys and
+  values in a second buffer, so it waits once, not twice. The answers are the same. A 16K prompt
+  on Qwen3.5 4B takes 0.7 % less time; at 4K the gain is too small to see.
+- **`ARC_QSA_PAR=1` (opt-in): long chats with NemoChonk generate faster** (catduckgnaf, PR #336). Choosing which
+  earlier tokens to look at ran on one core of the card; now it runs on all of them. After 135K tokens, four B50s and a
+  B60: 21.1 -> 25.7 tokens/s. The answers are the same. It starts at 16,384 tokens, below which it does not pay.
+- **NemoChonk generates about 5 % faster on the B-series** (catduckgnaf, PR #335): four B50s and a B60 27.7 -> 29.2
+  tokens/s without a drafter. The step that reads its three streams adds up a row's squares once, not once in every
+  sub-group. The iGPUs with 16-lane XMX (Arc 140V, B390) take it too, not timed there.
+- **A saved system prompt is used only by the version that made it** (found on #125). The server keeps the state after a
+  client's system prompt on disk; after an update, or with another driver or compiler, new chats went on from the
+  numbers of the version before. Now each version keeps its own files. After an update the first chat of a project
+  processes its system prompt once more, and the server says so. Saved conversations stay usable over updates.
+- **Qwen3.6 35B-A3B: chats of `--mode precise` and of the other modes keep their saved states apart.** They shared one
+  folder, so a precise chat could go on from a balanced one's state. Qwen4's and Flash Next's were apart already.
+- When the kernel files are not the program's own (the warning at the start), that run neither loads nor saves system
+  prompts and saves no conversation.
+- **`ARC_PP_PIPE=1` (opt-in, `--split layer`) also speeds up dense models that do not fit decoded in GPU memory**
+  (lact-lab, PR #334), such as the 27B on two 16 GB cards. Two A770s, a 16K prompt: Qwen3.8 27B 1,789 -> 2,604
+  tokens/s, Qwen3.5 9B (held to that path) 4,835 -> 6,769. The answers are the same. It needs `--chunk` 2,048 or more
+  and a prompt of at least 1.25 chunks; shorter ones run as before.
+- **`zero-server restart` keeps the options the server was started with** (Windows). It kept the model, mode, slots,
+  GPU count, NPU and speech to text, and put the others back to their defaults without a word: a fixed `-Ctx`, `-Host`,
+  `-NoTerminal`, a split by layers. Now they stay, an option given with the restart wins, and one line names what was
+  kept. Options chosen for one model (context, drafter, files) are left out when the model is another one;
+  `restart -Defaults` keeps none. On Linux nothing changes: a service's restart already runs the same command.
+- **A server starts sooner: the model list no longer works the same answers out at every start.** `zero-server start`
+  and the launcher ask for the list first (`serverz --list-models`). It read each model's file again for every variant,
+  and a model that nearly fills an integrated GPU was measured anew each time when little RAM was free. On a 32 GB
+  laptop with seven model files the list went from 15.6 to 1.6 s, and a start of the 4B from 25 to 10-13 s. The list and
+  the contexts are the same.
+- **The start says when the kernel files are not the program's own** (#125). `runz` and `serverz` read `zero/kernels` when
+  they start; a new program copied without them ran with the old ones, and could stop, be slower or answer wrongly with
+  nothing said. Now one warning names the folder. Copy `bin` and `zero/kernels` from the same release or build.
+- `runz --gpus N --kl-ref` reads `ARC_KL_SHOW=x` too: each position whose KL is above x, for the prompt and the decode
+  path (#131).
+- **Long prompts with `--split layer` over any number of cards, opt-in: `ARC_PP_PIPE=1` lets all of them work at
+  once** (catduckgnaf, PR #333), with several `--slots` too (before: two cards, one slot). NemoChonk UD-Q4_K_XL on a
+  B60 and four B50s: a 12K prompt from 700 to 2,035 tokens/s, 60K from 600 to 1,720, the first token after 35 instead
+  of 100 s. The answers are the same. Beside other chats a long prompt keeps the gain with `ARC_PROMPT_CALL=4096`;
+  those chats then write more slowly.
+- **Core Ultra processors with Xe-LPG graphics read long prompts 10 % or more faster with small dense models.** A 4K
+  prompt on a Core Ultra 5 125H, in two steps measured on two days: Qwen3.5 4B 992 -> 1,039, then 1,031 -> 1,098
+  tokens/s; Qwen3.5 9B 466-485 -> 525-527, then 543 -> 597. The answers are the same. MoE models such as Qwen4 do
+  not use this part. `ARC_H8_SUMS=0` goes back.
+- **Windows laptops and PCs with integrated graphics: large MoE models are less likely to run out of memory.** The
+  automatic expert cache now stays within what Windows allows at that moment, and gives memory back once it is filled
+  if it is over. When other programs use much memory the cache is smaller, so such a model may be somewhat slower then.
+  A cache size you set yourself stays as it is. `ARC_WDDM_BUDGET=0` goes back.
+- **Every compiled kernel in the cache is checked before it is used.** A damaged file is kept aside (`.bad`) and
+  compiled again, and on Linux an update of Intel's compiler (IGC) without a new driver now compiles the kernels anew;
+  before, the old ones stayed in use. After this update a model's first start compiles its kernels once more. The check
+  takes about 0.1 ms a file.
+- **A start no longer ends at once when a file of the kernel cache has lost one of its kernels.** The engine keeps that
+  file aside (`.bad`, beside it), says its name and compiles the kernels again. Where the kernel files are older than
+  the program, the message now says so, with their folder. (Prompted by a start that ended with
+  `zeKernelCreate ... 0x78000011`, issue #125: its cause was a new program beside the kernel files of an older one.)
+- **Arc A-series cards write a little faster with MoE models** (lact-lab, PR #332). One token's matrix products now
+  read the next weights ahead there too, as they did for dense models: Qwen4's fast mode 46 -> 51 tokens/s on one A770
+  whose memory does not hold every expert, 60.8 -> 62.2 on two; the balanced mode and Qwen3.6 35B 0 to 3 %. The
+  answers are the same. `ARC_GEMV_DB=0` goes back.
 - **Arc A770 and A750: Qwen4 reads long prompts faster in the balanced and precise modes, and answers with a drafter
   come 8 to 12 % faster** (lact-lab's PRs #326, #327, #330, #331). A 4K prompt: 1,697 -> 1,929 tokens/s on two A770s
   under Windows, 1,344 -> 1,383 on one under Linux. With MTP, on two A770s: Qwen3.6 35B 112 -> 125 tokens/s, Qwen3.8
@@ -16,6 +91,10 @@
   Two chats beside a 60K prompt: NemoChonk on a B60 and four B50s, longest pause from 24-30 to 6.7 s, the prompt's
   first token from 83 to 90 s; Qwen3.5 9B on a B60, 3.3-4.2 to 1.4 s, and 16 to 24 s. Alone, a prompt is as fast as
   before.
+- **Inkling 2 Mini reads prompts about 5-7 % faster on Arc B-series cards**: its NVFP4 experts now run on XMX. The answers
+  are the same. `ARC_INK_Q16_XMX=0` turns it off.
+- **And about 2 % faster on Arc A-series cards**: its block mixing waits less often. The answers are the same.
+  `ARC_INK_MIX_BATCH=0` turns it off.
 - **Three or more chats at once are answered faster by the server.** Every chat that is generating now shares one pass
   of the GPU, up to eight; before, only two did. In all, Qwen3.5 9B on a Pro B60 goes from 91 to 131 tokens/s with four
   chats and to 157 with six; with four, Qwen3.6 35B goes from 81-83 to 96 on a B580 and from 86 to 113 on an A770, and
@@ -70,6 +149,10 @@
 - **Qwen4 with its drafter (`--mtp`) writes about 10 % faster on Intel iGPUs without XMX** in the balanced and precise
   modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s. `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
   mode also reads a 4K prompt 2 to 4 % faster there, as accurate as before (`ARC_HC_W8_ONE=0` turns that off).
+- **Weights in Q1_0 (one bit a value) load, a MoE's experts included.** ISTA-DASLab's DeepSeek-V4.1-Flash-1214 GSQ-RCO
+  IQ1_S has 52 expert matrices of this type and stopped with "unsupported ggml type 41" (reported by manoreken2, #131).
+  The GPU reads them as they are, exactly, at 1.25 bits a value; the expert file, the RAM tier and the CPU's share of
+  the experts take them too.
 - **Flash Next starts in Balanced.** It is about 5 % faster on long prompts than Precise, its default before, takes about
   half the memory for keys and values, and saves conversations and system prompts. On an A770 it stays close to full
   precision: KL 0.0005 on code and 0.0049 on prose, against 0.0004 and 0.0030 (#308, thanks to lact-lab). A mode you

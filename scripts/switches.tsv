@@ -201,6 +201,7 @@ ARC_H8_OUT	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_Q2	H8 (rotated int8 prompt GEMMs)	yes	user,kind,test	stays: a user option
 ARC_H8_REUSE	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_SB	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
+ARC_H8_SUMS	H8 (rotated int8 prompt GEMMs)	yes	docs	the default on Xe-LPG since 2026-12-27 (H8's prompt GEMM on DP4a, bit for bit; the laptop's 125H, Qwen3.5 4B pp4096 +4.7 %, one sum a token since 2026-12-28 +6.4 % more), =0 off; =1 on the other GPUs without XMX to try
 ARC_H8_SWI	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_W2	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8N_FORM	H8 (rotated int8 prompt GEMMs)	yes	docs	decide in Phase 1
@@ -225,7 +226,6 @@ ARC_HC_UP_RT	a model's own path: Flash Next	yes	kind	opt-in everywhere (bit for 
 ARC_HC_UP1_QUANT	a model's own path: Flash Next	yes	kind	the default on Xe-LPG and the B-series since 2026-12-19, on Alchemist since 2026-12-22 (bit for bit: hc_up1 writes a token's int8 rows itself, one launch fewer a mixer; the laptop +1.8 % tg, a B70 +1.1 % after 16K, #122; an A770 +1.7 %, #125), =0 off; =1 elsewhere to try
 ARC_HC_UPMIX	a model's own path: Flash Next	yes	kind	the default on Xe-LPG, the 140T, Alchemist and the B-series since 2026-12-15, on Xe3-LPG since 2026-12-16, Lunar Lake since 2026-12-22 (a 130V +9 % fast, #128) (bit for bit; the laptop +6.8 % fast pp4096, with ARC_HC_CNORM a B390 +25 %, a 140T +14.6 %, a B580 +10.8 %, an A770 +4.1 %; 8 tokens on Alchemist since 2026-12-23, #125), =0 off; =1 elsewhere to try, then the default where it wins
 ARC_HC_UPMIX_2D	a model's own path: Flash Next	yes	kind	the default on the B-series since 2026-12-23 (bit for bit, hc_upmix's activation rows in 2D block reads on 16-lane XMX, 128 registers: 8 tokens fast, 16 precise; =0 off), opt-in on Lunar / Panther Lake
-ARC_HC_UPMIX_AHEAD	a model's own path: Flash Next	yes	docs	opt-in everywhere (bit for bit, hc_upmix's stream rows read before its products): the B70 / B60 to measure, then the default where it wins
 ARC_HC_UPMIX_X8	a model's own path: Flash Next	yes	kind	the default on Alchemist since 2026-12-23 (#284, bit for bit, hc_upmix on 8-lane int8 DPAS, 128 registers: 8 tokens fast Q8S/Q4S, 16 precise/Q8_0; =0 off, =2 emulates on 8-lane GPUs without XMX), opt-in elsewhere
 ARC_HC_UPN	a model's own path: Flash Next	yes	kind	the default since 2026-12-07 with HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off
 ARC_HC_W8	a model's own path: Flash Next	yes	kind	the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08, Lunar Lake since 2026-12-09, Alchemist since 2026-12-10 (DP4a, KL-checked; a 140V +5.6 % precise pp4096; an A770 +4.7 %, +18.7 % with MOE_Q2_GEMM, #125; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere
@@ -260,9 +260,11 @@ ARC_INK_DUMP	logs, profiles and the KL tools	no	docs	stays hidden: test / log / 
 ARC_INK_F32_AHEAD	a model's own path: Inkling 2	yes	kind	on with 16-lane XMX (2026-12-27, a B580 +2 %; bit for bit), off on Alchemist, whose A770 is slower with it
 ARC_INK_F32SG	a model's own path: Inkling 2	yes	kind	catalog: the kind's (ink_f32sg); retire with ink_mm_f32_sg's prompt form
 ARC_INK_FUSE	a model's own path: Inkling 2	yes	test	stays hidden: test / log / profile
+ARC_INK_MIX_BATCH	a model's own path: Inkling 2	yes	kind	the default on Alchemist and the 140T since 2026-12-27 (bit for bit; a B580 slower), =0 off
 ARC_INK_MOE_GEMM	a model's own path: Inkling 2	yes	kind	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_MOE_GEMM_MIN	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_O_CONV	a model's own path: Inkling 2	yes	docs	the default on Alchemist since 2026-12-15 (bit for bit, single tokens; an A770 +0.7 %), =0 off; =1 elsewhere to try (a Pro B60 flat)
+ARC_INK_Q16_XMX	a model's own path: Inkling 2	yes	kind	the default on 16-lane XMX since 2026-12-27 (Inkling 2 Mini's NVFP4 experts, bit for bit, checked at start), =0 off
 ARC_INK_RESIDENT	a model's own path: Inkling 2	yes	docs	registry row
 ARC_INK_SG	a model's own path: Inkling 2	yes	kind	3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)
 ARC_INK_STACK	a model's own path: Inkling 2	yes	docs	retire (after the pilot)
@@ -377,7 +379,7 @@ ARC_PACK_CHECK	tests	no	docs	stays: the failsafe
 ARC_PLE_CHECK	tests	no	docs	stays hidden: test / log / profile
 ARC_PLE_WARM	memory and the memory plan	no	sweep	auto (2026-12-19): the PLE table read into the page cache after load where the RAM free less the planned growth holds it (bit for bit); =1 always, =0 never
 ARC_PP_MARKS	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
-ARC_PP_PIPE	multi-GPU	no	docs	opt-in everywhere (0 / unset off, bit for bit): 2-GPU layer-split prompt chunk pipeline overlap; --slots 2 keeps the serial path
+ARC_PP_PIPE	multi-GPU	no	docs	opt-in everywhere (0 / unset off, bit for bit): layer-split prompt chunk pipeline overlap over all the GPUs of the split
 ARC_PP_PIPE_FAULT_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_PP_XRAM	multi-GPU	no	docs	registry row
 ARC_PROF	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
@@ -398,6 +400,7 @@ ARC_QSA_ALWAYS	a model's own path: Flash Next	yes	kind	stays hidden: test / log 
 ARC_QSA_DENSE	a model's own path: Flash Next	yes	docs	retire (an alias of ARC_QSA=0)
 ARC_QSA_FX16	a model's own path: Flash Next	yes	kind	opt-in (16-lane XMX; =2 emulated, the laptop's check; KL-checked): the B60 / B70 to measure, then the default where it wins
 ARC_QSA_FX16_WG	a model's own path: Flash Next	yes	kind	stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep
+ARC_QSA_PAR	a model's own path: Flash Next	yes	kind	opt-in (the same mask bit for bit: qsa_select's radix passes over many work-groups, for 1-8 token passes that see 16,384 blocks or more; NemoChonk after 135K on four B50s and a B60, a plain token 46.6 -> 38.0 ms); =N from N blocks on; other cards and models to measure before default
 ARC_QSA_RT	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_QSA_SCAN	a model's own path: Flash Next	yes	docs	the default on every kind since 2026-12-19 (bit for bit: qsa_select's bins counted in runs and found by a scan; the laptop's qsa_select -55 % at 29K, generation +1.7 %); =0 off
 ARC_QSA_SLM	a model's own path: Flash Next	yes	kind	catalog + tuner
@@ -428,6 +431,7 @@ ARC_SELFTEST_START	tests	no	docs	stays hidden: test / log / profile
 ARC_SLOT_BYTES	memory and the memory plan	no	docs	stays hidden: test / log / profile
 ARC_SPEECH_OOM	tests	no	none	stays hidden: test / log / profile
 ARC_SPILL_REBUILD	the kernels' build and cache	no	docs	the default since 2026-12-09 (bit for bit: a kernel built at 128 registers that the driver says spills is built again at 256 and that build used, one log line; a kernel that still spills, or was built at 256, then takes its narrower form where zrt::narrow_form lists one, gemm QTYPE 101 -DTP=8 first; not on Xe-LP for the 256 step, under --spill-scan, or where ARC_GRF decides); =0 off; =2 a test: every kernel taken as spilling and both steps used where they build, the logits equal to =0's
+ARC_STREAM_WIDE	a model's own path: NemoChonk	yes	kind	=1: a 1-8 token pass's stream_read as sub-groups of their own, each summing the whole row; =0: one work-group a row, the default on the B-series and the iGPUs with 16-lane XMX since 2026-12-27 (not bit for bit; four B50s and a B60 +4 % plain); other kinds to measure before default
 ARC_SYSMAN_VRAM	memory and the memory plan	no	kind	stays: a Linux discrete-GPU escape hatch when a driver's Sysman free-VRAM number is wrong
 ARC_TEST_DRIVER	tests	no	kind	stays hidden: test / log / profile
 ARC_TIGHT_SMALL	the prompt GEMMs	yes	kind	registry row
@@ -479,6 +483,7 @@ ARC_W8_ROWS	the prompt GEMMs	yes	kind	catalog: the kind's w8_sl_rows (64 on Alch
 ARC_W8SB_UNROLL	the prompt GEMMs	yes	kind	the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)
 ARC_WAIT_STATS	the failsafe	no	kind,userdoc	stays: a documented diagnostic
 ARC_WDDM_BUDGET	memory and the memory plan	no	kind	registry row
+ARC_WDDM_BUDGET_TEST	tests	no	kind	stays hidden: test / log / profile
 ARC_WH_FT	the encoders (vision, audio, speech)	no	docs	registry row
 ARC_WH_Q2	the encoders (vision, audio, speech)	yes	docs	registry row
 ARC_WH_RB	the encoders (vision, audio, speech)	yes	docs	catalog + tuner

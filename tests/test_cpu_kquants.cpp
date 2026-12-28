@@ -64,11 +64,13 @@ int main() {
   }
   // (2026-12-18, #220) the small blocks with a 5th bit, Q5_0 and Q5_1: rows of any number of blocks (odd counts and
   // Flash Next's K = 640 included), d of both signs (Unsloth writes negative ones in about half the blocks); the GPU
-  // raw form is the GGUF layout for both, so it is checked on whole superblocks
-  for (uint32_t t : {GGML_Q5_0, GGML_Q5_1}) {
-    const size_t bb = gguf_sb_bytes(t), blkb = bb / 8;
+  // raw form is the GGUF layout for both, so it is checked on whole superblocks. Q1_0 the same way: blocks of 128, a
+  // raw form of its own
+  for (uint32_t t : {GGML_Q5_0, GGML_Q5_1, GGML_Q1_0}) {
+    const int blk = t == GGML_Q1_0 ? 128 : 32;
+    const size_t bb = gguf_sb_bytes(t), bp = raw_padded_sb_bytes(t), blkb = bb / (256 / blk);
     const cpux::Kern kg = cpux::kern(t, false), kr = cpux::kern(t, true);
-    if (!kg.dot || !kr.dot || kg.sb != bb || kr.sb != (size_t)raw_padded_sb_bytes(t) || kg.blk != 32) {
+    if (!kg.dot || !kr.dot || kg.sb != bb || kr.sb != bp || kg.blk != blk) {
       printf("%s: kernel missing or wrong sizes (sb %zu / %zu, want %zu)\n", ggml_type_name(t), kg.sb, kr.sb, bb);
       ++fails;
       continue;
@@ -76,8 +78,9 @@ int main() {
     std::uniform_int_distribution<int> sign(0, 1);
     for (int K : {32, 96, 160, 256, 640, 2016, 2048}) {
       for (int rep = 0; rep < 50; ++rep) {
-        const int nb = K / 32;
-        std::vector<uint8_t> row(nb * blkb), raw(row.size());
+        if (K % blk) break;
+        const int nb = K / blk;
+        std::vector<uint8_t> row(nb * blkb), raw(K / 256 * bp);
         for (auto& b : row) b = (uint8_t)byte(rng);
         for (int b = 0; b < nb; ++b) {  // (the f16 d, and Q5_1's m: finite, either sign)
           uint8_t* x = row.data() + b * blkb;
@@ -86,7 +89,7 @@ int main() {
           memcpy(x, &d, 2);
           if (t == GGML_Q5_1) memcpy(x + 2, &m, 2);
         }
-        for (int s = 0; s < K / 256; ++s) gpu_raw_sb(t, row.data() + s * bb, raw.data() + s * bb);
+        for (int s = 0; s < K / 256; ++s) gpu_raw_sb(t, row.data() + s * bb, raw.data() + s * bp);
         std::vector<int8_t> aq(K);
         std::vector<float> as(K / 32), w(K);
         for (auto& a : aq) a = (int8_t)act(rng);

@@ -390,7 +390,6 @@
     if (mtp_block_) v.push_back({&mtp_, std::max(hp.n_head_kv, mtp_g_nkv_), hp.head_dim, ctx, kv8_sb(hp.head_dim)});
     return v;
   }
-  int kv_hi() const { return pos; }  // positions the caches hold
   struct Seg {
     cl_mem b;
     size_t off, n;

@@ -104,6 +104,7 @@ the free RAM. A kernel that fails names itself, its launch size and, while it wa
 - `inferzero: GPU hang: GPU 0: the work it was given did not finish within 60 s (ARC_GPU_WAIT_S) (the last kernel
   launched: attn_x8, in attn_bench)`, and then `no GPU work starts again until the computer restarts (marker …)`.
   Exit code 3. The limit is on only when `ARC_GPU_WAIT_S` is set (`bench/gpu_guard.ps1` sets it for test runs).
+  A driver call that does not return ends the program after 180 s by default (`ARC_GPU_WAIT_S` changes it, 0: off).
 - `inferzero: GPU lost: Level Zero error 0x70000001 (device lost: …) at …`: the driver reset the GPU. Exit code 4,
   the marker written.
 - Any other Level Zero failure mid-work: the error line as before, exit code 5.

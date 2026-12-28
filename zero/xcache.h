@@ -453,7 +453,8 @@ struct XCache {
     hits += used;
   }
   bool in_shrink_ = false;  // (shrink's own copies out of memory: imm() -> flush -> the hook -> not again)
-  bool shrink() {
+  // (budget: called to keep within what Windows allows, not by a launch that failed: the caller says so itself)
+  bool shrink(bool budget = false) {
     const zrt::WhyDefault why_("expert cache: shrink");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     if (in_shrink_) return false;
     struct Guard { bool& b; explicit Guard(bool& x) : b(x) { b = true; } ~Guard() { b = false; } } guard(in_shrink_);
@@ -531,8 +532,9 @@ struct XCache {
     const uint64_t lo = (uint64_t)base, hi = lo + bytes;
     for (size_t i = 0; i < (size_t)(NL + 1) * NE; ++i)
       if (xaddr[i] >= lo && xaddr[i] < hi) xaddr[i] = (uint64_t)big->addr[0];
-    LOG_ERR("inferzero: the GPU ran out of memory (other programs use the shared GPU memory too): expert "
-                    "cache reduced by %.2f GiB to %.2f GiB\n", bytes / 1073741824.0, cache_bytes / 1073741824.0);
+    if (!budget)
+      LOG_ERR("inferzero: the GPU ran out of memory (other programs use the shared GPU memory too): expert "
+              "cache reduced by %.2f GiB to %.2f GiB\n", bytes / 1073741824.0, cache_bytes / 1073741824.0);
     return true;
   }
 

@@ -19,8 +19,6 @@
 // group's int sum times its scale, less its min times the activations' int sum over the group; -DHX_CHAIN: the
 // second pass's products added to the first pass's sum one by one (hc_gemm_q8s / hc_gemm_q4s on a two-pass model),
 // else summed alone and then added.
-// -DHX_AHEAD (ARC_HC_UPMIX_AHEAD): each stream's rows of xn (or of the streams and their 1 / rms) read at the top of
-// that stream's iteration, before its products, instead of after them: the same values, bit for bit.
 // -DHX_2D (ARC_HC_UPMIX_2D, 16-lane XMX): 8 rows' 64 values in one 2D block read instead of 16 reads of 32 bytes, each
 // row's scale read once instead of in every step, and with HX_Q4S the activations' sums made once for all streams
 // (hx_ones): the same values in the same order, bit for bit.
@@ -338,21 +336,6 @@ __kernel void hc_upmix(__global const uint* restrict wq, __global const uint* re
 #ifdef HX_RES
     const float nwv = as_float(intel_sub_group_block_read((__global const uint*)(nw + c * E + gc * SG)));
 #endif
-#ifdef HX_AHEAD  // (this stream's rows (and 1 / rms) read before its products, their latency behind the DPAS work)
-    float8 xa[HX_T8];
-#ifdef HX_RES
-    float8 ra[HX_T8];
-#endif
-#pragma unroll
-    for (int t = 0; t < HX_T8; ++t) {
-      const int mt = m0 + 8 * t;
-      __global const float* x = xn + (size_t)mt * HCE + c * E + gc * SG;
-      xa[t] = (float8)(HX_XN(0), HX_XN(1), HX_XN(2), HX_XN(3), HX_XN(4), HX_XN(5), HX_XN(6), HX_XN(7));
-#ifdef HX_RES
-      ra[t] = hx_scales(rinv + (size_t)c * get_global_size(1) * HX_TM + mt);
-#endif
-    }
-#endif
     float8 s0[HX_T8], s1[HX_T8];
 #pragma unroll
     for (int t = 0; t < HX_T8; ++t) s0[t] = s1[t] = (float8)(0.0f);
@@ -423,18 +406,10 @@ __kernel void hc_upmix(__global const uint* restrict wq, __global const uint* re
 #else  // (gemm.cl: the row's scale after the superblock's sum)
       const float8 gate = fma(HX_S0(t), s0[t], (float8)(0.0f)) + fma(HX_S1(t), s1[t], (float8)(0.0f));
 #endif
-#ifdef HX_AHEAD
-      const float8 xv = xa[t];
-#else
       __global const float* x = xn + (size_t)mt * HCE + c * E + gc * SG;
       const float8 xv = (float8)(HX_XN(0), HX_XN(1), HX_XN(2), HX_XN(3), HX_XN(4), HX_XN(5), HX_XN(6), HX_XN(7));
-#endif
 #ifdef HX_RES  // (hc_norm_quant's xn: the stream x 1 / rms x w; rows past the tokens, 1 / rms 0, are zeros)
-#ifdef HX_AHEAD
-      const float8 r = ra[t];
-#else
       const float8 r = hx_scales(rinv + (size_t)c * get_global_size(1) * HX_TM + mt);
-#endif
       const float8 xs = select(xv * r * nwv, (float8)(0.0f), isequal(r, (float8)(0.0f)));
 #else
       const float8 xs = xv;

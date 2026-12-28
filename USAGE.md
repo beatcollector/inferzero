@@ -24,7 +24,8 @@ Download a model by hand: see [docs/install.md, section 6](docs/install.md#6-dow
 `hf download` command). `35b` in `setup.cmd` and `zero-pi 35b` is Qwen3.6 35B-A3B UD-IQ4_XS from Unsloth's MTP
 repository (MTP and images, 19 GB); `35b-gsq` downloads ISTA-DASLab's GSQ 2-bit version instead and converts it once
 with `bin\convert_gsq.exe` (no Python; no MTP; [docs/install.md, section 7](docs/install.md#7-qwen36-35b-a3b-optional-convert-the-gsq-checkpoint)). Qwen3.8
-Flash Next (`flash`, 141 GB of disk) is downloaded only when named, and the DFlash2 drafters not at all.
+Flash Next (`flash`, 141 GB of disk) is downloaded only when named. Muse Glimmer's DFlash2 drafter comes with it; the
+Qwen models' are not downloaded.
 
 ## 2. Using Pi
 
@@ -86,7 +87,7 @@ server processes (times on the 27B; how the caches work: [docs/server.md, "Run t
 | You | The server processes |
 |---|---|
 | keep working in a session (agent loop) | only what is new: 5–7 s before the model starts writing, even 27K tokens into a session |
-| open a new session (`zero-pi`, `/new`) in a project used before | only your message: the project's ~4K-token system prompt comes from memory or disk (~4–5 s instead of ~40 s), also after a server restart or a model switch |
+| open a new session (`zero-pi`, `/new`) in a project used before | only your message: the project's ~4K-token system prompt comes from memory or disk (~4–5 s instead of ~40 s), also after a server restart or a model switch; after an update of inferzero or the driver it is processed once more |
 | open the first session in a new project folder | its system prompt once (~40 s); it is then kept for that folder (`%USERPROFILE%\.inferzero\zero\prefix`, its 2 latest versions, all models together at most 8 GB: `--prefix-cache-gb`) |
 | continue a session (`zero-pi -c`, `zero-pi -r`, `/resume`) right after closing it | only your new message (the server still holds that conversation) |
 | ... after another session or project used the server | only the new message: the session cache (on by default, 8 GB for all models together: the launcher's "Session cache" field or `-SessionCacheGb N`; `zero-pi --session-cache 0` turns it off) loads it from disk in seconds |
@@ -193,10 +194,26 @@ zero-server clear-cache         # delete every saved conversation (session cache
 zero-server start -Model 9b     # start with a particular model without opening Pi
 zero-server start -Model 27b -Ctx 32768 -NoMtp
 zero-server start -Model 27b -Ctx auto   # back to the automatic context (restarts a server with a fixed context)
-zero-server restart             # restart, for example after the GPU memory setting was changed
+zero-server restart             # restart with the same options, for example after the GPU memory setting was changed
+zero-server restart -Ctx auto   # the same, but for the options given here
+zero-server restart -Defaults   # the same model, every other option back to its default
 zero-server start -Model 35b -MtpDrafts 2 -ThinkBudget 4096 -NoSwap   # other options (see zero-server help)
 zero-server help                # the common commands and options; help options / writing / errors / all for the rest
 ```
+
+**What a restart keeps.** `zero-server restart` takes the options the running server was started with; an option given
+with it wins, and one line names what was kept. Some do not come back by themselves:
+
+- When the restart names another model, or another one was chosen in the web UI since the start: the options chosen for
+  one model (`-Ctx`, `-Chunk`, `-Vision`, `-NoMtp`, `-Drafter`, `-DFlash`, `-DSpark`, `-MtpDrafts`, `-MtpModel`,
+  `-Mmproj`, `-Alias`).
+- With `-Preset`: the preset's options are used instead (slots, GPUs, NPU and speech to text stay, unless it names them).
+- A server on another port: `-Port` says which server is meant, so give it to the restart too.
+- When no server is running, there is nothing to take over: the restart is a new start.
+
+`-Defaults` keeps none of them. The options switched on with `-Opt` are saved apart and stay in every case
+(`-DefaultOpt <id>` forgets one). A server started by an older version has not noted its options: its first restart
+keeps only the model, mode, slots, GPU count, NPU and speech to text, as before.
 
 Several GPUs: `serverz --gpus N` (`--split tensor` or `--split layer`, `--tensor-split 3,1` for unequal shares,
 [docs/multi-gpu.md](docs/multi-gpu.md)); copy drafting for edits of text already in the conversation: `--copy-draft`.
@@ -247,7 +264,7 @@ changed: server options `--expert-cache-gb`, `--expert-cache-pct`). If GPU memor
 Chrome), the cache shrinks itself by 1 GB per step instead of crashing.
 
 On a GPU with memory of its own (Arc B580 / B60 / A770) the RAM is a second tier: each expert read from the SSD
-stays in RAM (up to the free RAM less 16 GiB) and the GPU copies it from there the next time it is missing from the
+stays in RAM (up to the free RAM less 16 GiB, or half the free RAM where that is more, always leaving at least 4 GiB) and the GPU copies it from there the next time it is missing from the
 GPU cache, so a large RAM saves most SSD reads. The automatic size is no larger than the experts the GPU cache does
 not hold plus room to pack them, and a line says when the RAM leaves it short of that. `--expert-ram-gb N` sets the
 size (at most the RAM free at load less 2 GiB, with a line saying so), `--expert-ram-gb 0` turns it off.
@@ -330,10 +347,10 @@ engine's logits bit-identical alone, interleaved or batched). `ARC_NO_BATCH=1` t
 **Qwen3.8 Flash Next (inferzero only).** A MoE model with 512 experts fetched from the SSD (like the 35B). Run
 `serverz.exe` with `-m` pointing to the first file (`...-IQ3_S-00001-of-00002.gguf`); the second file must be in the
 same folder (or use `zero-pi flash` / `zero-server start -Model flash`). The first start writes a 56 GB expert file
-to `%USERPROFILE%\.inferzero\zero\` (~9.5 minutes); later loads through the server take ~21–26 s. It writes ~6–7
+(~9.5 minutes; where: "On first use", above); later loads through the server take ~21–26 s. It writes ~6–7
 tokens/s (the expert cache holds about a fifth of the experts at 131K); prompts: 166 tokens/s at 4K, ~145-163 at
 9-32K, ~123 at 125K, in its fast mode (below). The automatic context is 131,072 in the fast mode and 106,496 in the
-precise one; up to 262,144 with `--ctx`. It starts in its Precise mode (since 2026-11-22): KL against the CPU
+precise one; up to 262,144 with `--ctx`. It starts in Balanced (since 2026-12-27; Precise before). Precise: KL against the CPU
 reference 0.0033 on 480 tokens of markdown and 0.0073 on 3,584 of prose, under the 0.015 limit, with prompts at about
 60 % of the Fast mode's speed (the laptop, 3,584 tokens: 74.8 against 127.7 tokens/s; how it was repaired:
 [docs/flash-precise-repair-2026-11-13.md](docs/flash-precise-repair-2026-11-13.md)). Fast is for text work such as
@@ -349,7 +366,8 @@ reads images with its projector next to it (bartowski's `mmproj-Qwen3.8-Flash-Ne
 file in `%USERPROFILE%\.inferzero\zero\models` works too.
 
 **Modes: Fast, Balanced, Precise.** Qwen4 35B-A3B (experimental) and Flash Next can run in three ways, speed against
-accuracy (NemoChonk has two, Fast and Precise). Every other model has one.
+accuracy (NemoChonk has two, Fast and Precise). Every other model has one. NemoChonk is text only so far, and the
+launchers do not download it: with its files in a models folder it is in the model lists.
 
 | Mode | What it is | Good for |
 |---|---|---|
@@ -395,9 +413,8 @@ issue #37). With several cards it runs one model over them:
 .\bin\serverz.exe -m <model.gguf> --gpus 4 --slots 4
 ```
 
-- Both splits: Qwen dense models, the 35B-A3B, Qwen4, Flash Next, Muse Glimmer and Inkling 2 (with its DSpark
-  drafter; its images on one GPU only). By
-  tensors only: DeepSeek-V4.1-Flash.
+- Both splits: Qwen dense models, the 35B-A3B, Qwen4, Flash Next, Muse Glimmer, Nemotron-H, NemoChonk
+  and Inkling 2 (with its DSpark drafter; its images on one GPU only). By tensors only: DeepSeek-V4.1-Flash.
 - A model that cannot be split the way asked loads on one GPU.
 - Images work on a split Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, or Muse Glimmer: the encoder loads on GPU 0
   alone, and the automatic context keeps its room there. `--mmproj -` leaves it out.

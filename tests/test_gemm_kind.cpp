@@ -71,15 +71,18 @@ int main() {
           only([](const D& g) { return g.gv_sgnpop; }, sgnpop) &&
           only([](const D& g) { return g.p140_q8; }, like_a770) &&
           only([](const D& g) { return g.ink_o_conv; }, like_a770) &&
+          only([](const D& g) { return g.ink_mix_batch; }, like_a770) &&
           only([](const D& g) { return g.ink_dec_kb == 3; }, like_a770) &&
           only([](const D& g) { return g.hc_dec == 2; }, like_a770) &&
           only([](const D& g) { return g.moe_four_seq; }, like_a770) &&
           only([](const D& g) { return g.hc_upmix_tm == 8; }, like_a770));
   def("the B-series' forms on Lunar and Panther Lake too, no other kind (2026-12-26)",
       only([](const D& g) { return g.hc_upmix_2d; }, like_b) && only([](const D& g) { return g.f32_xmx; }, like_b) &&
+          only([](const D& g) { return g.ink_q16_xmx; }, like_b) &&
           only([](const D& g) { return g.hc_dec == 3; }, like_b) &&
           only([](const D& g) { return g.moe_t1_ahead_q4k; }, like_b) &&
           only([](const D& g) { return g.moe_lean; }, like_b) &&
+          only([](const D& g) { return g.stream_row_wg; }, like_b) &&
           only([](const D& g) { return g.moe_gemm_q8 == 1; }, like_b));
   const auto both = [&](K k) { return like_a770(k) || like_b(k); };
   def("the forms both cards have on the three iGPU kinds with XMX too (2026-12-26)",
@@ -130,6 +133,11 @@ int main() {
           d(K::Xe3LPG, 0).moe_rg_fold && d(K::Xe3LPG, 0).moe_rg_kq && d(K::Xe3LPG, 0).hc_upmix &&
           d(K::Xe2LPG, 0).moe_rg_xmx && d(K::Xe2LPG, 0).moe_rg_fold && !d(K::XeLPG, 896).moe_rg_xmx &&
           !d(K::XeLPG, 896).moe_rg_fold && !d(K::XeHPG, 4096).moe_rg_xmx);
+  bool sums_only = true;
+  for (K k : {K::XeLP, K::XeLPGPlus, K::Xe2LPG, K::Xe3LPG, K::XeHPG, K::Xe2HPG, K::XeHPC})
+    sums_only = sums_only && !d(k, 0).h8_sums && !d(k, 1024).h8_sums;
+  def("H8's DP4a prompt GEMM with running sums on Xe-LPG only",
+      d(K::XeLPG, 896).h8_sums && d(K::XeLPG, 0).h8_sums && sums_only);
   def("a prompt's DeltaNet gates in a launch of their own on Xe-LPG, Alchemist and the iGPUs with XMX",
       d(K::XeLPG, 896).gdn_gates_apart && d(K::XeHPG, 4096).gdn_gates_apart && !d(K::Xe2HPG, 1280).gdn_gates_apart &&
           d(K::XeLPGPlus, 1024).gdn_gates_apart && d(K::Xe2LPG, 0).gdn_gates_apart &&
@@ -272,8 +280,8 @@ int main() {
           d(K::XeHPG, 4096).moe_q2_down == 2 && d(K::XeLPG, 896).moe_q2_down == 0 &&
           d(K::XeLPGPlus, 1024).moe_q2_down == 2 && d(K::Xe2LPG, 0).moe_q2_down == 2 &&
           d(K::Xe3LPG, 0).moe_q2_down == 2 && d(K::XeLP, 0).moe_q2_down == 0);
-  def("the GEMV's window ahead on Alchemist's dense models, not its MoE models or the iGPUs",
-      d(K::XeHPG, 4096).gemv_pf == 1 && gemm::defaults_for(K::XeHPG, true, 4096, true).gemv_pf == 0 &&
+  def("the GEMV's window ahead on Alchemist's dense and MoE models, not the iGPUs",
+      d(K::XeHPG, 4096).gemv_pf == 1 && gemm::defaults_for(K::XeHPG, true, 4096, true).gemv_pf == 1 &&
           d(K::Xe2HPG, 2048).gemv_pf == 1 && gemm::defaults_for(K::Xe2HPG, true, 2048, true).gemv_pf == 2 &&
           d(K::XeLPG, 896).gemv_pf == 0 && d(K::XeLPGPlus, 1024).gemv_pf == 0);
   def("hc_down at 128 registers on the 140T alone (2026-12-19)",
