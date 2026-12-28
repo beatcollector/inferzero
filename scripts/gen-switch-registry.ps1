@@ -358,9 +358,10 @@ $overrides["GDN_ROWS"] = "opt-in everywhere (bit for bit, 4 rows a sub-group): t
 $overrides["MOE_T1_AHEAD"] = "the default on Xe-LPG since 2026-12-19 (bit for bit: one token's expert gate / up " +
   "loop unrolled, Q4_K / Q5_K experts on the vector decoders; the laptop +1.0 % tg); on the B-series for the Q4_K " +
   "matrices alone (a B70's Q4_K gate / up -20 %, its Q5_K down +5 %, #122); =0 off, =1 every type; the A770 to measure"
-$overrides["QSA_PAR"] = ("opt-in (the same mask bit for bit: qsa_select's radix passes over many work-groups, for " +
-  "1-8 token passes that see 16,384 blocks or more; NemoChonk after 135K on four B50s and a B60, a plain token " +
-  "46.6 -> 38.0 ms); =N from N blocks on; other cards and models to measure before default")
+$overrides["QSA_PAR"] = ("the default from 32,768 blocks on the B-series and the iGPUs with 16-lane XMX since " +
+  "2026-12-28 (the same mask bit for bit: qsa_select's radix passes over many work-groups, for 1-8 token passes; " +
+  "NemoChonk after 135K on four B50s and a B60, a plain token 46.6 -> 38.0 ms); =0 off, =1 that limit on any kind, " +
+  "=N from N blocks; other kinds to measure before default")
 $overrides["QSA_SCAN"] = "the default on every kind since 2026-12-19 (bit for bit: qsa_select's bins counted in " +
   "runs and found by a scan; the laptop's qsa_select -55 % at 29K, generation +1.7 %); =0 off"
 $overrides["HC_UP1_QUANT"] = "the default on Xe-LPG and the B-series since 2026-12-19, on Alchemist since 2026-12-22 " +
