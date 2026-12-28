@@ -1802,7 +1802,7 @@ static int run_main(int argc, char** argv) {
           {!ppl_file.empty(), "--perplexity"}, {ckpt_check, "--ckpt-check"}, {sample_check, "--sample-check"},
           {feed_step > 0, "--feed-step"},
           {layers && !kl_ref.empty(), "--kl-ref"}, {layers && kl_decode, "--kl-decode"},
-          {layers && slots_check, "--slots-check"}, {layers && bench_batch > 1, "--bench-batch"}};
+          {layers && bench_batch > 1, "--bench-batch"}};
       for (const auto& [on, name] : one)
         if (on) {
           zlog::eprintf("%s does not run on a model split %s\n", name, layers ? "by layers" : "over GPUs");
@@ -1993,10 +1993,12 @@ static int run_main(int argc, char** argv) {
     return 0;
   }
   warn_gpu_neighbours();
-  if (gpus > 1 && split_mode == "layer" && snap_test) {  // (the last stage drives the split, its calls mirrored)
+  // (the last stage drives the split, its calls mirrored)
+  if (gpus > 1 && split_mode == "layer" && (snap_test || slots_check)) {
+    if (slots_check) eo.slots = 2;
     PpEngine pp(model, eo, gpus, split_shares);
     pp.serve();
-    return run_snap_test(pp.last(), toks, true);
+    return slots_check ? run_slots_check(pp.last(), toks, n_gen) : run_snap_test(pp.last(), toks, true);
   }
   if (gpus > 1 && split_mode == "layer") {
     return run_pp(model, eo, gpus, split_shares, toks, n_gen, bench_pp, dump_logits, show, prof || prof_gen, prof_gen,
