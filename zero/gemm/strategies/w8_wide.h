@@ -8,9 +8,9 @@
 // dg2-g10).
 //
 // ARC_GEMM_W8X: unset, on Alchemist and the Arc 140T / 130T for Nanbeige's products off H8 (the other models as before
-// until a card measures it), where it equals DP4a bit for bit, seen at start; a discrete card also times it there, and
-// takes it where it beats DP4a by 3 % on a model-sized product (the 140T / 130T by architecture, without the timing); 0
-// off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a
+// until a card measures it), where it equals DP4a bit for bit, seen at start; a discrete card also times it there,
+// each weight layout apart, and takes it where it beats DP4a by 3 % on a model-sized product (the 140T / 130T by
+// architecture, without the timing); 0 off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a
 // sub-group, not 32 x 16 (for an A B on a card). Whatever the switch, a layout that differs from DP4a stays on DP4a.
 // With ARC_XMX_TRY=2 / 3 and ARC_GEMM_W8X=1 the DPAS is emulated, right / wrong (tests on a GPU without it).
 uint32_t w8x_ok_ = 0;  // (a bit for each layout and activation form that passed: w8x_bit)
@@ -156,28 +156,32 @@ void w8x_init() {
     LOG_WRN("inferzero: the wide 8-lane XMX prompt tile (ARC_GEMM_W8X):%s: DP4a for these (please report)\n",
             bad.c_str());
   w8x_ok_ = ok;
-  if (ok && w8x_env() < 0 && !zrt::integrated() && !w8x_faster(layouts, ok)) ok = 0;
+  if (ok && w8x_env() < 0 && !zrt::integrated())
+    for (int q : layouts) {  // (each layout by its own timing: 102 / 103 spill, 100 / 101 / 8 do not)
+      const uint32_t bits = w8x_bit(q, false) | w8x_bit(q, true);
+      if ((ok & bits) && !w8x_faster(q, ok)) ok &= ~bits;
+    }
   if (ok)
     LOG_INF("inferzero: the prompt GEMMs without H8 on 8-lane XMX in wide tiles (gemm_w8x; the same results as DP4a "
             "bit for bit; ARC_GEMM_W8X=0: off)\n");
   known[key] = w8x_ok_ = ok;
 }
-// (a model-sized product, stored, as the plan launches it: the wide tile against what runs without it)
-bool w8x_faster(const std::vector<int>& layouts, uint32_t ok) {
+// (a model-sized product of layout q, stored, as the plan launches it: the wide tile against what runs without it; with
+//  the activation form that passed w8x_same)
+bool w8x_faster(int q, uint32_t ok) {
   try {
-    for (int q : layouts) {
-      if (!(ok & w8x_bit(q, false))) continue;
-      GpuWeight w;
-      w.gemm_qtype = q, w.N = kSpeedN, w.K = kSpeedK;
-      gemm::TileParams t[2];
-      gemm::TileLaunch L[2];
-      for (int x = 0; x < 2; ++x) {
-        w8x_ok_ = x ? ok : 0;
-        plan_tile(w, kSpeedM, 0, false, t[x]);
-        L[x] = tile_launch(q, false, t[x], kSpeedM, w.N, -1);
-      }
-      return t[1].form == 2 && gemm_speed_check("gemm_w8x", L, t[1].rgroup);
+    const bool act32 = !(ok & w8x_bit(q, false));
+    GpuWeight w;
+    w.gemm_qtype = q, w.N = kSpeedN, w.K = kSpeedK;
+    gemm::TileParams t[2];
+    gemm::TileLaunch L[2];
+    for (int x = 0; x < 2; ++x) {
+      w8x_ok_ = x ? ok : 0;
+      plan_tile(w, kSpeedM, 0, act32, t[x]);
+      L[x] = tile_launch(q, act32, t[x], kSpeedM, w.N, -1);
     }
+    const std::string what = "gemm_w8x, layout " + std::to_string(q);
+    return t[1].form == 2 && gemm_speed_check(what.c_str(), L, t[1].rgroup);
   } catch (const zrt::GpuWaitError&) {
     throw;
   } catch (const std::exception& e) {
