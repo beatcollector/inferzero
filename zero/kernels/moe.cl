@@ -2,7 +2,7 @@
 // the expert GEMMs on GSQ 2-bit weights and the residual update. Compiled with -DNE (experts), -DNU (experts per
 // token) and -DTM (slots per tile: rows of one sub-group).
 //
-// Expert weights (tools/convert_gsq.py): q in {-2,-1,0,1} stored as q + 2 in 2 bits, a bf16 scale per 128 inputs.
+// Expert weights (tools/convert_gsq.cpp): q in {-2,-1,0,1} stored as q + 2 in 2 bits, a bf16 scale per 128 inputs.
 // Per expert matrix [N][K]: codes [N/16][K/128][8][16] words (column group, input group, word, lane = output
 // column); in a word, the code of input e (of its 16) sits at bit 8 * (e % 4) + 2 * (e / 4), so dec2(w, j) is the
 // DP4a operand of inputs 4j .. 4j+3. Scales [N/16][K/128][16].

@@ -115,9 +115,13 @@ void attn_sb_note() const {
 }
 // attn_q8 (and its sparse masks' form) built with the plan's tokens a work-group: opts(tpw) gives its build options.
 // A tpw whose work-group the built kernel cannot take goes back to the default, 32 / nsp (512 work-items)
-// (the plan's k4: K's tile read as uint4)
+// (the plan's k4: K's tile read as uint4; buf: the tile in two buffers)
+std::string attn_q8_forms() const {
+  const gemm::AttnPlan& ap = attn_plan();
+  return std::string(ap.k4 ? " -DQ8_K4" : "") + (ap.buf2 ? " -DDOUBLE_BUF" : "");
+}
 template <class F> cl_kernel attn_q8_kernel(F opts0) {
-  const std::string k4 = attn_plan().k4 ? " -DQ8_K4" : "";
+  const std::string k4 = attn_q8_forms();
   auto opts = [&](int tpw) { return opts0(tpw) + k4; };
   cl_kernel k = kernel("ops", opts(attn_tpw()), "attn_q8");
   attn_sb_note();
@@ -169,7 +173,7 @@ bool attn_hpg_differs() const { return attn_built_hpg_ > 0 && hp.n_head / hp.n_h
 // work-group: the plan's, or 32 / nsp where the driver does not take that group. Unlike attn_q8_kernel it leaves the
 // plan's tpw alone, which the load's kernels were built with
 cl_kernel attn_own_q8(int& tpw) {
-  const std::string k4 = attn_plan().k4 ? " -DQ8_K4" : "";
+  const std::string k4 = attn_q8_forms();
   tpw = attn_tpw();
   cl_kernel k = kernel("ops", attn_q8_opts(tpw) + k4, "attn_q8");
   uint32_t lim = 0;

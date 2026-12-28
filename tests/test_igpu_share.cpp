@@ -88,6 +88,20 @@ int main() {
     CHECK(igpu::cache_room(ram, gib(16.0) + gib(10.0), gib(16.0) + gib(5.0), eng, bes) == cleared);
     CHECK(near(igpu::cache_room(ram, gib(16.0), gib(16.0), eng, bes), 6.6));
   }
+  // Windows' budget (budget_room), the 125H with Qwen4, 2026-12-27, 0.76 GiB beside the cache (staging, kernels, the
+  // driver's 0.5): the run that hung held 15.64 GiB with a budget of 15.10 once its cache was filled, 1.30 too much;
+  // the run with an 8 GiB cache held 12.97 of 21.45
+  CHECK(std::fabs(igpu::budget_room(gib(15.10), gib(15.64), gib(0.76)) / 1073741824.0 + 1.30) < 0.005);
+  CHECK(std::fabs(igpu::budget_room(gib(21.45), gib(12.97), gib(0.76)) / 1073741824.0 - 7.72) < 0.005);
+  // (the same load's cache sized with that budget: 4.97 GiB held without it, so at most 9.37 and not 10.67; with it the
+  //  whole load is under the budget)
+  const int64_t cache = igpu::budget_room(gib(15.10), gib(15.64 - 10.67), gib(0.76));
+  CHECK(near((uint64_t)cache, 9.37) && gib(15.64 - 10.67) + (uint64_t)cache < gib(15.10));
+  // (more held than the budget, almost no room, a budget of 0 ("not told", never asked with): no underflow)
+  CHECK(igpu::budget_room(gib(4), gib(5), gib(0.76)) < 0);
+  const int64_t tiny = igpu::budget_room(gib(6), gib(5), gib(0.9));
+  CHECK(tiny > 0 && tiny < (int64_t)gib(0.2));
+  CHECK(igpu::budget_room(0, gib(1), 0) < 0);
   // the available RAM unknown (0): no available-based cap
   CHECK(igpu::avail_cap(ram, 0) == 0);
   CHECK(near(igpu::share(dev, ram, 0, true), 26.80));

@@ -205,7 +205,7 @@ PI OPTIONS (passed to Pi unchanged; all of them: pi --help)
 
 SERVER COMMANDS (zero-server)
   zero-server start [options]     start the server or switch the model; same model choice as zero-pi
-  zero-server restart [options]   restart with other options
+  zero-server restart [options]   restart with the same options; those given now win
   zero-server status              running model, its file, context and chunk size, saved conversations
   zero-server stop                stop the server and free the GPU memory
   zero-server clear-cache         delete all saved conversations (session cache)

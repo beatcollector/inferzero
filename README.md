@@ -221,6 +221,7 @@ How each number was measured, and every change with its before and after: **[doc
 | Inkling 2 | Mini (26B looped MoE, 128 experts; every quant type, NVFP4 UD files included) | text, images (`mmproj`, one GPU) | DSpark drafter (both file layouts) |
 | Muse Glimmer | 1.5 30B, a dense 28B | text, images (`mmproj`, one GPU or several) | DFlash2 (its `.gguf` drafter) |
 | Nemotron-H | Nemotron-Labs Cascade 3 30B-A3B: Mamba-2 and MoE layers, 128 experts | text | DFlash2 |
+| NemoChonk (new) | Nano 95B-A7B (Mistral 5 Nano Preview; unsloth's UD files), 512 experts; two modes: Fast, Precise | text | |
 | OCR | Xiaomi-OCR-0 | images, PDFs | |
 | Speech to text | Qwen3-ASR, Whisper large-v3 | audio, video | |
 
@@ -257,8 +258,8 @@ Both launchers list the cards by name to choose from, with their free memory, PC
 take them by number (`--main-gpu 1 --gpus 0,2`).
 
 A GPU that hangs makes the request fail and `/health` answer 503 with `"status": "error"`; the server itself stays
-up, and new chat requests get a 503 at once, before anything streams (2026.12.20.02, #242). Qwen, Inkling 2 and Muse
-Glimmer split both ways, DeepSeek-V4.1 by tensors only. Images work on a split model (but
+up, and new chat requests get a 503 at once, before anything streams (2026.12.20.02, #242). Qwen, Inkling 2, Muse
+Glimmer and Nemotron-H split both ways, DeepSeek-V4.1 by tensors only. Images work on a split model (but
 Inkling 2's), and so does drafting with MTP, DFlash2 or the model's own drafter.
 
 How to measure on such a card, and every switch: [docs/xe2-tuning.md](docs/xe2-tuning.md). The split model and

@@ -84,4 +84,13 @@ inline ModeForm mode_form(ModeKind k, int mode) {
 // prose and code, #308)
 constexpr int kModeDefault = 2;
 
+// The end of the folder name of a mode's saved states (the server's system prompts and conversations): a chat never
+// goes on from another mode's state. The default and the fast modes keep the names they had. F16 rows are not saved,
+// but for Gemma 4's, whose fast mode has a name too (its default runs two passes on the same int8 rows).
+inline const char* mode_states(ModeKind k, int mode) {
+  const ModeForm f = mode_form(k, mode);
+  if (k == ModeKind::Gemma4 && f.runs == 0) return "-fast";
+  return f.kv == KvForm::Int8Blocks ? "-kv8" : f.runs == 1 ? "-precise" : "";
+}
+
 }  // namespace gemm

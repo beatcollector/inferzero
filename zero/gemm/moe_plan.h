@@ -13,7 +13,7 @@
 //        1, 2 or 4) whose launch fills the GPU's threads in the fullest last wave (wave_rl below), instead of the
 //        kind's. Bit for bit: each row's sum is its own whatever the grouping. Not where ARC_MOE_RL_GU / _DN is set,
 //        nor the NVFP4 down rows (their R stays 1)
-//   slab (0 / 1, QUEUE row 23, ARC_MOE_SLAB's route) a prompt chunk's expert products in the tile that decodes its own
+//   slab (0 / 1, QUEUE row 23: ARC_MOE_PLAN=slab=1) a prompt chunk's expert products in the tile that decodes its own
 //        weights (gemm.cl -DW8_INLINE, the decoding tile of ARC_MOE_W8_INLINE), each expert's weights read once and
 //        no decode_w8, where the chunk has slab_min tokens an expert or more on average, at 256 registers. Its first
 //        launch per matrix and layout is checked against decode_w8 + the tile, bit for bit, and a difference keeps

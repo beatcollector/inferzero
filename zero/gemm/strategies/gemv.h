@@ -248,11 +248,7 @@ size_t gemv_wg(size_t subgroups) const {
 // the 2-8 token GEMV (gemv_mt / gemv_mt_v: MTP and DFlash2 verification, batched slots) with the default register
 // file (128) on discrete cards: a Pro B60's 27B MTP went 43.3 -> 47.1 tok/s (issue #4, 2026-11-02); ARC_GEMV_MT_GRF=256
 // as before. The iGPUs keep 256 (the 125H forced to 128: 27B MTP 11.78 -> 9.57 tok/s, 2026-11-03)
-std::string gemv_mt_grf_opt() const {
-  return gemv_mt_grf256() ? std::string("-cl-intel-256-GRF-per-thread ") : std::string();
-}
-// (the same as a flag: the shared layer's plan, gemm::GemvMtParams::grf256, with no string a call. Per engine, not
-//  once: a split's GPUs may differ)
+// (gemm::GemvMtParams::grf256. Per engine, not once: a split's GPUs may differ)
 bool gemv_mt_grf256() const {
   static const std::string e = getenv("ARC_GEMV_MT_GRF") ? getenv("ARC_GEMV_MT_GRF") : "";
   if (e == "128") return false;  // (asked for: any GPU, for its owner's sweep)

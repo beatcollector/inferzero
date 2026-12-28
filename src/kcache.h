@@ -2,17 +2,19 @@
 // the cache had no limit and no prune (1.4 GB, 2,786 files on the laptop), every driver update left all its files
 // behind (the driver version is in each file's key), and two processes compiling the same kernel at once wrote one
 // shared ".tmp" name.
-//  - kernels\drv-<driver version>\: one folder per driver, so another driver's files go as a folder. The file names
-//    (the hash of source, options, device and driver) are as before: both engines still share a driver's files.
+//  - kernels\drv-<driver version>\: one folder per driver, so another driver's files go as a folder. A file's name
+//    is a hash of what it was made from; zero/clrt.h's files say it in full and are checked (src/kcache_seal.h).
 //  - kcache_sweep, once per process at start: the old flat files of kernels\ removed; another driver's folder once
 //    nothing in it was used for 7 days (two GPUs on two drivers do not wipe each other's); temporary files older
 //    than an hour; and this driver's folder trimmed to ARC_KCACHE_GB (default 2 GB) by last use, oldest first, to
-//    3/4 of it. A cache hit refreshes its file's time (kcache_touch).
+//    3/4 of it. A cache hit refreshes its file's time (kcache_touch). Files set aside (.bad, kcache_set_aside) are not
+//    counted, and go after 30 days.
 //  - kcache_tmp: a temporary name of this process's own, renamed over the final name when complete.
 #pragma once
 #include "platform.h"  // (plat::process_id, PLAT_SEP)
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -33,6 +35,42 @@ inline std::filesystem::path kcache_tmp(const std::filesystem::path& path) {
   tmp += ".tmp.";
   tmp += std::to_string(plat::process_id()) + "." + std::to_string(seq++);
   return tmp;
+}
+
+// A module that loaded holds no kernel of the name asked for: what its maker does (zero/clrt.h ClRt::kernel)
+//  - OldFiles: the source does not have the kernel either, so the kernel files are older than the program;
+//  - Recompile: the binary came from the cache, so it may be a bad file: set aside, and compiled once more;
+//  - End: it was compiled just now: another build gives the same.
+enum class KernelGone { OldFiles, Recompile, End };
+// whether src has `name` as a whole word in front of a '(': a definition, or a call
+inline bool source_has_kernel(const std::string& src, const std::string& name) {
+  const auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+  if (name.empty()) return false;
+  for (size_t at = src.find(name); at != std::string::npos; at = src.find(name, at + 1)) {
+    if (at > 0 && word(src[at - 1])) continue;
+    size_t e = at + name.size();
+    while (e < src.size() && std::isspace((unsigned char)src[e])) ++e;
+    if (e < src.size() && src[e] == '(') return true;
+  }
+  return false;
+}
+inline KernelGone kernel_gone(const std::string& src, const std::string& name, bool from_cache) {
+  return !source_has_kernel(src, name) ? KernelGone::OldFiles : from_cache ? KernelGone::Recompile : KernelGone::End;
+}
+// a bad cache file under another name, FILE.bad, for its owner to send (one of an earlier time replaced; the sweep
+// removes it after 30 days). Empty: it could not be renamed, and is removed
+inline std::filesystem::path kcache_set_aside(const std::filesystem::path& path) {
+  std::filesystem::path bad = path;
+  bad += ".bad";
+  std::error_code ec;
+  std::filesystem::remove(bad, ec);
+  std::filesystem::rename(path, bad, ec);
+  if (!ec) {
+    std::filesystem::last_write_time(bad, std::filesystem::file_time_type::clock::now(), ec);  // (its 30 days)
+    return bad;
+  }
+  std::filesystem::remove(path, ec);
+  return {};
 }
 
 inline void kcache_touch(const std::filesystem::path& path) {
@@ -76,6 +114,10 @@ inline void kcache_sweep(const std::filesystem::path& base, const std::filesyste
     const auto t = it->last_write_time(e2);
     if (is_tmp(it->path())) {
       if (!e2 && old(t, std::chrono::hours(1))) fs::remove(it->path(), e2);
+      continue;
+    }
+    if (it->path().extension() == ".bad") {
+      if (!e2 && old(t, std::chrono::hours(24 * 30))) fs::remove(it->path(), e2);
       continue;
     }
     if (it->path().filename().string().rfind("warm-", 0) == 0) continue;  // (warm-up markers: empty, kept)

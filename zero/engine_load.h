@@ -4,12 +4,18 @@
   // the kernel folder this process reads, as an absolute path, once a process; a warning when the program's own
   // zero\kernels (bin\..\zero\kernels, as in the packages and the build) is another folder: a runz built in one
   // checkout but started from another runs the other checkout's kernels (2026-12-07)
-  static void note_kernel_dir(const std::string& dir) {
+  // (sum: that folder's kernels_sum; another one than the build's gives a warning too, src/kernels_sum.h)
+  static void note_kernel_dir(const std::string& dir, const std::string& sum) {
     namespace fs = std::filesystem;
     try {
       std::error_code ec;
       const fs::path abs = fs::weakly_canonical(fs::absolute(fs::path(dir)), ec);
       LOG_INF("inferzero: kernels from %s\n", abs.string().c_str());
+      if (const std::string w = kernels_warning(kernels_built(), sum, abs.string()); !w.empty()) {
+        LOG_WRN("inferzero: %s\n", w.c_str());
+        std::lock_guard<std::mutex> g(ClRt::driver_warning_mu());
+        ClRt::kernels_warning_said() = w;  // (serverz's /props "kernels_warning")
+      }
       fs::path exe;
 #ifdef _WIN32
       std::vector<wchar_t> b(32768);
@@ -34,7 +40,8 @@
     const std::string dir = opt.kernel_dir;
     {
       static std::once_flag once;
-      std::call_once(once, [&] { note_kernel_dir(dir); });
+      kernels_sum_ = kernels_sum(dir);
+      std::call_once(once, [&] { note_kernel_dir(dir, kernels_sum_); });
     }
     const int rot = kv8r();
     if (rot && first_for_device("kv8r"))

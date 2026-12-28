@@ -1,7 +1,7 @@
-// inferzero: the engine on the Level Zero runtime (zero/clrt.h); it began as a copy of the OpenCL engine's src/engine.h (removed 2026-10-20).
-// inferzero engine: Qwen3.5 / Qwen3.6 / Qwen3.8 dense (hybrid Gated DeltaNet + gated attention, GGUF arch
-// "qwen35") and their mixture-of-experts variant ("qwen35moe", GSQ 2-bit experts from tools/convert_gsq.py) on Intel
-// Xe-LPG integrated GPUs via OpenCL; the other models are in parts of their own (AGENTS.md, the map).
+// inferzero: the engine on the Level Zero runtime (zero/clrt.h). Qwen3.5 / Qwen3.6 / Qwen3.8 dense (hybrid
+// Gated DeltaNet + gated attention, GGUF arch "qwen35") and their mixture-of-experts variant ("qwen35moe", GSQ 2-bit
+// experts from tools/convert_gsq.cpp) on Intel Arc GPUs; the other models are in parts of their own (AGENTS.md, the
+// map).
 //
 // Weights: the raw GGUF blocks of every matrix live on the GPU (used by the single-token GEMV path). For prompt
 // processing each matrix is multiplied in the int8 "W8" form: decoded once at load when it fits the memory
@@ -54,7 +54,7 @@ extern char** environ;  // (the ARC_* switches in the warm-up marker: Engine::wa
 #include <thread>
 
 // (GpuWeight::type of the HC mixers' -DHC_Q8S rows, not a GGUF type: 16 f32 scales + 256 int8 a superblock, 320
-//  bytes; only hc_down1 / hc_up1 / hc_gemm_f32 read them, hc_rows.h q8s_rows)
+//  bytes; only hc_down1 / hc_up1 / hc_gemm_f32 read them, hc_rows.h exact_rows)
 static constexpr uint32_t kHcQ8S = 1000;
 static constexpr uint32_t kHcQ6S = 1002;  // (Q8S's values in 224 bytes a superblock, ARC_HC_Q6S: hc_rows.h q6s_sb)
 static constexpr uint32_t kHcQ4S = 1001;  // (the HC mixers' Q4_K rows, exact: zero/hc_rows.h Q4S, -DHC_Q4S)
@@ -275,7 +275,7 @@ struct EngineOptions {
   // the NPU next to the GPU for prompt chunks (zero/npu/engine_npu.h, --npu): 0 off, 1 on where it pays off (the Qwen3.8
   // 27B), 2 forced on every Qwen model; -1: the ARC_NPU environment variable (unset: off)
   int npu = -1;
-  // tensor parallel (zero/engine_tp.h, --gpus): this engine is shard tp_rank of a model split over tp_size GPUs
+  // tensor parallel (zero/mgpu/engine_tp.h, --gpus): this engine is shard tp_rank of a model split over tp_size GPUs
   int tp_rank = 0, tp_size = 1;
   // a layer split (zero/mgpu/engine_pp.h, --split layer): this engine is a stage holding the layers [pp_begin, pp_end)
   // only; the first stage embeds, the last has the norm, the head and the MTP block; -1: every layer (no split)
@@ -950,6 +950,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   void init(const EngineOptions& o) {
     npu_preinit();  // (ARC_NPU=1 only)
     if (!cl_.init(true)) throw std::runtime_error("OpenCL init failed");
+    cl_.kernel_dir = opt.kernel_dir;
     init_sysman_cap();
     ctx = (o.ctx + 15) / 16 * 16;
     adopt_mtp_file();  // (Flash Next's MTP head in a file of its own: before anything keeps a pointer into f_)
@@ -1552,7 +1553,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         }
       }
       ck.layer_done();
-      if (progress) {
+      if (progress && !pp_chunked_) {
         const int total = prog_total_ ? prog_total_ : n;
         progress(prog_base_ + (int)((double)n * (li + 1) / layers_.size()), total);
       }
@@ -1589,6 +1590,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     x_ = x_views_[nch - 1];
     cur_T_ = chunk_T(nch - 1);
     x_rows_ = cur_T_;
+    if (pp_no_head_) {
+      zrt::sync();
+      collect_profile();
+      return host_rows(logits_host_);
+    }
     if (hp.ds41) ds_lm_end(nch - 1, chunk_Mp(nch - 1));  // (the head reads the last chunk's FFN mix)
     head(cur_T_);
     // leave the last chunk in x_ as the chunk-by-chunk path does (logits_at() reads its rows)
@@ -1763,7 +1769,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                               f_.path + warm_key_extra() + split_key + "|" + std::to_string(opt.mtp) + "|" +
                               opt.dflash + (opt.mtp_block ? "" : "|nomtp") + "|" +
                               std::to_string(opt.mtp_drafts) + "|" + std::to_string(max_chunk) + "|" +
-                              cl_.device_id + "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
+                              cl_.device_id + cl_.compiler_id + cl_.compiler_env +
+                              "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
                               (copy_on() && !has_mtp ? "|copy" : "") +
                               (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string());
       char hex[17];
@@ -1978,14 +1985,6 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   bool snapshot_usable(int slot) const {
     return snapshot_pos(slot) >= 0 && (!att_rings() || snaps_[slot].att_ok ||
             (snaps_[slot].att_want && att_holds(snaps_[slot].pos)));  // (engine_rings.h)
-  }
-  size_t snapshot_host_bytes(int slot) const {  // (the rings' copy in host memory)
-    size_t n = 0;
-    if (slot < (int)snaps_.size()) {
-      for (const auto& v : snaps_[slot].ring) n += v.size();
-      for (const auto& v : snaps_[slot].att) n += v.size();  // (the shared attention's rings' window)
-    }
-    return n;
   }
   void drop_snapshot(int slot) {
     TP_MIRROR(drop_snapshot(slot), TpMirror::kNone, 0);

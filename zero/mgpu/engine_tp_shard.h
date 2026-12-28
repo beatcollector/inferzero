@@ -17,7 +17,7 @@
 // GPUs holds 6 / 6 / 4 k-heads, 2 / 1 / 1 kv-heads.
 // The output projections (ssm_out, attn_output, ffn_down) write partial sums that tp_out adds over the shards
 // (TpComm::reduce) before they reach x_. MTP runs on GPU 0 for supported Qwen4 and Flash Next hyper-connection
-// splits; DFlash2 and the NPU remain off on a split. Slots and batched decoding work as on one GPU (each shard holds
+// splits; the NPU remains off on a split. Slots and batched decoding work as on one GPU (each shard holds
 // its part of every slot's state).
 //
 // Mixture of experts (qwen35moe: Qwen3.6 35B, Ornith): the routed experts are divided instead of FFN columns, shard r
@@ -775,7 +775,7 @@
     if (clear) fill(dst, (size_t)rows * hp.n_embd * 4);
     tp_reduce_at(rows, TpSum{dst, tp_part_, false});
   }
-  bool tp_served() const;  // (zero/engine_tp.h: the server drives this split model)
+  bool tp_served() const;  // (zero/mgpu/engine_tp.h: the server drives this split model)
   bool tp_cancelled();
   // One sum's buffers: the residual rows it adds to and the partial output it sums; bg: on the sum thread
   // (ARC_TP_OVERLAP: its own kernels and command lists, no profiling)
@@ -784,7 +784,7 @@
     bool bg = false;
   };
   struct TpKs { cl_kernel add, half, rs_sum, rs_add, rs_add_r; };
-  void tp_reduce(int rows) { tp_sum_into(x_, rows, false); }  // (zero/engine_tp.h)
+  void tp_reduce(int rows) { tp_sum_into(x_, rows, false); }  // (zero/mgpu/engine_tp.h)
   void tp_reduce_at(int rows, const TpSum& a);
   void tp_reduce_rs(int rows, const TpSum& a);
   void tp_reduce_rs_pipe(int rows, const TpSum& a);

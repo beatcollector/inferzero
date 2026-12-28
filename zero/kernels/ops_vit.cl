@@ -248,11 +248,7 @@ __kernel void vit_pool_rms(__global const float* x, int px, float scale, __globa
 #ifndef VTM
 #define VTM 16
 #endif
-#ifdef NOSHUF  // (timing ablation: wrong results)
-#define VSH(a, i) (a)
-#else
 #define VSH(a, i) intel_sub_group_shuffle((a), (i))
-#endif
 // Vision rows x [M][lda] (Kv values each) quantized for the engine's int8 GEMM as quant_rows does (per-32 scales; with
 // the two-pass defines also the residual), K padded with zeros to Kp, whole superblocks: the vision widths 1152 / 4304
 // are not. grid (256, Mp), local (256, 1)
@@ -365,11 +361,7 @@ inline void kv_row(__global const half* p, float* r) {
 #endif
 }
 #endif
-#ifdef PRECISE_VEXP
-#define AEXP exp
-#else
 #define AEXP native_exp
-#endif
 __attribute__((intel_reqd_sub_group_size(VW)))
 __kernel void vit_attn_rows(__global const half* q, __global const half* k, __global const half* v, int n, int Mp,
                             int nh, __global float* out) {
@@ -441,12 +433,8 @@ __kernel void vit_attn_rows(__global const half* q, __global const half* k, __gl
 #else
       kv_row(vh + (size_t)key * HD, vr);
 #endif
-#ifndef NOPV
 #pragma unroll
       for (int d = 0; d < HD; ++d) o[d] = fma(p, KD(vr, d), o[d]);
-#else
-      o[jj] += p * vr[jj % PL];
-#endif
     }
   }
   if (act) {

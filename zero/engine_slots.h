@@ -66,6 +66,11 @@
   //  --attn-f32 either)
   bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
+  // the server's saved states: this mode's folder suffix, and the build their numbers come from (src/state_key.h)
+  const char* state_mode() const { return gemm::mode_states(mode_kind(), mode_form().runs); }
+  std::string state_build() const { return ahead_stamp(); }
+  // the kernel files are not the ones this program was built with (the load's warning, note_kernel_dir)
+  bool kernels_foreign() const { return !kernels_warning(kernels_built(), kernels_sum_, "").empty(); }
   // int8 attention scale blocks per row: the balanced mode's KV8 cache one per 64 dims, but one a row where its rows
   // are rotated (kv8r, engine_setup.h); the others one a row
   int kv8_sb(int) const { return kv8_precise_on() && !kv8r() ? 4 : 1; }
@@ -235,6 +240,24 @@
   static bool wddm_budget(uint64_t& budget, uint64_t& usage, std::string& name) {
     static const bool on = !getenv("ARC_WDDM_BUDGET") || atoi(getenv("ARC_WDDM_BUDGET")) != 0;
     return on && !zrt::integrated() && zrt::video_budget_this(budget, usage, name) && budget > 0;
+  }
+  // The same for an integrated GPU on Windows: what Windows lets this process keep on it now, which falls as the RAM
+  // fills (2026-12-27: the 125H, Qwen4, the automatic cache filling the GPU share: 15.64 GiB allocated, the budget
+  // 15.10 by then, a launch out of memory and the GPU hung after it). The automatic expert cache is held to it
+  // (expert_cache_want, cache_to_budget); a size given by hand is not. One GPU only; ARC_WDDM_BUDGET=0: not asked
+  // (filled: read once the cache is filled. ARC_WDDM_BUDGET_TEST=A,B, a test: a budget of A GiB before the cache is
+  //  allocated and B after its fill, so the give-back runs with RAM to spare)
+  bool igpu_budget(uint64_t& budget, uint64_t& usage, bool filled) const {
+    static const bool on = !getenv("ARC_WDDM_BUDGET") || atoi(getenv("ARC_WDDM_BUDGET")) != 0;
+    if (!on || !zrt::integrated() || tp_on() || opt.pp_size > 1 || !zrt::video_budget(budget, usage)) return false;
+    if (const char* t = getenv("ARC_WDDM_BUDGET_TEST")) {
+      double a = 0, b = 0;
+      if (sscanf(t, "%lf,%lf", &a, &b) == 2 && a > 0 && b > 0)
+        budget = (uint64_t)((filled ? b : a) * 1073741824.0);
+      else
+        LOG_WRN("inferzero: ARC_WDDM_BUDGET_TEST=%s is not A,B in GiB: not used\n", t);
+    }
+    return budget > 0;
   }
   // The GPU memory free now for this thread's discrete card, as the system tells it: Windows' budget for this process
   // less what it uses, Sysman's figure on Linux (0 there is taken as not told); false: not told

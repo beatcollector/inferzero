@@ -170,7 +170,7 @@ static void forms() {
   CHECK(same({at(m)}, N, K) == Form::Q8);
   // the Q8S bytes: the size counted, and the values back
   std::vector<uint8_t> out;
-  CHECK(hcrows::q8s_rows(*at(q6), &out) && out.size() == (size_t)N * (K / 256) * hcrows::kQ8sBytes);
+  CHECK(hcrows::exact_rows(*at(q6), &out) && out.size() == (size_t)N * (K / 256) * hcrows::kQ8sBytes);
   dequant_row(GGML_Q6_K, q6.b.data(), N * K, v.data());
   bool eq = true;
   for (size_t i = 0; i < v.size(); ++i) {

@@ -20,6 +20,7 @@
 #define Q8_0 8
 #define IQ4_NL 20
 #define Q2_0 42
+#define Q1_0 41  // (one bit a value, +d or -d: a published DeepSeek-V4.1's experts, a Nanbeige4.3's matrices)
 #define MXFP4 39
 #define NVFP4 40  // (Inkling 2 Mini's experts: blocks of 64, a UE4M3 scale per 16; folded per 32 in decode32)
 // (NV16: NVFP4 in the expert GEMVs (-DMOE_Q, decode_moe.cl) exact per 16, each 16-value half's DP4a sum times its own
@@ -53,13 +54,13 @@
 // per-32 float scales (decoded into the W8 GEMM's VARIANT 4 layout: one f32 per 32-block in the header; C++
 // is_per32_type)
 #define PER32 (QT == Q8_0 || QT == Q4_0 || QT == IQ4_NL || QT == Q2_0 || QT == MXFP4 || QT == Q5_1 || QT == Q4_1 || QT == Q5_0 || QT == Q8_1 || \
-               QT == NVFP4)
+               QT == NVFP4 || QT == Q1_0)
 // a vector decoder, vblock (gemv_v, and the experts' MOE_VB / moe_rg): each 32-block read straight into registers
 // (NVFP4 only in its exact per-16 form, NV16: the expert kernels of -DMOE_Q; its folded form stays on decode32, so
 //  gemv_v and the dense paths are as before. 2026-11-24, after skipzx-lab's B60: the per-tile experts still 1.50x /
 //  1.64x IQ4_NL's time through the staged window, #45)
 #define VB_TYPE (QT == IQ4_XS || QT == Q6_K || QT == Q4_0 || QT == Q8_0 || QT == IQ4_NL || QT == Q2_0 || \
-                 QT == MXFP4 || (QT == NVFP4 && NV16_ON) || PMIN_ON)
+                 QT == MXFP4 || QT == Q1_0 || (QT == NVFP4 && NV16_ON) || PMIN_ON)
 
 // header uints per superblock and lane: W8 (d, dmin, 16 scales, 16 mins) or, for PER32, the 8 f32 block scales in
 // the layout of the GEMM's native Q8_0 form (kernels/gemm.cl QTYPE 8), which reads the decoded weights directly
@@ -121,6 +122,8 @@
 #define BB 136  // (8 blocks of 32: 8 E8M0 scale bytes, then 8 x 16 nibble bytes)
 #elif QT == Q2_0
 #define BB 72  // (4 blocks of 64)
+#elif QT == Q1_0
+#define BB 36  // (2 blocks of 128; 40 bytes in the GPU raw form, the signs from byte 8 on)
 #elif QT == Q5_1
 #define BB 192  // (8 blocks of 32 as in the GGUF: f16 d, f16 m, 32 high bits, 16 nibble bytes)
 #elif QT == Q4_1
@@ -252,6 +255,8 @@ inline uint sub1_bytes(uint q) { return ((q | 0x80808080u) - 0x01010101u) ^ 0x80
 inline uint q2_word(uint b) {
   return sub1_bytes((b & 3u) | (((b >> 2) & 3u) << 8) | (((b >> 4) & 3u) << 16) | (((b >> 6) & 3u) << 24));
 }
+// The four signs in the low bits of n (element i in bit i) as packed bytes, +1 for a set bit, -1 for a clear one (Q1_0)
+inline uint q1_word(uint n) { return ~((((n & 15u) * 0x00204081u) & 0x01010101u) * 0xFEu); }
 // Per-byte (q - 8) for 4-bit unsigned values, without cross-byte borrows.
 inline uint sub8_bytes(uint q) { return ((q | 0x80808080u) - 0x08080808u) ^ 0x80808080u; }
 // Per-byte (q - 32) for 6-bit unsigned values, without cross-byte borrows.
@@ -382,6 +387,16 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
       w[4 + k] = kv[(b >> 4) & 0xF] | ((uint)kv[(b >> 12) & 0xF] << 8) | ((uint)kv[(b >> 20) & 0xF] << 16) |
                  ((uint)kv[(b >> 28) & 0xF] << 24);
     }
+  }
+#elif QT == Q1_0
+  {
+    // GPU form: 2 f16 scales (one per 128-block), 4 zero bytes, then 16 sign bytes per 128-block: 32-block ib is the
+    // word at 8 + 4 ib, its elements 4k..4k+3 in bits 4k..4k+3; w = +d or -d
+    d = f16(rd16(p + 2 * (ib / 4)));
+    sc0 = sc1 = 1;
+    const uint b = rd32(p + 8 + 4 * ib);
+#pragma unroll
+    for (int k = 0; k < 8; ++k) w[k] = q1_word(b >> (4 * k));
   }
 #elif QT == Q2_0
   {
@@ -2470,6 +2485,14 @@ inline void vblock(__global const uchar* p, int ib, __local const uint* kt, uint
     w[4 * h + 2] = kt[(lo >> 4) & 15u] | kt[16 + ((lo >> 12) & 15u)] | kt[32 + ((lo >> 20) & 15u)] | kt[48 + (lo >> 28)];
     w[4 * h + 3] = kt[(hi >> 4) & 15u] | kt[16 + ((hi >> 12) & 15u)] | kt[32 + ((hi >> 20) & 15u)] | kt[48 + (hi >> 28)];
   }
+#elif QT == Q1_0
+  const uint q = ((__global const uint*)p)[2 + ib];
+  *d = f16(((__global const ushort*)p)[ib / 4]);
+  *dmin = 0.0f;
+  *sc0 = *sc1 = 1;
+  *mn0 = *mn1 = 0;
+#pragma unroll
+  for (int k = 0; k < 8; ++k) w[k] = q1_word(q >> (4 * k));
 #elif QT == Q2_0
   const uint2 q = vload2(0, (__global const uint*)(p + 8 + 16 * (ib / 2) + 8 * (ib % 2)));
   *d = f16(((__global const ushort*)p)[ib / 2]);

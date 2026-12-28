@@ -1,6 +1,6 @@
-// bench/pp_kit.cpp's "slab" part (2026-12-22, QUEUE row 23, ARC_MOE_SLAB's first step): how much of a prompt's expert
-// products the weights' decoding costs, on any GPU. Real GGUF superblocks (IQ4_XS, random values), decoded and
-// multiplied as the engine does it, timed four ways:
+// bench/pp_kit.cpp's "slab" part (2026-12-22, QUEUE row 23, the first step of ARC_MOE_PLAN=slab=1): how much of
+// a prompt's expert products the weights' decoding costs, on any GPU. Real GGUF superblocks (IQ4_XS, random values),
+// decoded and multiplied as the engine does it, timed four ways:
 //   decode      decode_w8 alone (decode.cl decode_w8_sl / decode_w8_sb, the engine's choice): the raw rows into W8
 //   tile        the expert tile alone on the decoded rows (gemm.cl -DMOE_TILES), in the form this GPU's engine runs:
 //               16-lane XMX the lean tile (a + b) and a + b ahead, at 128 and 256 registers; else the DP4a tile (the

@@ -65,7 +65,7 @@ inline std::unique_ptr<srvwh::Service> start(const std::string& whisper_opt_in, 
   const std::string whisper_opt = onoff(whisper_opt_in);
   if (asr_opt != "default" && asr_opt != "auto-quiet") asr_opt = onoff(asr_opt);
   if (asr_opt == "default") asr_opt = whisper_opt == "off" ? "off" : "auto-quiet";  // (not in the cache: Whisper alone)
-  // (--whisper off --asr auto / a GGUF: Qwen3-ASR alone, ~3.7 GiB of GPU instead of ~9.8 with Whisper: the service
+  // (--whisper off --asr auto / a GGUF: Qwen3-ASR alone, ~3.4 GB of GPU instead of ~9.8 with Whisper: the service
   //  without Whisper; translations, the live text while recording and word times need Whisper)
   const bool asr_alone = whisper_opt == "off" && asr_opt != "off";
   if (whisper_opt == "off" && !asr_alone) return nullptr;

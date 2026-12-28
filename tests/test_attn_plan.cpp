@@ -368,6 +368,27 @@ int main() {
       }
     }
   }
+  // buf (2026-12-28): attn_q8's tile in two buffers with the K4 form on Xe-LPG only; buf=1 / buf=2 over the default
+  // anywhere; any other number is one buffer, with a note
+  for (const Hw& hw : hws) {
+    for (int hpg : {8, 4, 6}) {
+      gemm::AttnIn in;
+      in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.hpg = hpg, in.hd = 256, in.fx_hd = 256;
+      in.integrated = hw.igpu;
+      for (int v = 0; v <= 3; ++v) {
+        Sw s;
+        const std::string plan = v ? "buf=" + std::to_string(v) : "by default";
+        if (v) s.plan = plan.c_str();
+        std::string notes;
+        const gemm::AttnPlan p = gemm::plan_attention(in, env_of(s), &notes);
+        const bool two = v ? v == 2 : hw.id == 0x7D55 && p.hs >= 4;
+        const std::string text = gemm::attn_plan_text(p, gemm::AttnRoute::Q8);
+        check(p.buf2 == two && notes.empty() == (v != 3) && text.find(two ? "buf 2" : "buf 1") != std::string::npos,
+              std::string("buf on ") + hw.what + ", " + std::to_string(hpg) + " q heads a kv head, " +
+                  plan + ": " + text + " (notes: " + notes + ")");
+      }
+    }
+  }
   // attn_fa's gq on Linux (2026-12-07): 8 on the B-series with DPAS, every other kind and Windows as before; a gq set by
   // hand wins on either OS
   for (const Hw& hw : hws) {

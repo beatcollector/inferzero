@@ -30,7 +30,7 @@ runs on a 32 GB laptop; Qwen4 35B-A3B (experimental) and Inkling 2 Mini likewise
 - **On discrete cards, a RAM tier** keeps experts read from the SSD in RAM too (`--expert-ram-gb N`, sized
   automatically). Since 2026-12-04 it holds the experts the GPU's cache does not (`ARC_XTIER_COMP`, `=0` the old
   tier): on an Arc B580 12 GB with Qwen3.6 35B-A3B Q3_K_M, the SSD read over 35 requests fell from 815 to 215 GB and
-  generation went from 23.5 to 41.0 tok/s (median). Its automatic size starts from half the free RAM and
+  generation went from 23.5 to 41.0 tok/s (median). Its automatic size starts from half the free RAM (the free RAM less 16 GiB where that is more) and
   grows towards those experts where at least 4 GiB stays free (one GPU). In a layer split, RAM one GPU leaves free
   goes to the next one's experts (2026-12-18). Since 2026.12.24.01 an expert copied to the card for a prompt keeps its
   place in RAM while there is room (`ARC_XTIER_KEEP`: an A770 with a 6.1 GiB tier, a 4K Qwen4 prompt 817-819 ->
@@ -100,11 +100,12 @@ DFlash2, and the text is identical to plain decoding.
 - Every model is compared with an independent f32 CPU implementation: KL of the next-token distributions under
   0.015 (speech models under 0.01); perplexity at or below llama.cpp's on the same files (Qwen3.5 4B 6.056 against
   6.141). Qwen4 35B-A3B and Flash Next have three modes to choose from (`--mode`, the launchers, the web UI's model
-  menu; [USAGE.md](../USAGE.md)). Precise, Flash Next's default: KL 0.0033 on 480 tokens of markdown, Qwen4 0.00560 on
-  the prompt and 0.00293 token by token. Balanced, Qwen4's default since 2026-12-22, with an int8 KV cache: about
+  menu; [USAGE.md](../USAGE.md)). Balanced is the default of both (Qwen4 since 2026-12-22, Flash Next since
+  2026-12-27). Precise: Flash Next KL 0.0033 on 480 tokens of markdown, Qwen4 0.00560 on the prompt and 0.00293 token
+  by token. Balanced, with an int8 KV cache: about
   0.6 GiB less at 64K, KL 0.00908 / 0.00651 on the laptop (480 tokens of USAGE.md; at 2,048 positions 0.012-0.015,
-  docs/before-after.md 2026-12-23), up to ~35 % faster generation on an 8 GB A750 at 64K; not measured yet on Flash
-  Next. Fast reads prompts about 1.7x as fast: Flash Next 0.0415 on the markdown, Qwen4 0.032 (on an Arc 130T 0.02377
+  docs/before-after.md 2026-12-23), up to ~35 % faster generation on an 8 GB A750 at 64K; Flash Next 0.0005 on code
+  and 0.0049 on prose (#308). Fast reads prompts about 1.7x as fast: Flash Next 0.0415 on the markdown, Qwen4 0.032 (on an Arc 130T 0.02377
   against Precise's 0.01400, PR #256).
 - The same prompt gives the same logits bit for bit, run after run, whatever the expert cache size; every speed
   change is held to that (56 of 56 regression runs bit-identical).
@@ -251,7 +252,7 @@ several.
   ([npu-experiment.md](npu-experiment.md)).
 - **Several GPUs** for one model (`runz` / `serverz --gpus N`):
   - `--split tensor` (the default) cuts every layer over the GPUs: Qwen dense, the 35B-A3B, Flash Next, Qwen4,
-    DeepSeek-V4.1-Flash, Inkling 2 (2026-12-18) and Muse Glimmer (2026-12-20). Each GPU reads 1/N of the weights per
+    DeepSeek-V4.1-Flash, Inkling 2 (2026-12-18), Muse Glimmer (2026-12-20), NemoChonk and Nemotron-H. Each GPU reads 1/N of the weights per
     token, and the KL on 2-4 shards matches one GPU's.
   - `--split layer` (since 2026-11-21) gives each GPU a range of layers, for slow links, unlike cards and models one
     card cannot hold: every model but DeepSeek-V4.1. Without
