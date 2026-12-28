@@ -75,6 +75,7 @@ $rules = @(
   @('^(SELFTEST_|SELF_CHECK|TEST_DRIVER|FAKE_OOM|FAIL_PASS|XBUILD_TEST_|XBUILD_STALL_TEST|TP_SIM|TP_LINKS_SIM|TP_OOM|SPEECH_OOM|DSP_ORACLE|DSP_CHECK|DSP_CMP|EXPERTS_CHECK|PACK_CHECK|XCHECK|XVERIFY|XBUILD_VERIFY|GV_PROBE|GEMM_XW_DIAG|H8_E2E|ATTN_XEMU|GDN_XEMU|MOE_RG_XEMU|XMX_Q8_TEST|MOE_XW8_TEST|XFILL_OOM_TEST|PLE_CHECK|CHECK_ROUTES)', 'tests', 'no'),
   @('^PP_PIPE_FAULT_TEST$', 'tests', 'no'),
   @('^WDDM_BUDGET_TEST$', 'tests', 'no'),
+  @('^XPLACE_SLOW_TEST$', 'tests', 'no'),
   @('^ZE_GROUP_(CHECK|H8_TEST)$', 'tests', 'no'),
   @('^ZE_GUARD$', 'tests', 'no'),  # (clrt.h: the buffers' guard zones, a write past an end)
   @('^MOE_XEMU$', 'tests', 'no'),  # (the B-series' expert tiles, DPAS emulated: gemm/strategies/expert.h)

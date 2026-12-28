@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **MoE models: a part of the expert cache that lands in system memory is given back at load** (discrete cards). On a
+  nearly full card the driver can place a piece of the cache in the PC's memory without saying so: 1.00 of 16.85 GiB on a
+  Pro B60 with NemoChonk (#283). Its experts were then read over PCIe at every use, and the load only warned. Where the
+  cache's size is automatic, the load now frees such pieces and goes on with the smaller cache, and says so. A size
+  given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
 - **Fixed: a lost GPU with a DFlash2 drafter on a layer split and two or more chats.** The first step for several chats
   read the output norm on every card, but only the last card holds it, so an earlier card read address 0 and the driver
   reset it (`device lost`), often in the server's warm-up. Only the last card does that step now. One GPU, a tensor split
