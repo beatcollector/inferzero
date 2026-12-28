@@ -108,6 +108,32 @@
   // int8 form. ARC_H8_INT=1: the int8 form here too.
   std::string h8f_defs_;
   size_t h8f_off_ = 0;
+  // ARC_H8_ROWS=1 / 0, else the kind's (gemm::GpuDefaults::h8_rows): 0 writes only the rows a product reads. A pass of
+  // at most 8 rows quantizes without the float copy (h8_takes: H8 starts at 9 rows), and in a prompt chunk the fused
+  // norms (rmsnorm_h8r, gated_norm_h8r, attn_gate_h8r) leave the unrotated int8 rows, their scales and sums unwritten
+  // where every product that reads the input takes the rotated ones (-DH8N_NOROWS)
+  bool h8_rows_env() const {
+    static const int e = getenv("ARC_H8_ROWS") ? atoi(getenv("ARC_H8_ROWS")) : -1;
+    return e >= 0 ? e != 0 : gemm_defaults().h8_rows;
+  }
+  std::string h8f_few_defs() const { return h8_rows_env() ? h8f_defs_ : std::string(); }
+  // ARC_NORM_ONE=1 / 0, else the kind's (gemm::GpuDefaults::norm_one): the norms of a pass of 1-8 rows send all their
+  // reads before the first is used (rmsnorm_quant -DNQ_K), and an output norm (Hparams::post_norms) runs in one launch
+  // with the input norm after it (post_norm_add_quant), or over two work-groups where none follows (post_norm_add_few).
+  // The same sums in the same order: bit for bit
+  bool norm_one() const {
+    static const int e = getenv("ARC_NORM_ONE") ? atoi(getenv("ARC_NORM_ONE")) : -1;
+    return (e >= 0 ? e != 0 : gemm_defaults().norm_one) && outch_ < 0 && hp.n_embd % 256 == 0;
+  }
+  // rmsnorm_quant for a pass of 1-8 rows at the width hp.n_embd (build_kernels; a drafter of another width: KvdDims)
+  void build_norm_few() {
+    if (norm_one())
+      k_rmsnorm_few_ = kernel("ops", h8f_few_defs() + " -DNQ_K=" + std::to_string(hp.n_embd), "rmsnorm_quant");
+    else
+      k_rmsnorm_few_ = h8_rows_env() || outch_ >= 0 ? k_rmsnorm_ : kernel("ops", "", "rmsnorm_quant");
+  }
+  // the kernel for a pass's rows: few's where it runs wide (wide_rows)
+  cl_kernel few_rows(cl_kernel few, cl_kernel chunk, int T) const { return wide_rows(T) ? few : chunk; }
   bool h8_float() const {
     static const bool i8 = getenv("ARC_H8_INT") && atoi(getenv("ARC_H8_INT")) != 0;
     // (h8p_: from the int8 rows, Inkling's too; not in Gemma 4's one-pass mode, where the rows' first rounding is
@@ -406,7 +432,9 @@
   }
   // rmsnorm_quant for the input of `next` (the first GEMM of the open H8Share scope that reads it); rmsnorm_quant as
   // before where the fused form does not apply
+  // (all_h8: next and every other product that reads these rows take H8, ARC_H8_ROWS)
   void rmsnorm_h8(cl_mem x, int row_off, cl_mem w, int K, int Mp, int T, int act32, const GpuWeight& next,
+                  bool all_h8 = false,
                   const std::source_location plan_loc = std::source_location::current()) {
     const PlanFrom plan_from(this, plan_loc);  // (ARC_GEMM_PLAN=1: the model file's line, zero/gemm_plan.h)
     XwRole xr(this, next.role);  // (the input in the order of the GEMM that reads it)
@@ -422,7 +450,8 @@
     //  GEMMs read the packed order, can take the fused norm; before, ARC_H8_NORM fell back to rmsnorm_quant there)
     cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" +
                                     std::to_string(hb) + " -DH8N_K=" + std::to_string(K) +
-                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) + h8n_form_defs(hb),
+                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) +
+                                    h8n_form_defs(hb) + (all_h8 && !h8_rows_env() ? " -DH8N_NOROWS" : ""),
                          "rmsnorm_h8r");
     float eps = hp.eps;
     int wh = 0, KK = K, MM = Mp, TT = T, a32 = act32;
@@ -457,7 +486,8 @@
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     return kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" + std::to_string(h8_block(K)) +
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
-                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) + extra, name);
+                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) +
+                             (h8_rows_env() ? "" : " -DH8N_NOROWS") + extra, name);
   }
   // (a sub-group a rotation block, h8n_rotate: with 16 whatever the row, those past its blocks rotated the last again)
   void h8_out_run(const char* name, cl_kernel k, int K, int Mp) {
