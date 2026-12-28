@@ -58,19 +58,16 @@ CATALOG=(
 "nemochonk|NemoChonk Nano 95B-A7B (new; Mistral's licence; drafter, reads images)|"\
 "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF|33.7|58|32|1|NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf "\
 "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf mmproj-F16.gguf||||||moe qsa mtp vision"
-"nemotron|Nemotron Cascade 3 30B-A3B (new; mixture of experts; text only)|"\
-"mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-i1-GGUF|18.0|35|32|0|"\
-"Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf||||||moe"
 "nb3b|Nanbeige4.3 3B (small and new; text only; drafter)|Xylolabs/Nanbeige4.3-3B-GGUF|4.4||16|1|"\
 "Nanbeige4.3-3B-Q6_K.gguf Nanbeige4.3-3B-Dflash2-Q8_0.gguf"\
 "|Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF|Nanbeige4.3-3B-Dflash2-Q8_0.gguf||||dense dflash"
 "spark|Spark-X2.6 4B (small and new; text only; drafter)|XHToken/Spark-X2.6-4B-GGUF|4.8||16|1|"\
 "Spark-X2.6-4B-Q4_K_M.gguf Spark-X2.6-4B-DSpark.gguf|XHToken/Spark-X2.6-4B-DSpark-GGUF|Spark-X2.6-4B-DSpark.gguf"\
 "||||dense dflash"
+"nemotron|Nemotron Cascade 3 30B-A3B (new; mixture of experts; text only)|"\
+"mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-i1-GGUF|18.0|35|32|0|"\
+"Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf||||||moe"
 "flash|Qwen3.8 Flash Next (512 experts on the SSD; reads images)|ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF|84.5|141|32|0|IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf mmproj-Qwen3.8-Flash-Next-f16.gguf|||bartowski/Qwen3.8-Flash-Next-GGUF|mmproj-Qwen3.8-Flash-Next-f16.gguf|IQ3_S|moe qsa flashnext vision df=Qwen3.8-Flash-Next"
-"g12|Gemma 4 12B (reads images; drafter)|google/gemma-4-12B-it-qat-q4_0-gguf|7.4||32|1|gemma-4-12b-it-qat-q4_0.gguf mmproj-gemma-4-12b-it-qat-q4_0.gguf mtp-gemma-4-12B-it.gguf|unsloth/gemma-4-12B-it-qat-GGUF|mtp-gemma-4-12B-it.gguf||||dense mtp vision"
-"g31|Gemma 4 31B (Google's largest dense Gemma; slow; drafter)|google/gemma-4-31B-it-qat-q4_0-gguf|19.1||32|1|gemma-4-31B_q4_0-it.gguf gemma-4-31B-it-mmproj.gguf mtp-gemma-4-31B-it.gguf|unsloth/gemma-4-31B-it-qat-GGUF|mtp-gemma-4-31B-it.gguf||||dense mtp vision"
-"e4b|Gemma 4 E4B (images, audio; drafter)|google/gemma-4-E4B-it-qat-q4_0-gguf|6.2||16|1|gemma-4-E4B_q4_0-it.gguf gemma-4-E4B-it-mmproj.gguf mtp-gemma-4-E4B-it.gguf|unsloth/gemma-4-E4B-it-qat-GGUF|mtp-gemma-4-E4B-it.gguf||||dense mtp vision"
 )
 # the cache variables the server and the downloader read (a systemd unit gets them too); never HF_TOKEN
 CACHE_ENV=(HF_HUB_CACHE HF_HOME XDG_CACHE_HOME HF_TOKEN_PATH)
@@ -180,9 +177,10 @@ run_check() {
   done
   local r; r=$(ram_gb)
   # (#99: a 14.3 GiB box with an A380 failed this at 15 GB, so plain ./zero-launcher.sh would not start; a discrete
-  #  card holds the 4B / 9B / E4B's weights itself, and 8 GB of RAM is enough for those)
+  #  card holds the 4B / 9B's weights itself, and 8 GB of RAM is enough for those)
   local rneed=15; [ "$(sw_discrete)" -ge 1 ] 2>/dev/null && rneed=8  # (an integrated GPU's weights are in that RAM)
-  [ "${r:-0}" -ge "$rneed" ]; _c $? "RAM ${r} GB (the 4B / 9B / E4B: 8 GB with a discrete card, 16 GB on an integrated GPU; 32 GB for the others)"
+  [ "${r:-0}" -ge "$rneed" ]; \
+    _c $? "RAM ${r} GB (the 4B / 9B: 8 GB with a discrete card, 16 GB on an integrated GPU; 32 GB for the others)"
   return $bad
 }
 print_check() { local rc=0; run_check || rc=1; printf '%s\n' "${CHECK_LINES[@]}"; return $rc; }
@@ -335,7 +333,7 @@ download() {  # KEY YES
   for f in $files; do [ "$f" = "$df" ] || [ "$f" = "$xf" ] || own+=("$f"); done
   snap=$(hf_get "$repo" "${own[@]}" | tail -1) || return 1
   [ -d "$snap" ] || return 1
-  # (a file from another repository copied next to the model, where the engine looks for it: Gemma's drafter, Flash
+  # (a file from another repository copied next to the model, where the engine looks for it: a drafter, Flash
   #  Next's image projector)
   if [ -n "$dr" ]; then
     xs=$(hf_get "$dr" "$df" | tail -1) || return 1
@@ -778,7 +776,10 @@ if [ -f "$ROOT/scripts/launcher-gpus.sh" ]; then . "$ROOT/scripts/launcher-gpus.
 else GL_N=0; gl_list() { return 1; }; gl_ready() { return 0; }; gl_tick_plan() { return 1; }; fi
 tui_cut_v() { local s=$1 n=$2; if [ ${#s} -le "$n" ]; then printf -v TUI_CUT '%-*s' "$n" "$s"; else TUI_CUT="${s:0:$((n - 1))}~"; fi; }  # (tui_cut into TUI_CUT)
 # the modes of a model that has more than one (serverz --mode, docs/design-three-modes.md); none is chosen for the user
-m_modes() { sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'; }  # KEY
+m_modes() {  # KEY
+  if [ "$1" = nb3b ]; then printf 'balanced precise'; return 0; fi  # (Nanbeige4.3: its fast mode is the balanced one)
+  sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'
+}
 mode_text() {  # MODE: what it is
   case "$1" in
     fast) printf 'the fastest; less exact, most of all on code and tables';;
@@ -791,7 +792,7 @@ mode_old() {  # FLAG: what to write for a switch of before 2026-12-25 (nothing: 
     --fast) printf -- '--mode fast';;
     --faster-precise) printf -- '--mode balanced';;
     --precise-f16) printf -- '--mode precise';;
-    --precise) printf -- "--mode balanced (Qwen4's default) or --mode precise (Flash Next's)";;
+    --precise) printf -- "nothing (balanced, the default) or --mode precise";;
   esac
 }
 mode_ready() {  # KEY: 0 where Enter can start; else GL_WHY
@@ -806,15 +807,15 @@ mode_pick() {  # KEY
   MODE=${TUI_MODE[$1]:-}
   if [ -n "$MODE" ]; then say "mode: $MODE, as chosen before (--mode changes it)"; return 0; fi
   if [ "$YES" = 1 ] || ! [ -t 0 ] || ! [ -t 1 ]; then
-    say "mode: the model's default (--mode fast, balanced or precise)"; return 0
+    say "mode: the model's default (--mode ${ms// /, })"; return 0
   fi
   say ""; say "Mode, speed against accuracy:"
   for s in $ms; do printf '  %-9s %s\n' "$s" "$(mode_text "$s")"; done
   while :; do
     read -r -p "Which one? " s || return 130
     s=${s,,}
-    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;;
-      *) say "fast, balanced or precise"; continue;; esac
+    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;; *) MODE="";; esac
+    [[ -n "$MODE" && " $ms " == *" $MODE "* ]] || { MODE=""; say "one of: ${ms// /, }"; continue; }
     TUI_MODE[$1]=$MODE; tui_mem_save; return 0
   done
 }
@@ -1150,8 +1151,12 @@ tui_toggle() {  # the focused item: Space
   local k=${TUI_KEYS[$TUI_SEL]} it=${TUI_ITEMS[$TUI_FOC]} c d w nx="" first="" take=0
   case "$it" in
     mode)
-      case "${MODE:-${TUI_MODE[$k]:-}}" in fast) TUI_MODE[$k]=balanced;; balanced) TUI_MODE[$k]=precise;;
-        *) TUI_MODE[$k]=fast;; esac
+      for w in $(m_modes "$k"); do  # (the one after the chosen, else the first)
+        [ -n "$first" ] || first=$w
+        [ "$take" = 1 ] && { nx=$w; break; }
+        [ "${MODE:-${TUI_MODE[$k]:-}}" = "$w" ] && take=1
+      done
+      TUI_MODE[$k]=${nx:-$first}
       MODE="";;  # (--mode of the command line was the first choice; the menu's counts from here)
     draft)
       c=$(tui_draft_choices "$k"); d=${TUI_DRAFT[$k]:-$(tui_draft_default "$k")}

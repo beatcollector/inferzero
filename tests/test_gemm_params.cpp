@@ -1,5 +1,5 @@
 // The shared GEMM layer's per-kind entries (zero/gemm/kind_defaults.h) against the expressions of the GPU's traits they
-// replaced (zero/xe2/engine_xe2.h and the W8 tile's switches before Phase 2's third part, copied below as they were):
+// replaced (zero/gemm/switches.h and the W8 tile's switches before Phase 2's third part, copied below as they were):
 // every kind with its real hardware's traits; DPAS offered or not (ARC_NO_XMX=1 is "not": the driver's DPAS hidden);
 // dense and MoE; 1,024 / 1,280 / 2,048 threads; two matrix heights; and the switches that override a default, each
 // alone and a few together. The values compared are the ones a GPU gets: the one-token GEMV's reads ahead, the GEMVs'
@@ -83,14 +83,14 @@ static int pf_kind(const Env& e, bool db_default, bool on_default) {  // gemv_pf
   return db ? 1 : on ? 2 : 0;
 }
 
-// Before: the expressions of the traits (engine_xe2.h, 2026-12-04 main 7081c443; xe2: the xe2_ switches on)
+// Before: the expressions of the traits (switches.h, 2026-12-04 main 7081c443; xe2: the xe2_ switches on)
 static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env& e) {
   const bool xe2 = true;
   Got g{};
   const bool rules = xmx && !h.sg8 && !h.igpu;
-  // (Alchemist's dense models read a window ahead since 2026-12-13)
-  const bool alch = !moe && gemm::kind_of(h.id, h.igpu, h.xehpc, h.sg8) == gemm::Kind::XeHPG;
-  g.pf = pf_kind(e, (rules || alch) && !moe, rules || alch);
+  // (Alchemist's dense models read a window ahead since 2026-12-13, its MoE models too since 2026-12-27)
+  const bool alch = gemm::kind_of(h.id, h.igpu, h.xehpc, h.sg8) == gemm::Kind::XeHPG;
+  g.pf = pf_kind(e, (rules && !moe) || alch, rules || alch);
   const bool wave = e.gemv_wave < 0 ? rules : e.gemv_wave == 1;
   const int gt = wave ? threads : 0;
   const bool xehpc_on = !h.igpu && !h.sg8 && h.xehpc;
@@ -106,7 +106,7 @@ static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env
   g.split_sb = e.gemm_split >= 0 ? std::clamp(e.gemm_split, 0, 4096) : 17;
   g.rgroup = e.gemm_rg ? std::max(1, e.gemm_rg) : 4;
   g.wgy_max = e.wgy_set ? e.gemm_wgy : 8;
-  // (the experts' defaults before 2026-12-05: engine_moe.h's xehpc_on expressions and engine_xe2.h xe2_moe_grf)
+  // (the experts' defaults before 2026-12-05: engine_moe.h's xehpc_on expressions and switches.h xe2_moe_grf)
   g.moe_gu = moe_gu_env(e) ? moe_gu_env(e) : xehpc_on ? 4 : 1;
   g.moe_dn = moe_dn_env(e) ? moe_dn_env(e) : xehpc_on ? 8 : 4;
   g.moe_cg = moe_cg_env(e) ? moe_cg_env(e) : xehpc_on ? 4 : 1;
@@ -114,6 +114,8 @@ static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env
   g.moe_hc_rl_dn = g.moe_hc_gr_gu_2p;
   if (bseries && threads == 1024) g.moe_hc_gr_gu_2p = 8, g.moe_hc_rl_dn = 2;  // (a Pro B50, #303)
   g.moe_hc_rl_gu_1p = bseries ? 4 : 0;
+  // (Lunar and Panther Lake: the B50's rows, 2026-12-26)
+  if (h.id == 0x64A0 || h.id == 0xB080) g.moe_hc_gr_gu_2p = 8, g.moe_hc_rl_dn = 2, g.moe_hc_rl_gu_1p = 4;
   const bool moe128 = !e.moe_grf.empty() ? e.moe_grf == "128" : (!h.igpu && xmx && !h.sg8 && !xehpc_on);
   g.moe_grf256 = !(xe2 && moe128);
   return g;

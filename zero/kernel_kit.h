@@ -101,6 +101,16 @@
       for (int cg : {1, 2}) {
         add("DP4a tm " + std::to_string(tm) + " cg " + std::to_string(cg), 0, cg, tm);
         if (cl_.sg8 && xmx_ && qt >= 100) add("XMX8 tm " + std::to_string(tm) + " cg " + std::to_string(cg), 1, cg, tm);
+        // (the wide 8-lane tile, cg column groups a sub-group, two of those a work-group: gemm/strategies/w8_wide.h)
+        if (!cl_.sg8 || !cl_.xmx || !w8x_bit(qt, act32) || tm * cg > 32) continue;
+        if (Mp % (tm * wgy) || (N / 16) % (2 * cg)) continue;
+        gemm::TileParams t;
+        t.form = 2, t.tm = tm, t.cg = cg, t.wgy = wgy;
+        gemm::TileLaunch L;
+        L.k = kit_own([&] { return (L = tile_launch(qt, act32, t, Mp, N)).k; });
+        if (L.k)
+          v.push_back({"W8X tm " + std::to_string(tm) + " cg " + std::to_string(cg), L.k, {L.gws[0], L.gws[1], 1},
+                       {L.lws[0], L.lws[1], 1}});
       }
     return v;
   }
@@ -120,8 +130,6 @@
     };
     const int g = zrt::grf_of(m.defs), o = g == 256 ? 128 : 256;
     if (o == 128 || !zrt::grf_xe_lp()) f.push_back({"grf " + std::to_string(o), zrt::grf_set(m.defs, o)});
-    // (hc_upmix's activations read a step ahead, bit for bit, every kind: gemm/strategies/mixer.h)
-    if (m.name == "hc_upmix") f.push_back({has(" -DHX_AHEAD") ? "no HX_AHEAD" : "HX_AHEAD", flip("-DHX_AHEAD")});
     // (the split DPAS in the 8-lane expert tiles, bit for bit, discrete 8-lane cards: moe_dpasw_on's rule)
     if (m.name == "gemm_x8" && has("-DMOE_TILES") && cl_.sg8 && cl_.xmx && !zrt::integrated())
       f.push_back({has(" -DX8_DPASW") ? "no X8_DPASW" : "X8_DPASW", flip("-DX8_DPASW")});

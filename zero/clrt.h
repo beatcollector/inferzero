@@ -1,11 +1,13 @@
-// inferzero: the subset of the OpenCL API the engine uses (it began as an OpenCL engine), implemented on Level Zero, so that
-// zero/engine.h (begun as a copy of the OpenCL engine's src/engine.h) runs unchanged on top of it. Buffers are device USM allocations (a sub-buffer is
-// a pointer into its parent), commands go to one in-order immediate command list (the same order as the former OpenCL engine's in-order
-// OpenCL queue, hence the same results), and kernels are the native binaries of the OpenCL compiler: built through
-// OpenCL.dll (loaded under other names) and the kernel cache (%USERPROFILE%\.inferzero\kernels) is the one the OpenCL engine used.
+// inferzero: the subset of the OpenCL API the engine uses, implemented on Level Zero. Buffers are device USM
+// allocations (a sub-buffer is a pointer into its parent), commands go to one in-order immediate command list, and
+// kernels are the native binaries of the OpenCL compiler: built through OpenCL.dll (loaded under other names) and
+// kept in the kernel cache (%USERPROFILE%\.inferzero\kernels).
 #pragma once
 #include "../src/app_dir.h"
 #include "../src/kcache.h"
+#include "../src/kcache_seal.h"
+#include "../src/kernels_sum.h"
+#include "../src/state_key.h"
 #include "../src/gpu_order.h"
 #include "ze_min.h"
 #include "../src/dep_steps.h"  // (ARC_LAUNCH_STATS=2: the steps that wait for each other)
@@ -16,15 +18,18 @@
 #ifdef _WIN32
 #include <dxgi1_4.h>
 #pragma comment(lib, "dxgi.lib")
+#else
+extern char** environ;  // (the compiler's settings, kcache_env)
 #endif
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <functional>
-#include <source_location>
 #include <stdexcept>
 #include <fstream>
 #include <memory>
@@ -120,6 +125,8 @@ struct ZProg {
   std::shared_ptr<const std::string> src_keep;
   std::map<std::string, dep::Args> dep;  // (ARC_LAUNCH_STATS=2: its kernels' buffers, from the binary)
   ZProg* narrow = nullptr;  // (its narrower form's build, zrt::narrow_form, made by ClRt::spill_rebuild)
+  std::shared_ptr<const std::string> text;  // (its source, for ClRt::remake: the copy ClRt::src_keep shares)
+  std::filesystem::path from;               // (the kernel cache's file it was loaded from; empty: compiled just now)
 };
 typedef ZMem* cl_mem;
 typedef ZKernel* cl_kernel;
@@ -186,7 +193,7 @@ struct Dev {
   std::mutex stage_mu;
   ze_command_list_handle_t cl_copy = nullptr;  // (see copy_list)
   const char* cl_copy_kind = "";
-  ze_event_handle_t copy_ev[4] = {};  // (see copy_event)
+  ze_event_handle_t copy_ev[6] = {};  // (see copy_event)
   // (integrated() / xehpc() / hw_threads(), read once: they were a zeDeviceGetProperties each call, ~660 a token per
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
@@ -196,6 +203,7 @@ struct Dev {
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
   std::atomic<uint32_t> ls_k{0};
+  std::atomic<uint64_t> ln_n{0};  // (ARC_LAUNCH_STATS: this GPU's launches in all, a split model's count a card)
   // (host syncs of `cl` that finished: everything appended before one has run. Engine::write_nowait uses its staging
   //  again only once this has moved on since its copy; design-step-waits.md step 2)
   std::atomic<uint64_t> sync_gen{0};
@@ -480,16 +488,11 @@ inline void idle_to_work() {
   idle_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_t0).count();
   ++idle_n;
 }
-// (the caller's file and line and the size: named in ARC_REPLAY_WHY's lines until replay was removed, 2026-12-05;
-//  kept in the signature so clReleaseMemObject's callers stay as they are)
-inline ze_result_t mem_free_n(ze_context_handle_t c, void* p, const std::source_location&, size_t) {
+inline ze_result_t mem_free(ze_context_handle_t c, void* p) {
   // (counted before the free: after it, another thread could get the same address and set it on a kernel before the
   //  count moved; a review, 2026-11-17. Counting early is harmless: at worst an argument is set again)
   mem_gen.fetch_add(1, std::memory_order_relaxed);
   return zeMemFree(c, p);
-}
-inline ze_result_t mem_free(ze_context_handle_t c, void* p, const std::source_location at = std::source_location::current()) {
-  return mem_free_n(c, p, at, 0);
 }
 // Called when the GPU runs out of memory (the share is shared with every other program: a browser or the desktop
 // taking more makes a launch or allocation fail): frees some memory (the engine shrinks its expert cache) and returns
@@ -1281,17 +1284,18 @@ inline ze_command_list_handle_t new_copy_list(const char** kind, int* ord_out, i
 // Events the copy list signals after a batch of copies: 0 and 1 (used alternately) the main list waits on before
 // kernels read the copied memory (the wait, device scope, has the compute side invalidate its caches, which a host
 // synchronization alone does not promise); 2 and 3 the copy thread waits on before it reuses a part of its staging.
+// 4 and 5: the prompt checkpoints' two staging halves, signalled by the main list (CkptGather, engine_prompt.h).
 inline ze_event_handle_t copy_event(int i) {
   if (!D().copy_ev[0]) {
-    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, 4};
+    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, 6};
     ze_event_pool_handle_t pool = nullptr;
     ZE_CHECK(zeEventPoolCreate(C(), &pd, 1, &D().dev, &pool));
-    for (uint32_t k = 0; k < 4; ++k) {
+    for (uint32_t k = 0; k < 6; ++k) {
       ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, k, 0x4 /* signal: host scope */, 0x2 /* wait: device scope */};
       ZE_CHECK(zeEventCreate(pool, &ed, &D().copy_ev[k]));
     }
   }
-  return D().copy_ev[i & 3];
+  return D().copy_ev[i];
 }
 // The plan calculator's GPU (serverz --plan-for, tools/server_plan.h): a GPU kind (its PCI device ID, integrated or
 // not, its sub-groups and extensions) and its memory, which the memory plans read in place of this GPU's: integrated(),
@@ -1330,7 +1334,7 @@ inline bool integrated() {
 // source for both, so the 1-token copy overlap, xcache.h copy_overlap_on, is never on with the list on a compute queue)
 inline bool has_copy_engine() { return copy_group() >= 0; }
 // this thread's GPU is a Data Center GPU Max (Ponte Vecchio, Xe-HPC: device IDs 0x0BD0-0x0BDB, the Max 1550 0x0BD5;
-// or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/xe2/engine_xe2.h xehpc_on)
+// or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/gemm/switches.h xehpc_on)
 inline bool xehpc() {
   if (plan_as.on) return plan_as.pci_id >= 0x0BD0 && plan_as.pci_id <= 0x0BDB;
   Dev& d = D();
@@ -1438,8 +1442,31 @@ inline bool grf_256_ok() {
     zlog::eprintf("inferzero: ARC_GRF: 256 ignored on this GPU (Xe-LP has no 256-register mode)\n");
   return false;
 }
+// ARC_HW_THREADS=N (a developer-only setting, 2026-12-26): report N hardware threads from hw_threads() on every
+// GPU, as on a card with N GPU threads (an A380's 1,024 on an A750, say). Only what the engine plans from the
+// reported count changes (GEMM defaults, GEMV thresholds, launch grids); the GPU's EUs, clocks, memory and work
+// are its own, so its times are not another card's. One line says the override; unset, or not 1 to 65,536:
+// the GPU's own.
+inline uint32_t hw_threads_override() {
+  static const uint32_t n = [] {
+    const char* e = getenv("ARC_HW_THREADS");
+    if (!e || !*e) return 0u;
+    errno = 0;
+    char* end = nullptr;
+    const long v = strtol(e, &end, 10);
+    if (errno || end == e || *end || v <= 0 || v > 65536) {
+      LOG_WRN("inferzero: ARC_HW_THREADS=%s ignored (1 to 65536): the GPU's own hardware threads\n", e);
+      return 0u;
+    }
+    LOG_INF("inferzero: ARC_HW_THREADS=%ld (developer-only setting): reported hardware threads only, not the GPU's "
+            "work or speed\n", v);
+    return (uint32_t)v;
+  }();
+  return n;
+}
 // this thread's GPU's hardware threads (EUs x threads per EU: a Pro B70 2,048, a B60 1,280); 0 if not known
 inline uint32_t hw_threads() {
+  if (const uint32_t override_n = hw_threads_override()) return override_n;
   Dev& d = D();
   if (d.hw_thr < 0) {
     ze_device_properties_t dp{};
@@ -2214,7 +2241,7 @@ inline cl_mem absent_buffer(size_t n, const std::string& name) {
   return m;
 }
 }  // namespace zrt
-inline cl_int clReleaseMemObject(cl_mem m, const std::source_location at = std::source_location::current()) {
+inline cl_int clReleaseMemObject(cl_mem m) {
   if (!m) return CL_SUCCESS;
   zrt::Dev& d = m->d ? *m->d : zrt::D();
   if (m->owner) {
@@ -2224,7 +2251,7 @@ inline cl_int clReleaseMemObject(cl_mem m, const std::source_location at = std::
     if (zeCommandListHostSynchronize(zrt::imm(d, true), lim) == ZE_RESULT_NOT_READY && lim != UINT64_MAX)
       gpufail::gpu_fatal(gpufail::Hang, "GPU " + std::to_string(d.index) + ": the work before a buffer's free did not finish within " +
                                             std::to_string(lim / 1000000000ull) + " s (ARC_GPU_WAIT_S)");
-    zrt::mem_free_n(zrt::ctx_of(d), m->ptr, at, m->size);  // (named by clReleaseMemObject's caller)
+    zrt::mem_free(zrt::ctx_of(d), m->ptr);
     d.device_bytes -= m->size;
   }
   d.mems.erase(m);
@@ -2256,6 +2283,11 @@ inline void dep_launch(const ZKernel* k) {
   else dep_steps.launch(uses);
 }
 inline std::atomic<uint64_t> launch_n{0}, launch_ns{0}, setarg_ns{0};
+// (the launches of one step of a feature, a picture, a draft, a card of a split: "launches, KEY: N (WHAT)", the lines
+//  tests/test_launch_budget.ps1 and .sh read; nothing without ARC_LAUNCH_STATS)
+inline void print_launches(const std::string& key, double n, const std::string& what) {
+  if (launch_stats) printf("launches, %s: %.0f (%s)\n", key.c_str(), n, what.c_str());
+}
 struct LaunchTimer {
   std::atomic<uint64_t>& acc;
   std::chrono::steady_clock::time_point t0 = launch_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -2550,7 +2582,10 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     return -54;  // (CL_INVALID_WORK_GROUP_SIZE)
   }
   if (zrt::launch_dry.load(std::memory_order_relaxed)) return CL_SUCCESS;  // (runz --spill-dry: made, not run)
-  if (zrt::launch_stats) zrt::D().ls_k.fetch_add(1, std::memory_order_relaxed);  // (a segment has a kernel: the next cut ends it)
+  if (zrt::launch_stats) {
+    zrt::D().ls_k.fetch_add(1, std::memory_order_relaxed);  // (a segment has a kernel: the next cut ends it)
+    zrt::D().g().ln_n.fetch_add(1, std::memory_order_relaxed);  // (a sum thread's: its GPU's)
+  }
   zrt::last_k = k;
   if (zrt::dep_stats) zrt::dep_launch(k);
   gpufail::last_kernel.store(k->name.c_str(), std::memory_order_relaxed);  // (the failsafe's messages)
@@ -2671,6 +2706,8 @@ inline cl_int clReleaseContext(cl_context) { return CL_SUCCESS; }
 struct ClRt {
   std::string device_id;
   std::filesystem::path cache_dir;
+  std::string compiler_id, compiler_env;  // (kcache_compiler, kcache_env: what else a cached kernel depends on)
+  std::string kernel_dir;  // (where the engine reads its kernel files, for a message; empty: not known)
   bool sg8 = true;  // (sub-groups of 8 lanes: Xe-LPG yes; Xe2 / Xe3 (Lunar Lake, Battlemage, Panther Lake) only 16 / 32)
   bool soft_fail = false;  // (a failed compile, module or kernel creation throws instead of ending the process: XMX check)
   // (the rebuild on spill: each distinct source of a 128-register program, kept once, zrt::spill_rebuild_on)
@@ -2686,7 +2723,7 @@ struct ClRt {
     return s;
   }
   bool xmx = false;  // (the driver offers DPAS: Xe2 / Xe3, Arrow Lake H; the engine still checks it, Engine::xmx_check)
-  bool block2d = false;  // (cl_intel_subgroup_2d_block_io: 2D block loads, Xe2 / Xe3; zero/xe2/engine_xe2.h ARC_GEMM_2D)
+  bool block2d = false;  // (cl_intel_subgroup_2d_block_io: 2D block loads, Xe2 / Xe3; zero/gemm/switches.h ARC_GEMM_2D)
   bool i64max = false;  // (cl_khr_int64_base_atomics and _extended_atomics: the output head's own argmax, engine_compact.h)
   // the old-driver warning in words, empty when none (serverz's /props "driver_warning": the web UI's banner, the
   // launchers' line); copy it under its lock
@@ -2695,6 +2732,12 @@ struct ClRt {
   static std::string driver_warning_text() {
     std::lock_guard<std::mutex> g(driver_warning_mu());
     return driver_warning();
+  }
+  // the same for kernel files that are not the program's own (src/kernels_sum.h): /props "kernels_warning"
+  static std::string& kernels_warning_said() { static std::string s; return s; }
+  static std::string kernels_warning_text() {
+    std::lock_guard<std::mutex> g(driver_warning_mu());
+    return kernels_warning_said();
   }
   static uint64_t fnv1a(const std::string& s) {
     uint64_t h = 1469598103934665603ull;
@@ -2799,6 +2842,13 @@ struct ClRt {
       if (getenv("ARC_NO_XMX") && atoi(getenv("ARC_NO_XMX")) != 0) xmx = false;
     }
     if (!getenv("ARC_NO_KCACHE")) {  // (a folder per driver, swept once per process: src/kcache.h)
+#ifdef _WIN32
+      static const std::string env = kcache_env(_environ);
+#else
+      static const std::string env = kcache_env(environ);
+#endif
+      static const std::string comp = kcache_compiler();  // (once a process: the driver keeps the one it loads)
+      compiler_env = env, compiler_id = comp;
       cache_dir = kcache_dir(app_dir() / "kernels", drv);
       kcache_sweep(app_dir() / "kernels", cache_dir);
     }
@@ -3340,6 +3390,8 @@ struct ClRt {
   // The native binary for (source, options): from the shared kernel cache, else compiled by OpenCL and saved there.
   // grf_raw: opts' register file as given (ARC_GRF's per-kernel builds, kernel()); else ARC_GRF's all= applies.
   // soft_in: a failure throws (as soft_fail), for the rebuild on spill, whose failure keeps the build it had
+  // fresh: the cache's file is not read (remake()), and neither is the driver's own compile cache: its key is made of
+  // the source's text, so a comment at the end makes another. The binary is saved under the source's own name
   // the kernels a program's source defines, for a failed build's line (the first 8, then how many more)
   static std::string kernel_names(const std::string& src) {
     std::string out;
@@ -3356,45 +3408,122 @@ struct ClRt {
     if (n > 8) out += " and " + std::to_string(n - 8) + " more";
     return out.empty() ? "(none found)" : out;
   }
-  cl_program build(const std::string& src, const std::string& opts_in, bool grf_raw = false, bool soft_in = false) {
+  // (a sign of life for a split model's waits, as an expert read is: its start and its end counted (zero/io_beat.h),
+  //  so a shard compiling a program, the first pass after an update, is slow, not hung. 4 Pro B60s' first runz after
+  //  an update gave up at the first chunk, "no sum completed for 120 s", while the shards compiled; PR #100)
+  struct BuildBeat {
+    BuildBeat() { g_kernel_builds.fetch_add(1, std::memory_order_relaxed), g_kernel_builds_live.fetch_add(1); }
+    ~BuildBeat() { g_kernel_builds_live.fetch_sub(1), g_kernel_builds.fetch_add(1, std::memory_order_relaxed); }
+  };
+  // the options a build asked with opts_in gets (ARC_GRF's all= applied, unless raw)
+  static std::string build_opts(const std::string& opts_in, bool grf_raw) {
+    const zrt::GrfSpec& grf = zrt::grf_spec();
+    return !grf_raw && grf.all && zrt::grf_of(opts_in) != grf.all && (grf.all == 128 || zrt::grf_256_ok())
+               ? zrt::grf_set(opts_in, grf.all) : opts_in;
+  }
+  // the kernel cache's file of (source, options) on this GPU and driver; only with a cache folder. Compiler settings
+  // that are set have files of their own; another compiler takes the old one's place. "sealed": not the names of the
+  // files before 2026-12-27 (and src/clrt.h's), so an older release beside this one keeps its own
+  std::filesystem::path bin_path(const std::string& src, const std::string& opts) const {
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%016llx",
+             (unsigned long long)fnv1a(src + "\x01" + opts + "\x01" + device_id + "\x01sealed\x01" + compiler_env));
+    return cache_dir / (std::string(hex) + ".bin");
+  }
+  KcacheKey bin_key(const std::string& src, const std::string& opts) const {
+    KcacheKey k;
+    k.source(src);
+    k.opts = opts, k.device = device_id, k.env = compiler_env, k.compiler = compiler_id;
+    return k;
+  }
+  // the cached binary of (source, options); empty: none that is whole and of this compiler
+  std::vector<uint8_t> load_bin(const std::filesystem::path& path, const std::string& src,
+                                const std::string& opts) const {
+    std::vector<uint8_t> bin = kcache_read(path);
+    if (bin.empty()) return bin;
+    const KcacheFile st = kcache_unseal(bin, bin_key(src, opts));
+    if (st == KcacheFile::Ok) return bin;
+    if (st == KcacheFile::Damaged) {
+      const std::filesystem::path bad = kcache_set_aside(path);
+      LOG_WRN("inferzero: the cached kernel file %s is damaged: %s, compiled again\n", path.string().c_str(),
+              bad.empty() ? "removed" : ("kept as " + bad.filename().string()).c_str());
+    } else {
+      LOG_DBG("inferzero: the cached kernel file %s is another compiler's: compiled again\n", path.string().c_str());
+    }
+    return {};
+  }
+  // OpenCL's native binary of (source, options); a failed build: err set, its log in `log`, nothing returned. Called
+  // from several threads at once by the compile ahead (zero/kernel_ahead.h): it touches no member but the compiler's
+  // device and context, which OpenCL allows to share
+  std::vector<uint8_t> compile_native(const std::string& src, const std::string& opts, cl_int& err,
+                                      std::string& log) const {
+    std::vector<uint8_t> bin;
+    const char* s = src.c_str();
+    const size_t sn = src.size();
+    err = 0;
+    void* prog = zrt::rcl::createProgramWithSource(clctx, 1, &s, &sn, &err);
+    err = zrt::rcl::buildProgram(prog, 1, &cldev, opts.c_str(), nullptr, nullptr);
+    if (err != 0) {
+      size_t ln = 0;
+      zrt::rcl::getProgramBuildInfo(prog, cldev, 0x1183, 0, nullptr, &ln);
+      log.assign(ln, 0);
+      zrt::rcl::getProgramBuildInfo(prog, cldev, 0x1183, ln, log.data(), nullptr);
+      zrt::rcl::releaseProgram(prog);
+      return bin;
+    }
+    size_t bn = 0;
+    zrt::rcl::getProgramInfo(prog, 0x1165, sizeof(bn), &bn, nullptr);
+    try {
+      bin.resize(bn);
+    } catch (...) {
+      zrt::rcl::releaseProgram(prog);
+      throw;
+    }
+    uint8_t* bp = bin.data();
+    zrt::rcl::getProgramInfo(prog, 0x1166, sizeof(bp), &bp, nullptr);
+    zrt::rcl::releaseProgram(prog);
+    return bin;
+  }
+  // a binary into the kernel cache, sealed (src/kcache_seal.h), whole or not at all
+  void save_bin(const std::filesystem::path& path, std::vector<uint8_t> bin, const std::string& src,
+                const std::string& opts) const {
+    kcache_seal(bin, bin_key(src, opts));
+    std::error_code ec;
+    std::filesystem::create_directories(cache_dir, ec);
+    const std::filesystem::path tmp = kcache_tmp(path);
+    bool ok = false;
+    {
+      std::ofstream o(tmp, std::ios::binary);
+      o.write((const char*)bin.data(), (std::streamsize)bin.size());
+      o.close();
+      ok = !o.fail();
+    }
+    if (ok) std::filesystem::rename(tmp, path, ec);  // (a short write (disk full) is never installed)
+    else std::filesystem::remove(tmp, ec);
+  }
+  cl_program build(const std::string& src, const std::string& opts_in, bool grf_raw = false, bool soft_in = false,
+                   bool fresh = false) {
     const bool soft = soft_in || soft_fail;
     const zrt::GrfSpec& grf = zrt::grf_spec();
-    const std::string opts = !grf_raw && grf.all && zrt::grf_of(opts_in) != grf.all && (grf.all == 128 || zrt::grf_256_ok())
-                                 ? zrt::grf_set(opts_in, grf.all) : opts_in;
-    // (a sign of life for a split model's waits, as an expert read is: its start and its end counted (zero/io_beat.h),
-    //  so a shard compiling a program, the first pass after an update, is slow, not hung. 4 Pro B60s' first runz after
-    //  an update gave up at the first chunk, "no sum completed for 120 s", while the shards compiled; PR #100)
-    struct Beat {
-      Beat() { g_kernel_builds.fetch_add(1, std::memory_order_relaxed), g_kernel_builds_live.fetch_add(1); }
-      ~Beat() { g_kernel_builds_live.fetch_sub(1), g_kernel_builds.fetch_add(1, std::memory_order_relaxed); }
-    } beat;
+    const std::string opts = build_opts(opts_in, grf_raw);
+    const BuildBeat beat;
     std::filesystem::path path;
     std::vector<uint8_t> bin;
     if (!cache_dir.empty()) {
-      char hex[17];
-      snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(src + "\x01" + opts + "\x01" + device_id));
-      path = cache_dir / (std::string(hex) + ".bin");
+      path = bin_path(src, opts);
       // (ARC_KLIST=1: which cached binary holds which options, for reading its assembly: ocloc disasm)
       static const bool klist = getenv("ARC_KLIST") && atoi(getenv("ARC_KLIST")) != 0;
-      if (klist) zlog::eprintf("kernel binary %s.bin: %s\n", hex, opts.c_str());
-      std::ifstream f(path, std::ios::binary);
-      if (f) bin.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+      if (klist) zlog::eprintf("kernel binary %s: %s\n", path.filename().string().c_str(), opts.c_str());
+      if (!fresh) bin = load_bin(path, src, opts);
       if (!bin.empty()) kcache_touch(path);  // (its last use, for the sweep's trim)
     }
     bool cached = !bin.empty();
   compile:
     if (bin.empty()) {
       cl_int err = 0;
-      const char* s = src.c_str();
-      const size_t sn = src.size();
-      void* prog = zrt::rcl::createProgramWithSource(clctx, 1, &s, &sn, &err);
-      err = zrt::rcl::buildProgram(prog, 1, &cldev, opts.c_str(), nullptr, nullptr);
+      std::string log;
+      bin = compile_native(fresh ? src + "\n// compiled again\n" : src, opts, err, log);
       if (err != 0) {
-        size_t ln = 0;
-        zrt::rcl::getProgramBuildInfo(prog, cldev, 0x1183, 0, nullptr, &ln);
-        std::string log(ln, 0);
-        zrt::rcl::getProgramBuildInfo(prog, cldev, 0x1183, ln, log.data(), nullptr);
-        zrt::rcl::releaseProgram(prog);
         if (soft) throw std::runtime_error("kernel build failed: " + log.substr(0, 200));
         // (which build failed: its options and the program's kernels, so a compiler crash can be built alone with
         //  ocloc; until 2026-12-18 only the build log and clrt.h's line, #229)
@@ -3404,32 +3533,8 @@ struct ClRt {
                       opts.c_str(), kernel_names(src).c_str(), src.size(), (unsigned long long)fnv1a(src));
         CL_CHECK(err);
       }
-      size_t bn = 0;
-      zrt::rcl::getProgramInfo(prog, 0x1165, sizeof(bn), &bn, nullptr);
-      try {
-        bin.resize(bn);
-      } catch (...) {
-        zrt::rcl::releaseProgram(prog);
-        throw;
-      }
-      uint8_t* bp = bin.data();
-      zrt::rcl::getProgramInfo(prog, 0x1166, sizeof(bp), &bp, nullptr);
-      zrt::rcl::releaseProgram(prog);
       loadp::kernel_compiled();  // (the server's warm-up counts them in its progress line, src/load_progress.h)
-      if (!path.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(cache_dir, ec);
-        const std::filesystem::path tmp = kcache_tmp(path);
-        bool ok = false;
-        {
-          std::ofstream o(tmp, std::ios::binary);
-          o.write((const char*)bin.data(), (std::streamsize)bin.size());
-          o.close();
-          ok = !o.fail();
-        }
-        if (ok) std::filesystem::rename(tmp, path, ec);  // (a short write (disk full) is never installed)
-        else std::filesystem::remove(tmp, ec);
-      }
+      if (!path.empty()) save_bin(path, bin, src, opts);
     }
     // The OpenCL build option -cl-intel-256-GRF-per-thread does not survive into a Level Zero module made from the
     // native binary: the kernels ran with the default register file and spilled (attn_decode at HD 256: 4 KB per
@@ -3442,6 +3547,8 @@ struct ClRt {
     if (zrt::dep_stats || zrt::kit) p->dep = dep::read_args({(const char*)bin.data(), bin.size()});
     p->indirect = opts.find("-DXCACHE") != std::string::npos;
     p->opts = opts;
+    p->text = src_keep(src);
+    if (cached) p->from = path;
     if (!grf.by_name.empty()) p->src = src;  // (ARC_GRF's per-kernel list: built again at the other register file)
     if (opts != opts_in) {  // (ARC_GRF=all= changed the register file: the engine's own build made if a launch is refused)
       p->src = src;
@@ -3587,6 +3694,29 @@ struct ClRt {
       LOG_INF("inferzero: kernel %s spills %u bytes per thread with this driver: its narrower form %s used (%u there, "
               "the same results; build options: %s)\n", k->name.c_str(), sp, nd, np.spillMemSize, cur->opts.c_str());
   }
+  // The module of prog loaded but has no kernel `name` (kernel_gone, src/kcache.h): from a cache file,
+  // that file set aside and the program compiled once more, its module in prog's place. false, the reason in `why`:
+  // nothing more to try. (The first module stays loaded: kernels made from it may still be there)
+  bool remake(ZProg* prog, const char* name, std::string& why) {
+    const KernelGone g = kernel_gone(*prog->text, name, !prog->from.empty());
+    if (g == KernelGone::OldFiles)
+      why = "the kernel files" + (kernel_dir.empty() ? std::string() : " in " + kernel_dir) +
+            " have no such kernel: they are older than this program (copy both from the same release)";
+    if (g != KernelGone::Recompile) return false;
+    const std::filesystem::path file = prog->from, bad = kcache_set_aside(file);
+    prog->from.clear();
+    LOG_WRN("inferzero: the cached kernel file %s has no kernel %s: %s, compiled again\n", file.string().c_str(), name,
+            bad.empty() ? "removed" : ("kept as " + bad.filename().string()).c_str());
+    try {
+      ZProg* q = build(*prog->text, prog->opts, true, true, true);
+      prog->m = q->m, prog->bin_bytes = q->bin_bytes, prog->dep = std::move(q->dep);
+      delete q;
+    } catch (const std::exception& e) {
+      why = std::string("compiled again: ") + e.what();
+      return false;
+    }
+    return true;
+  }
   cl_kernel kernel(cl_program prog0, const char* name) {
     // (ARC_GRF's per-kernel list: this kernel from its program built again at the register file named, and the
     //  program's own build kept as k->alt, zrt::grf_spec)
@@ -3607,15 +3737,19 @@ struct ClRt {
     ZKernel* k = new ZKernel{};
     k->name = name;
     k->opts = prog->opts;
-    if (const auto it = prog->dep.find(name); it != prog->dep.end()) k->dep = it->second;
     ze_kernel_desc_t kd{ZE_STYPE_KERNEL_DESC, nullptr, 0, name};
-    const ze_result_t r = zeKernelCreate(prog->m, &kd, &k->k);
+    ze_result_t r = zeKernelCreate(prog->m, &kd, &k->k);
+    std::string why;
+    if (r == ZE_RESULT_ERROR_INVALID_KERNEL_NAME && remake(prog, name, why))
+      r = zeKernelCreate(prog->m, &kd, &k->k);
     if (r != ZE_RESULT_SUCCESS) {
       delete k;
-      if (soft_fail) throw std::runtime_error(std::string("zeKernelCreate failed: ") + name);
-      zlog::eprintf("zeKernelCreate(%s) failed 0x%x\n", name, r);
+      if (!why.empty()) why = ": " + why;
+      if (soft_fail) throw std::runtime_error(std::string("zeKernelCreate failed: ") + name + why);
+      zlog::eprintf("zeKernelCreate(%s) failed 0x%x%s\n", name, r, why.c_str());
       exit(1);
     }
+    if (const auto it = prog->dep.find(name); it != prog->dep.end()) k->dep = it->second;
     if (grf_want) {
       if (zeKernelCreate(prog0->m, &kd, &k->alt) != ZE_RESULT_SUCCESS) k->alt = nullptr;
       if (k->alt && prog0->indirect) zeKernelSetIndirectAccess(k->alt, 7);

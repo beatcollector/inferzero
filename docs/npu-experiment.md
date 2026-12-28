@@ -42,7 +42,7 @@ before and after the NPU round; results in `bench/results/npu-2026-10-25.jsonl`)
 - Off: logits bit-identical to the engine without the NPU code (27B and Qwen3.6 35B, prompt and generation).
 - On: bit-identical run to run; MTP and DFlash2 drafting give the same logits as plain decoding (with the NPU on
   both); the MTP block's prompt pass uses the NPU too. Generation is unchanged (it never uses the NPU).
-- Every model, measured on 2026-10-25 (`--npu force` where `--npu on` leaves it off; KL vs the f32 reference;
+- (Gemma 4's rows below are of its code before 2026-12-26, which is taken out.) Every model, measured on 2026-10-25 (`--npu force` where `--npu on` leaves it off; KL vs the f32 reference;
   4K prompts, off / NPU alternated; the NPU's results bit-identical run to run on each):
 
   | Model | Prompt tok/s off -> NPU | KL off -> NPU | `--npu on` |
@@ -55,7 +55,7 @@ before and after the NPU round; results in `bench/results/npu-2026-10-25.jsonl`)
   | Gemma 4 26B-A4B (its dense MLP) | 253-268 -> 230-250 | 0.0101 -> 0.0054 (20 tokens) | off |
   | Qwen3.8 Flash Next | not measured: its expert file did not fit on the full C: drive | | off |
 
-  Gemma 4 runs its NPU shares in f16 (gate / up and down: 27 % of the columns, 40 % with the two-pass int8 GPU
+  Gemma 4 (its code is out since 2026-12-26) ran its NPU shares in f16 (gate / up and down: 27 % of the columns, 40 % with the two-pass int8 GPU
   matmuls of the 12B / 26B); Flash Next's attn_qkv share takes the mixer's output as its input.
 - Not worth it on models whose W8 weights stay resident on the GPU, measured earlier: Qwen3.5 4B +2 % (noise), 9B +4-6 % with
   KL 0.008-0.013 (over the 0.01 the NPU shares were held to; the general limit is 0.015), Qwen3.6 35B-A3B +0.5 %
@@ -105,7 +105,7 @@ go the same way with f16 inputs and outputs.
   `ZE_RESULT_ERROR_INVALID_NATIVE_BINARY` otherwise; external memory import with stype `0x00020037`; arguments by
   name; start / wait; teardown).
 - `engine_npu.h`: the engine's part (inside `class Engine`), hooks in `engine.h` (init, setup, teardown),
-  `engine_qwen.h` (`layer_ffn`, Gemma 4's too, and `layer_gdn`).
+  `engine_qwen.h` (`layer_ffn` and `layer_gdn`).
 
 What the NPU compiler does with a graph, measured (27B FFN up shape, 4096 rows):
 

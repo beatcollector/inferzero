@@ -10,16 +10,25 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $rows = New-Object System.Collections.ArrayList
 $seen = @{}
 function Add-Row([string]$file, [string]$k) { if (-not $seen.ContainsKey("$file|$k")) { $seen["$file|$k"] = $true; [void]$rows.Add(@($file, $k)) } }
+# (attributes may stand between __kernel and void, and void on the next line)
+$kdef = '__kernel\s+(?:__attribute__\(\(.*?\)\)\s+)*void\s+(\w+)'
 foreach ($f in Get-ChildItem zero\kernels\*.cl) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '^\s*__kernel\s+void\s+(\w+)' -Encoding UTF8) { Add-Row $f.Name $m.Matches[0].Groups[1].Value }
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), ('(?m)^[ \t]*' + $kdef))) {
+    Add-Row $f.Name $m.Groups[1].Value
+  }
 }
 foreach ($f in Get-ChildItem zero -Recurse -Filter *.h) {
-  foreach ($m in Select-String -Path $f.FullName -Pattern '__kernel\s+void\s+(\w+)' -Encoding UTF8) { Add-Row ($f.Name + " (inline)") $m.Matches[0].Groups[1].Value }
+  foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $kdef)) {
+    Add-Row ($f.Name + " (inline)") $m.Groups[1].Value
+  }
 }
 # destination rules: (file regex, kernel regex) -> turn | destination | checked by
 $rules = @(
   @('^gemm\.cl$', '.', 'Phase 1 wraps; Phase 2 (27B pilot)', 'dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms', 'golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors'),
   @('^gemm_x8\.cl$', '.', 'Phase 2 (8-lane XMX: the 140T, Alchemist)', '`tile_xmx8` strategy', 'contributors (140T, A770), gemm_check'),
+  @('^gemm_w8x\.cl$', '.', 'Phase 2 (8-lane XMX: Alchemist, the 140T)',
+    '`tile_xmx8` strategy, the wide tile (`zero/gemm/strategies/w8_wide.h`, `ARC_GEMM_W8X`)',
+    'its start check against `gemm` (DP4a)'),
   @('^gemm_x16\.cl$', '.', 'Phase 2', '`tile_f16` (or deleted if it never beats int8); `act_half` its prologue', 'contributors (140T)'),
   @('^gemm_xw8?\.cl$', '.', 'Phase 2 (discrete / 140T)', '`wide_h8r` strategy', 'contributors (B-series, 140T, A770), xw_peak'),
   @('^h8\.cl$|^rot\.cl$', '.', 'Phase 2 (the 4B / 9B take H8 on the iGPU; the 27B does not)', 'the H8 rotation as the GEMM prologue (activations) and the weight loader (weights)', 'golden 4B / 9B, gemm_check'),
@@ -36,6 +45,8 @@ $rules = @(
     'ExpertTiles strategy, the experts with one scale a column and a token', 'KL against f32 (prompt), the B580'),
   @('^moe\.cl$', '^moe_(gateup|down)$', 'item 7', 'deleted once no supported model uses GSQ legacy (owner: the 35B 2-bit GSQ file)', 'golden with a GSQ file'),
   @('^moe\.cl$', '.', 'item 7', 'ExpertTiles prologue / epilogue: routing, scan, scatter, combine (every MoE model and the TP shards use them)', 'golden 35B / Inkling, test_route'),
+  @('^ops\.cl$', '^lg_', 'Phase 2', 'stays: a sampled token''s logits compacted on the GPU (`engine_compact.h`)',
+    '`runz --sample-check`'),
   @('^ops\.cl$', '^wh_', 'Phase 3: encoders', 'stays Whisper''s; moves to the encoder''s file (names table)', 'contributor with Whisper'),
   @('^ops\.cl$', '^(gdn_|conv_state)', 'Phase 2', 'the DeltaNet chain (its own kernels, prologue / epilogue around them)', 'golden'),
   @('^ops\.cl$', '.', 'Phase 2', 'GEMM prologue / epilogue (norm, quantization, rotation)', 'golden, gemm_check fused forms'),
@@ -47,9 +58,12 @@ $rules = @(
   @('^attn_x\.cl$|^attn_fx(16|q)?\.cl$', '.', 'Phase 2 (discrete)',
     'attention on XMX, stays its own kernel', 'contributors, golden at depth'),
   @('^ops_attn_g\.cl$', '^(rope_table|softcap_rows)$', 'Phase 2 (shared by every model)', 'a prologue / epilogue (RoPE table, the head''s softcap)', 'golden'),
-  @('^ops_attn_g\.cl$', '.', 'Phase 3: Gemma 4 (and Spark-X re-checked then)', 'Gemma''s attention, stays its own kernel; norms and PLE as prologue / epilogue', 'contributor with Gemma 4, tiny Gemma 4 model'),
+  @('^ops_attn_g\.cl$', '.', 'done (zero/gemm/strategies/attn_float.h)',
+    'the shared float attention''s kernels (Glimmer, Qwen3 dense, Nemotron-H); norms as prologue / epilogue',
+    'golden of those models'),
   @('^ops_vit\.cl$', '^vit_gemm_f16$', 'Phase 3: encoders', '`f16_encoder` strategy', 'contributor with vision models'),
-  @('^ops_vit\.cl$', '.', 'Phase 3: encoders', 'stays the vision / audio tower''s own kernel (`vit_*`, Gemma 4 vision `g4v_*`, Gemma 4 audio `a4_*`)', 'contributor with vision / audio models'),
+  @('^ops_vit\.cl$', '.', 'Phase 3: encoders', 'stays the vision / audio tower''s own kernel (`vit_*`)',
+    'contributor with vision / audio models'),
   @('^whisper\.cl$', '.', 'Phase 3: encoders', 'stays Whisper''s own kernel (its GEMM: `f16_encoder`)', 'contributor with Whisper'),
   @('^asr\.cl$', '.', 'Phase 3: encoders', 'stays Qwen3-ASR''s own kernel', 'contributor with Qwen3-ASR'),
   # (Qwen4-35B-A3B, Phase 2's pilot since 2026-12-04, has Flash Next's blocks: their turn is the pilot's,
@@ -78,7 +92,6 @@ $hostPaths = @(
   @('engine_xcpu.h (CPU)', 'xcpu_run', 'item 7', 'ExpertTiles'' `cpu_experts` strategy: the experts the GPU cache misses, computed by the CPU (`ARC_XCPU`)', 'golden 35B with `ARC_XCPU=1`, gemm_check experts'),
   @('engine_npu.h (NPU)', 'npu_rows', 'Phase 2 (the 27B''s `mtl-npu` setup)', 'the `npu` strategy: a dense product''s rows on the Meteor Lake NPU', 'laptop (Meteor Lake NPU), golden with the NPU on'),
   @('engine_npu.h (NPU)', 'npu_qkv_start', 'Phase 2 (the 27B''s `mtl-npu` setup)', 'the `npu` strategy for q / k / v, overlapped with the GPU', 'laptop (Meteor Lake NPU), golden with the NPU on'),
-  @('engine_npu.h (NPU)', 'npu_gemma_ffn', 'Phase 3: Gemma 4', 'the `npu` strategy for Gemma 4''s FFN', 'laptop (Meteor Lake NPU), golden Gemma 4 with the NPU on'),
   @('whisper_npu.h (NPU)', 'WhisperNpuEncoder', 'Phase 3: encoders', 'stays Whisper''s encoder graphs on the NPU (`transcribez --device npu`)', 'laptop (Meteor Lake NPU), Whisper''s transcript against the GPU''s')
 )
 $sb = New-Object Text.StringBuilder

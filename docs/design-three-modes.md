@@ -39,7 +39,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
   default), one scale a row (the other Qwen models), rotated or not, f16 (Qwen4's mode 1, Nemotron-H, Qwen3 dense).
 - **No mode costs a feature.** A cache in f16 cannot be saved or batched outside Qwen4 and Flash Next yet: no saved
   conversations, no kept system prompt, no parallel ones. So mode 1 keeps the model's int8 cache wherever that passes
-  98 %, also with `--precise-f16`, and says so at load. f16 there comes after its states can be saved and batched, over
+  98 %, also with `--mode precise`, and says so at load. f16 there comes after its states can be saved and batched, over
   the path of `--attn-f32`, not a second one.
 - Speech models keep their own limit (0.01) and have no modes; nor do the image and audio encoders.
 
@@ -50,21 +50,21 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Model | 2, the default | 0, fast | 1, precise (98 %) |
 |---|---|---|---|
 | Qwen4 | as today: int8 cache, the fastest inside the limits; today's mode 1 (f16 cache) is a slower candidate | as today | new: a stricter form, 98 % on both texts; first which part costs it |
-| Flash Next | mode 1 until the int8 cache's KL is measured on code too (prose passes, section 4) | as today | as today |
-| Nanbeige | H8 wide with q and K rotated; the parts on H8 chosen by speed per card (being measured) | the same, all of it on H8 | H8 on gate and up only or no H8, q and K rotated; f16 cache if prose still misses 98 % |
-| Qwen3.6 35B | measure: experts with one scale a column and a token, with or without the 4-bit residual | the same without the residual | today's form if it reads 98 %, else two passes |
+| Flash Next | int8 cache, since 2026-12-27 (prose and code inside the limits, section 4) | as today | as today: f16 cache |
+| Nanbeige | H8 wide with q and K rotated, on every GPU kind whose dense models have H8 | the same: without the rotation it is no faster | two passes, q and K rotated, no H8; a one-pass form in its place once a card reads 98 % with it on both texts |
+| Qwen3.6 35B | since 2026-12-26 its larger dense products in H8 (KL 0.0108 / 0.0099, 97.6 / 97.4 %, code / prose, an A770); its experts on one scale a column gained no speed there | the same: no faster form yet | today's form until two passes are measured: it reads 97.2 / 97.3 %, short of 98 % |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
 | Nemotron-H | measure: both passes in one launch, one scale with the residual | one int8 pass, its speed to be measured | today's form |
 | NemoChonk | one int8 pass, its fast mode of before (KL 0.0027 / 0.0029, 99.0 / 98.9 %) | the same | the same; the two passes by `ARC_FN_Q2=1` only |
 | Inkling 2 | today's form (97.8-98.5 %) | new: the one-scale tile for its experts | today's form where it reads 98 %, else no H8 |
 | Qwen3 dense (text) | measure: one int8 pass (72 tokens: KL 0.0064 prompt, 0.0093 decode; a 2K prompt 901 -> 1,376 tok/s) | the same | today's form (two passes) |
-| Spark-X | with its merge, from its own measurements | the same | the same |
-| Glimmer, Gemma 4, DeepSeek | today's form | after the ones above | today's form |
+| Spark-X | measure: H8 on all, with q and K rotated (`ARC_KV_V8R=2`) and without | the fastest of the forms measured | measure: H8 on gate and up only (`ARC_H8_PARTS=2`), the head on one pass and on two (`ARC_HEAD_Q2=1`), no H8 |
+| Glimmer, DeepSeek | today's form | after the ones above | today's form |
 
 What is known of the rows:
 - **One scale a column and a token** (`ARC_MOE_ONE`) runs in Qwen4 only. There, with its large dense products in two
   planes, a B580's 4K prompt went 1,650 -> 2,860 tok/s in the default mode. The kernels take any model's experts of 512
-  rows; Inkling 2, Gemma 4 and Flash Next's 768 rows are refused today.
+  rows; Inkling 2 and Flash Next's 768 rows are refused today.
 - **Nemotron-H on a single int8 pass** reads KL 0.0405 and 92.2 % on 480 tokens of code: dropped then, mode 0's
   candidate now. For mode 2 its two passes have to get cheaper, not fewer. int8 attention
   alone gave 0.0056-0.0099 and 96.9-98.9 %, for 1-3 % more prompt speed.
@@ -88,26 +88,100 @@ positions (the top token without near-ties; "sim": the CPU reference with that r
 
 | Form | Prose | Code | Where | Mode |
 |---|---|---|---|---|
-| H8 wide, q and K not rotated (the form of before) | 0.0154, 96.0 % (sim) | 0.0209, 97.0 % | A770 | 0 if faster than the next row |
-| H8 wide, q and K rotated | 0.0114, 96.7 % | 0.0114, 97.8 % | A770 | speed being measured |
-| ... without the FFN's down product | 0.0096, 96.8 % | 0.0083, 98.0 % | A770 | speed being measured |
-| ... on gate and up only | 0.0067, 97.4 % | 0.0069, 98.1 % | A770 | speed being measured |
-| ... with a scale per 256 values, weights and activations | 0.0066, 97.5 % (sim) | - | - | 2's candidate; on the wide tile not built |
-| ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none: a scale per 256 gives as much, cheaper |
-| ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's candidate (`ARC_H8_W2=2`, Qwen4's only today) |
+| H8 wide, q and K not rotated (`ARC_KV_V8R=0`) | 0.0154, 96.0 % (sim) | 0.0209, 97.0 %; B580 0.0158, 97.0 % | A770 | none: no faster than the next row (below) |
+| H8 wide, q and K rotated | 0.0114, 96.7 % | 0.0114, 97.8 % | A770 | **2**, and 0 |
+| the same | 0.0107, 97.2 % | 0.0130, 97.3 % | B580 | **2**, and 0 |
+| ... without the FFN's down product (`ARC_H8_PARTS=1`) | 0.0096, 96.8 % | 0.0083, 98.0 % | both, the same | none: prose misses 98 %, no better there than all in H8, and slower |
+| ... on gate and up only (`ARC_H8_PARTS=2`) | 0.0067, 97.4 % | 0.0069, 98.1 % | both, the same | none alone: prose misses 98 % |
+| ... on gate and up only, the head on two passes (`ARC_HEAD_Q2=1` too) | 0.0060, 98.3 % (sim) | 0.0068, 98.9 % (sim) | - | 1's candidate, once a card reads 98 % |
+| ... with a scale per 256 values, weights and activations (the narrow tile, `ARC_H8_SB=1`) | 0.0112, 96.5 % (sim 0.0066, 97.5 %) | 0.0096, 98.4 % | A770 | none: the card does not give what was simulated |
+| ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none |
+| ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's next candidate (`ARC_H8_W2=2`, Qwen4's only today) |
 | ... with exact activations | 0.0085, 96.9 % (sim) | - | - | none: less gained than by the weights |
-| No H8, q and K rotated | - | 0.0066, 98.3 % | A770 | 1's candidate (its prompts about a third as fast there) |
+| No H8, q and K rotated (`ARC_H8=0 ARC_140T=0`) | 0.0059, 97.8 % (sim) | 0.0066, 98.3 % | both, the same | none: prose misses 98 % |
+| No H8, q and K rotated, the head on two passes | 0.0048, 98.4 % (sim) | - | - | 1's candidate, slower than the ones with H8 |
+| No H8, two passes, q and K not rotated (`ARC_NB_Q2=1`) | 480: 0.0091, 99.4 % | 0.0078, 98.7 % | both | **1** with q and K rotated, a form not read on its own yet |
+| No H8, float attention (`ARC_NB_FLOAT=1`) | 480: 0.0067, 97.2 % | 0.0086, 97.9 % | A770 | none: f16 cache, misses 98 % |
+| No H8, two passes and float attention | 480: 0.0002, 100 % | 0.0001, 100 % | both | none: f16 cache; the most exact |
+
+Their prompts of 4,096 tokens, tok/s, the forms in turns there and back (2026-12-25), the second and third pass of each
+run; q and K rotated but in the first row. Generation is the same in all of them, 50.4-51.3 tok/s on the A770 and
+44.3-44.7 on the B580 (43.1 in one of the two runs without H8):
+
+| Form | A770 | B580 | Mode |
+|---|---|---|---|
+| H8 wide, q and K not rotated | 4,340-4,382 | 3,948 | none: as fast as the next row, less exact |
+| H8 wide | 4,351-4,378 | 3,941 | **2**, and 0 |
+| ... without the FFN's down product | 2,953-2,964 | 3,058-3,062 | none |
+| ... on gate and up only | 2,112-2,118 | 2,424-2,426 | none |
+| No H8, one pass | 1,432-1,440 (a run of its own) | 1,822-1,834 | none |
+
+Two passes have no speed of their own yet; they are slower than the last row. Measured cards: a B580 and an A770 only.
+The other B-series cards, the Arc 140V, 140T and B390 take the same table unmeasured. A GPU whose dense models run
+without H8 (the 125H's and the 245K's iGPUs) runs mode 2 as "No H8, q and K rotated" above.
 
 Qwen4 UD-IQ4_XS at 2,048 positions; the speeds are 4K code prompts of 2026-12-24, tok/s:
 
 | Form | Prose | Code | Where | Prompt | Mode |
 |---|---|---|---|---|---|
-| int8 cache, four scales a row (the default) | 0.0113, 97.0 % | 0.0154, 96.7 % | A770 | 1,296-1,301 | 2 |
-| int8 cache, one scale, q and K rotated (`ARC_KV_QK8R`, a branch) | 0.0116, 96.7 % | 0.0151, 97.5 % | A770 | being measured | 2's candidate |
+| int8 cache, four scales a row (the default until 2026-12-27) | 0.0113, 97.0 % | 0.0154, 96.7 % | A770 | 1,296-1,301 | 2 without XMX |
+| int8 cache, one scale, q and K rotated (`ARC_KV_V8R=2`) | 0.0116, 96.7 % | 0.0151, 97.5 % | A770 | - | none: V rotated too is as fast and closer |
+| int8 cache, one scale, q, K and V rotated (`ARC_KV_V8R=3`) | 0.0108, 97.0 % | 0.0145, 97.2 % | A770 | 1,323-1,324 (the four scales 1,307) | 2, the default with XMX |
+| four scales, the same day | 0.0113, 97.0 % | 0.0154, 96.7 % | A770 | 1,307 | 2 without XMX |
+| int8 cache, one scale, q, K and V rotated | 0.0120, 96.9 % | 0.0150, 97.2 % | B580 | 3,062-3,072 | 2, the default with XMX |
+| four scales, the same day | 0.0116, 97.2 % | 0.0148, 97.3 % | B580 | 2,906-2,917 | 2 without XMX |
 | f16 cache (`ARC_FN_PRECISE=1`), accuracy of 2026-12-23 | 0.0066, 98.4 % | 0.0111, 97.0 % | A770 | 1,123-1,126 | 2's candidate; 1 until a stricter one |
 | f16 cache, the same | 0.0069, 98.1 % | 0.0119, 97.1 % | B580 | 2,714-2,723 (the default 2,862-2,864) | the same |
 | fast | 0.0215, 94.8 % | 0.0278, 95.2 % | A770 | - | 0 |
 | fast, q and K rotated | 0.0228, 93.6 % | - | A770 | - | none: less exact, no faster there |
+
+Three dense and MoE models in today's form at 480 and 2,048 positions, prose and code, on a B580 and an A770 (the
+lowest and highest reading; the top token without near-ties):
+
+| Model | KL | Same top token | Mode |
+|---|---|---|---|
+| Qwen3.8 27B GSQ IQ3_S | 0.0009-0.0013 | 99.4-100 % | 1 and 2 |
+| Qwen3.5 9B UD-Q4_K_XL | 0.0017-0.0027 | 98.9-99.8 % | 1 and 2 |
+| Qwen3.6 35B UD-IQ4_XS, prose | 0.0049-0.0077 | 97.1-98.2 % | 2 |
+| ... code | 0.0074-0.0135 | 96.2-97.2 % | 2; code at 480 positions is its lowest |
+
+The Arc 140T / 130T and the 80 Q4_K up projections of Qwen4 UD-IQ2_XXS's mixers (2026-12-26), which load there as Q8_0
+since f32 rows lost that GPU (#127). Precise mode with the 140T's defaults, run on an A770. "Forced": against the f32
+reference made to take that run's own expert choices, which leaves the values' error alone:
+
+| The 80 matrices | Code, 2,048 | Code, 480 | Expert choices that differ, 480 | Forced, 480 |
+|---|---|---|---|---|
+| the file's exact steps (Q4S rows; what other cards load) | 0.00503, 98.2 % | 0.00438, 98.9 % | 36 of 19,200 | 0.00000, 100 % |
+| Q8_0, the scale from a block's largest value (the 140T's form) | 0.00933, 97.7 % | 0.01356, 96.2 % | 1,150 | 0.00015, 100 % |
+| Q8_0, the scale fitted to the block's steps | 0.00933, 97.2 % | 0.01301, 94.4 % | 766 | 0.00008, 100 % |
+
+The fitted scales were dropped: the matrices' rounding error falls from 0.67 to 0.30 % (rms) and the plain KL stays. What
+the rounding costs comes through the experts it changes, most of them close calls (the router's gap 0.003 at the median,
+0.15 at most). They count under the 98 % rule like any other difference: the reader gets another text.
+
+The defaults of the Arc 140V / 130V, on a B580 taken as a 140V, not a 140V (2026-12-26): Qwen4 UD-IQ4_XS, 512 positions
+of the model's own answers to two long code prompts, token by token:
+
+| Mode | Python answer | C++ answer |
+|---|---|---|
+| precise | 0.00032, 100 % | 0.00249, 99.4 % |
+| balanced | 0.00071, 100 % | 0.00537, 97.8 % |
+| fast | 0.00080, 99.8 % | 0.00982, 97.2 % |
+
+Qwen3.6 35B UD-IQ4_XS at 2,048 positions on a 245K's iGPU (DP4a, 2026-12-26), the speeds a 4,096-token prompt's, tok/s:
+
+| Form | Prose | Code | Prompt | Mode |
+|---|---|---|---|---|
+| its own (the default) | 0.00703, 97.3 % | 0.01349, 97.2 % | 571 / 587 | 2 |
+| the experts with one scale a column (`ARC_MOE_ONE=1`) | 0.01038, 97.5 % | 0.01576, 96.5 % | 643 / 637 | 0's candidate: over the limit of 1 and 2 on code |
+
+Switches tried on the 245K's iGPU with Qwen4 UD-IQ2_XXS in fast mode (2026-12-26), all off there. No gain seen:
+`ARC_GEMV_ROWS=2` and `ARC_GV_SGNPOP` (on Qwen3.5 9B, disturbed runs), `ARC_ROPE_TAB`, `ARC_W8_FAST=3`,
+`ARC_GDN_SPEC_FUSE`, `ARC_HC_DEC=2` / `3`, `ARC_HC_CNORM_ILP` (the prompt 366 -> 367 tok/s, generation 18.0-18.4 ->
+19.0-19.1). Slower: `ARC_MT_STACK` (generation 27.2-27.5 -> 25.8-26.6 tok/s), `ARC_MOE_RL_GU_S=2` with
+`ARC_MOE_RL_DN_S=2` (26.1-27.0 -> 10.6-15.1 tok/s). In balanced and precise, `ARC_MOE_Q2_DOWN=2` at 1,024 tokens (the
+shorter chunks, which keep two-pass experts): no gain, the best passes 119.6 / 119.0 -> 118.8 / 118.9 and 116.2 / 109.4
+-> 116.9 / 116.4 tok/s; its KL was not measured.
 
 Flash Next GSQ-RCO IQ3_S, the real model on an A770 (lact-lab, #308, 2026.12.25.01): prose only, the 256 positions
 3,328-3,583 against the f32 reference, KL and the same top token without near-ties, over the prompt and token by token.
@@ -115,13 +189,22 @@ The prompt speeds are 3,584 tokens on two A770s split by layers, tok/s, one pass
 
 | Form | Prompt | Token by token | Prompt speed | Mode |
 |---|---|---|---|---|
-| f16 cache (`ARC_FN_PRECISE=1`, the default) | 0.0030, 100 % | 0.0029, 100 % | 93.0-93.2 | 1 |
+| f16 cache (`ARC_FN_PRECISE=1`) | 0.0030, 100 % | 0.0029, 100 % | 93.0-93.2 | 1 |
 | ... with `ARC_FN_QWEN4=1` | 0.0028, 99.1 % | 0.0030, 99.6 % | 97.1-98.1 | 1's candidate |
-| int8 cache (`ARC_FN_PRECISE=2`) | 0.0049, 98.7 % | 0.0047, 99.1 % | 98.0-98.2 | 2, the default once code passes too |
+| int8 cache (`ARC_FN_PRECISE=2`) | 0.0049, 98.7 % | 0.0047, 99.1 % | 98.0-98.2 | 2, the default |
 | ... with `ARC_FN_QWEN4=1` | 0.0055, 98.7 % | 0.0059, 97.8 % | 101.5-101.8 | 2's candidate |
 | fast (`ARC_FN_PRECISE=0`) | 0.0089, 97.0 % | 0.0074, 97.8 % | 109.9-110.1 | 0 |
 | ... with `ARC_FN_QWEN4=1` | 0.0133, 96.5 % | 0.0104, 97.0 % | 112.4-113.3 | off: about 2 % faster for half again the KL |
 | ... with `ARC_FN_QWEN4=1 ARC_H8_DENSE=0` | 0.0089, 97.0 % | 0.0074, 97.8 % | 110.1-110.9 | 0's candidate |
+
+Its own code (lact-lab, #308, main 09e0a822): 512 tokens of Python it wrote after a 3,490-token prompt with three source
+files, the answer's positions against the f32 reference. KL (the worst position) and the same top token without
+near-ties, 501 of the 512:
+
+| Form | Prompt | Token by token |
+|---|---|---|
+| f16 cache (`ARC_FN_PRECISE=1`) | 0.00036 (0.0209), 100 % | 0.00036 (0.0199), 100 % |
+| int8 cache (`ARC_FN_PRECISE=2`) | 0.00049 (0.0109), 100 % | 0.00049 (0.0105), 100 % |
 
 So `ARC_H8_DENSE` stays off for Flash Next: with it the worst position of the prompt reads 0.287 instead of 0.062, and
 without it every number is the plain fast mode's again.
@@ -150,15 +233,16 @@ stay off; `ARC_MTP_VOCAB=65536` is not settled (27.6 against 27.3 / 28.8 tok/s d
 - **One table** beside the accuracy classes (`zero/gemm/accuracy.h`): model kind and mode -> the KV format, the passes,
   H8's parts, the experts' form. `fn_mode()` answers for every model, and the plans (`plan_dense`, `plan_experts`,
   `plan_attention`) read the table. No model checks in the route functions.
-- **The names stay**: `--fast`, `--precise-f16`, `ARC_FN_PRECISE=0 / 1 / 2`, the launchers' and the web UI's choice.
+- **The names** (the user, 2026-12-25): `--mode fast` / `precise` / `balanced`, `ARC_FN_PRECISE=0 / 1 / 2`, in the
+  launchers and the web UI too. The switches of before (`--fast`, `--precise-f16`, `--faster-precise`) are gone.
   Their texts lose "Qwen4 / Flash Next". No fourth mode.
-- **Unset is mode 2 on every model**, Flash Next excepted until its int8 cache is measured on code too. A model
+- **Unset is mode 2 on every model** (Flash Next since 2026-12-27). A model
   whose form of today is the only one has it under both 1 and 2.
 - **A mode that a model does not have yet** runs its nearest form and says so in one line at load.
 - **The accuracy class stays the floor of modes 1 and 2** (`accuracy_of()`): the table chooses above it. Mode 0 may go
   below it only by a row of the table with its measured KL in the ledger, never by a switch left unset. `test_accuracy`
   tries every model and mode.
-- **`--fast` holds for the whole process**: a model that gains a mode 0 takes it there. A CHANGELOG line each time.
+- **`--mode fast` holds for the whole process**: a model that gains a mode 0 takes it there. A CHANGELOG line each time.
 - **A mode is part of the context key and of a saved conversation's layout**, as Qwen4's is: a conversation saved in
   another mode is read again, not misread. A tag is added only where a model runs another mode than its default, so no
   context measured before is worked out again.

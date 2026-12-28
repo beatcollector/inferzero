@@ -1,5 +1,5 @@
 // The attention strategy's plan (zero/gemm/attn_plan.h, the prompt-attention tuning plan's step A) against the
-// expressions it replaced (engine_setup.h attn_hs / attn_tpw / qwen_ps / fa_gq, zero/xe2/engine_xe2.h attnx_wanted /
+// expressions it replaced (engine_setup.h attn_hs / attn_tpw / qwen_ps / fa_gq, zero/gemm/switches.h attnx_wanted /
 // attnfx_wanted / attnfx_defs / attnfx_init / xe2_fa_gq_cap / xe2_fx_qre, engine.h attn_decode_rows' switches; main
 // 88b8557d, copied below as they were): every GPU kind with its real hardware's traits; DPAS offered or not; an iGPU's
 // XMX checks passed or not; GQA ratios 1-16; the switches that override a default, each alone and a few together. Then
@@ -92,7 +92,7 @@ static Got before(const Hw& h, bool xmx, bool xmx_ok, int hpg, const Sw& s) {
   // attn_hs, attn_tpw
   g.hs = hpg % 4 == 0 && hpg / 4 <= 32 && ((hpg / 4) & (hpg / 4 - 1)) == 0 ? 4 : hs_for(hpg);
   g.tpw = 32 / (hpg / g.hs);
-  // qwen_ps (hd 256, not Gemma)
+  // qwen_ps (hd 256)
   {
     int pns = 0, phg = 0, ptt = 0, tpw = 0, from = 0;
     if (s.qwen_ps) {
@@ -368,6 +368,27 @@ int main() {
       }
     }
   }
+  // buf (2026-12-28): attn_q8's tile in two buffers with the K4 form on Xe-LPG only; buf=1 / buf=2 over the default
+  // anywhere; any other number is one buffer, with a note
+  for (const Hw& hw : hws) {
+    for (int hpg : {8, 4, 6}) {
+      gemm::AttnIn in;
+      in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.hpg = hpg, in.hd = 256, in.fx_hd = 256;
+      in.integrated = hw.igpu;
+      for (int v = 0; v <= 3; ++v) {
+        Sw s;
+        const std::string plan = v ? "buf=" + std::to_string(v) : "by default";
+        if (v) s.plan = plan.c_str();
+        std::string notes;
+        const gemm::AttnPlan p = gemm::plan_attention(in, env_of(s), &notes);
+        const bool two = v ? v == 2 : hw.id == 0x7D55 && p.hs >= 4;
+        const std::string text = gemm::attn_plan_text(p, gemm::AttnRoute::Q8);
+        check(p.buf2 == two && notes.empty() == (v != 3) && text.find(two ? "buf 2" : "buf 1") != std::string::npos,
+              std::string("buf on ") + hw.what + ", " + std::to_string(hpg) + " q heads a kv head, " +
+                  plan + ": " + text + " (notes: " + notes + ")");
+      }
+    }
+  }
   // attn_fa's gq on Linux (2026-12-07): 8 on the B-series with DPAS, every other kind and Windows as before; a gq set by
   // hand wins on either OS
   for (const Hw& hw : hws) {
@@ -421,13 +442,14 @@ int main() {
     }
     check(def == 1 && got[0] == 0 && got[1] == 1 && got[2] == 2,
           std::string("QSA's decode split, ") + hw.what + ": default " + std::to_string(def));
-    // (attn_fxq for the sparse masks' prompt chunks, 2026-12-16: off by default but for Qwen4 on the B-series, qfx=1
-    //  on, 0 off; any other value left out)
+    // (attn_fxq for the sparse masks' prompt chunks, 2026-12-16: off by default but for Qwen4 on the B-series, and on
+    //  Lunar and Panther Lake since 2026-12-26; qfx=1 on, 0 off; any other value left out)
     Sw f, g, h;
     f.plan = "qfx=1", g.plan = "qfx=2", h.plan = "qfx=0";
     gemm::AttnIn q4 = in;
     q4.qwen4 = true;
-    const bool bser = in.kind == gemm::Kind::Xe2HPG;
+    const bool bser =
+        in.kind == gemm::Kind::Xe2HPG || in.kind == gemm::Kind::Xe2LPG || in.kind == gemm::Kind::Xe3LPG;
     check(gemm::plan_attention(q4, env_of(Sw{})).qfx == bser && !gemm::plan_attention(q4, env_of(h)).qfx,
           std::string("attn_fxq by default for Qwen4, ") + hw.what + ": " + (bser ? "on" : "off"));
     std::string fnote, gnote;
@@ -528,8 +550,8 @@ int main() {
                                                             std::to_string(got));
   }
   // Inkling's prompt attention (2026-12-14): 3 q heads a sub-group by default on Xe-LPG, Alchemist and the B-series
-  // (2026-12-15), 1 on the others; gq=3 by hand with 256 registers where a register has 32 bytes, 128 on the 64-byte
-  // ones; a gq that doesn't divide is said
+  // (2026-12-15) and the iGPUs with XMX (2026-12-26), 1 on the others; gq=3 by hand with 256 registers where a
+  // register has 32 bytes, 128 on the 64-byte ones; a gq that doesn't divide is said
   for (const Hw& hw : hws) {
     gemm::AttnIn in;
     in.kind = gemm::kind_of(hw.id, hw.igpu, hw.xehpc, hw.sg8), in.dpas = true, in.integrated = hw.igpu;
@@ -543,7 +565,10 @@ int main() {
     const gemm::AttnPlan b = gemm::plan_attention(in, env_of(g3l));
     std::string notes;
     const gemm::AttnPlan c = gemm::plan_attention(in, env_of(g2), &notes);
-    const bool three = in.kind == gemm::Kind::XeLPG || in.kind == gemm::Kind::XeHPG || in.kind == gemm::Kind::Xe2HPG;
+    const bool lanes16 =
+        in.kind == gemm::Kind::Xe2HPG || in.kind == gemm::Kind::Xe2LPG || in.kind == gemm::Kind::Xe3LPG;
+    const bool lanes8 = in.kind == gemm::Kind::XeHPG || in.kind == gemm::Kind::XeLPGPlus;
+    const bool three = in.kind == gemm::Kind::XeLPG || lanes8 || lanes16;
     check(d.ink_gq == (three ? 3 : 1) && d.ink_grf256 == (three && !reg64) && a.ink_gq == 3 &&
               a.ink_grf256 == !reg64 && b.ink_gq == 3 && !b.ink_grf256 && c.ink_gq == 1 &&
               notes.find("gq=2 taken as 1") != std::string::npos,
@@ -562,7 +587,7 @@ int main() {
     //  others; tile=0 and rows by hand turn it off; one row a sub-group, 256 registers on the 32-byte ones at any gq)
     Sw t0, t1, t9;
     t0.plan = "tile=0", t1.plan = "gq=1,tile=1", t9.plan = "tile=9,rows=2";
-    const int tile = in.kind == gemm::Kind::Xe2HPG ? 2 : three ? 1 : 0;
+    const int tile = lanes16 ? 2 : three ? 1 : 0;
     const gemm::AttnPlan tz = gemm::plan_attention(in, env_of(t0));
     const gemm::AttnPlan ta = gemm::plan_attention(in, env_of(t1));
     notes.clear();
@@ -579,7 +604,7 @@ int main() {
     //  2026-12-22, ink_attn_x8 on its 8 lanes: its kind takes tile 3 wherever XMX is said)
     Sw t3, t2, x0;
     t3.plan = "tile=3", t2.plan = "tile=2", x0.xmx = "0";
-    const bool bs = in.kind == gemm::Kind::Xe2HPG || in.kind == gemm::Kind::XeHPG;
+    const bool bs = lanes16 || lanes8;
     std::string quiet;
     gemm::plan_attention(in, env_of(Sw{}), &quiet);
     gemm::AttnIn x16 = in;
@@ -597,7 +622,7 @@ int main() {
   // sized to the heads, whose prompt route is attn_q8 (attn_ps left out, set by hand said and dropped; the XMX forms
   // where asked for, never a kind's default); attn_q8's and the decode's values are those of 256-dim heads. Qwen3.5's
   // heads keep the
-  // fixed form, and Gemma 4, Inkling 2 and Qwen3 dense (their own preps) are never planned for the sized one. (A gate
+  // fixed form, and Inkling 2 and Qwen3 dense (their own preps) are never planned for the sized one. (A gate
   // of its own, 2026-12-19: also the sized prep, at 256 dims too)
   for (const Hw& hw : hws) {
     for (int hpg : {1, 2, 4, 8, 16}) {
@@ -667,13 +692,25 @@ int main() {
                     (ps ? notes.find("route ps left out") != std::string::npos : notes.empty()),
                 std::string("the sized prep with ARC_ATTN_PLAN=") + r + ", " + at + " (notes: " + notes + ")");
         }
-        gemm::AttnIn gem = g128, ink = g128, q3 = g128, q4 = g128;
-        gem.gemma = true, ink.inkling = true, q3.qwen3 = true, q4.qwen4 = true;
-        check(gemm::plan_attention(gem, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&
-                  gemm::plan_attention(ink, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&
+        // (Nanbeige4.3, fx_sized: attn_fx the kind's default at 128 dims, as at 256; off by hand as elsewhere)
+        {
+          gemm::AttnIn nb = norm;
+          nb.hd = 128, nb.fx_hd = 128, nb.gate = gemm::AttnGate::None, nb.fx_sized = true;
+          const gemm::AttnPlan p = gemm::plan_attention(nb, env_of(Sw{}));
+          Sw s;
+          s.plan = "q8";
+          const gemm::AttnPlan off = gemm::plan_attention(nb, env_of(s));
+          check(p.prep == gemm::AttnPrep::Sized && p.fx == q.fx && p.fx_kind == q.fx_kind && p.fx_nt == q.fx_nt &&
+                    p.fx_nh == q.fx_nh && p.q8x == 0 && !p.q8x_kind && !p.qfx && p.ps_pns == 0 && off.fx == 0 &&
+                    gemm::attn_prompt_route(p, 512, 20000, true, false) == gemm::AttnRoute::Fx,
+                "Nanbeige's attn_fx by the kind, " + at);
+        }
+        gemm::AttnIn ink = g128, q3 = g128, q4 = g128;
+        ink.inkling = true, q3.qwen3 = true, q4.qwen4 = true;
+        check(gemm::plan_attention(ink, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&
                   gemm::plan_attention(q3, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&
                   !gemm::plan_attention(q4, env_of(Sw{})).qfx,
-              "Gemma 4, Inkling 2 and Qwen3 dense not planned for the sized prep, " + at);
+              "Inkling 2 and Qwen3 dense not planned for the sized prep, " + at);
       }
     }
   }

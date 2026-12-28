@@ -26,7 +26,7 @@ class VisionPixtral : public ImageGridEncoder {
 
   VisionPixtral(const std::string& path, Engine& eng)
       : ImageGridEncoder(path, eng, {"the vision encoder (NemoChonk)", "vit_gemm", "vit_attn", "vit_ln",
-                                     "vit_bias_act", "vit_add", 1, false, true, true}) {
+                                     "vit_bias_act", "vit_add", 1, true, true}) {
     if (!usable(f_)) throw std::runtime_error("mmproj: this Pixtral vision projector's shape is not supported");
     n_embd = (int)f_.get_int("clip.vision.embedding_length", 0);
     n_ff = (int)f_.get_int("clip.vision.feed_forward_length", 0);
@@ -145,9 +145,9 @@ class VisionPixtral : public ImageGridEncoder {
     CL_CHECK(clEnqueueWriteBuffer(q, bin_, CL_FALSE, 0, P.size() * 4, P.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueWriteBuffer(q, bpos_, CL_FALSE, 0, pos.size() * 4, pos.data(), 0, nullptr, nullptr));
     gemm(bin_, K0, patch_w_, o_, E, 0, false, Mp, N);
-    rms(o_, pre_w_, -FLT_MAX, FLT_MAX, x_, N);
+    rms(o_, pre_w_, x_, N);
     run_layers(Mp, N, {{0, N}}, 4);
-    rms(x_, post_w_, -FLT_MAX, FLT_MAX, hn_, N);
+    rms(x_, post_w_, hn_, N);
     // each group's 4 rows side by side are one token's input
     const int Mq = (cells + 15) / 16 * 16;
     gemm(hn_, kMerge * kMerge * E, merge_, h_, merge_.N, 0, false, Mq, cells);

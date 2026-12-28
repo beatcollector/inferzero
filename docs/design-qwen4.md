@@ -1,5 +1,8 @@
 # Design: Qwen4-35B-A3B, on the shared layer, before the 27B pilot
 
+`zero/xe2/` in the text below is gone since 2026-12-26: its files are `zero/gemm/switches.h`,
+`zero/gemm/strategies/h8_wide.h`, `zero/gemm/strategies/expert_x.h` and `zero/cpu/`.
+
 Written 2026-12-04, the day the model came out, before any code. The user, the same day: "qwen4 is here! the 35B: do
 research on it, prepare for implementation; make it before 27B; make sure to implement on shared design".
 

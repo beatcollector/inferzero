@@ -1,6 +1,7 @@
 # Design: one shared GEMM layer for every model
 
-Status: draft for the user's review (2026-11-24). Nothing is built yet.
+Status: written as a draft on 2026-11-24, built since in `zero/gemm/` (what is where: AGENTS.md's map). The text keeps the
+plan as it was; a part that was dropped says so.
 
 ## 1. Why
 
@@ -158,7 +159,7 @@ Each strategy says:
 | `gemv_mt` | `gemv_mt`, `gemv_mt_v` | T 2-8 |
 | `tile_dp4a` | gemm.cl `gemm` (+ `-DMOE_TILES`) | prompts without XMX (the 125H); also the reference |
 | `tile_xmx16` | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | Xe2 prompts |
-| `tile_xmx8` | gemm_x8.cl | 140T, Alchemist |
+| `tile_xmx8` | gemm_x8.cl; gemm_w8x.cl (wide, `ARC_GEMM_W8X`) | 140T, Alchemist |
 | `wide_h8r` | gemm_xw.cl / gemm_xw8.cl, with H8R weights | discrete prompt GEMMs |
 | `wide_blk` | none yet (below) | XMX prompt GEMMs on the file's own weights: experts, and models H8 doesn't fit |
 | `tile_f16` | gemm_x16.cl (not exact) | opt-in |
@@ -334,6 +335,10 @@ It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in 
 - **Layers that run twice (2026-12-24, Nanbeige4.3).** `Hparams::loop_layers`: the file has that many layers and the
   engine runs them again as further `Layer`s, whose weights are the first run's GPU buffers (`share_loop_weights`) and
   whose KV caches are their own. Slots, snapshots, context sizing and the splits see plain layers.
+- **One stack, two uses (2026-12-25, Nanbeige4.3).** H8 wants a prompt's q, k, v, gate and up apart (one rotation of
+  the input for each group, fused epilogues); a token wants them in as few launches as it can. `load_w_stack` with its
+  parts stores the raw rows once: up to 8 rows run the stack (`Layer::wqs`, `gus`), a prompt chunk's products read
+  views of it, as the DeltaNet's `qz` does. `takes_stack` keeps the parts for a stack in host memory.
 - **The rings (2026-12-19, Muse Glimmer's G4).** A ring layer's K / V rows are its window and a prompt chunk
   (`Engine::att_cap`, 16-aligned, at most the context: 6,144 at chunks of 4,096, 4,096 at 2,048), so a chunk's first
   query still sees its whole window while the chunk's keys are written. `load_attn` allocates them, `ctx_bytes` counts
@@ -423,6 +428,8 @@ Three of these points aren't obvious:
 | Qwen3 dense, Qwen3-ASR's decoder | [norm → q / k / v] · [attention] · [o + residual] · [norm → gate / up] · [down + residual] | 5 | 11 | |
 | Gemma 4 dense (31B: 60 layers) | as Qwen3 dense. The post-attention norm, residual and FFN norm (`add_norm_quant`) go into gate / up's prologue (two row reductions in a row, both per work-group). The post-FFN norm and out_scale go into the next layer's prologue. KV-shared layers skip k / v inside the same launch | 5. **31B: 301** | 14 | ~840 |
 | Muse Glimmer 1.5 30B (52 layers, 39 sliding; added 2026-12-20) | as Gemma 4 dense: the gate a product of the layer input with q / k / v; the post-attention norm, residual and FFN norm in gate / up's prologue, the post-FFN norm in the next layer's prologue | 5. **261** | 17 (the post norms in launches of their own) | 886 |
+| Nanbeige4.3 3B (22 layers run twice: 44; added 2026-12-25, counted from the code) | as Qwen3 dense, plus the norm between the two runs. Today: norm · qkv · prep · attention · merge + quantization · o · norm · gate / up · SwiGLU · down. Left to the floor: the two norms and SwiGLU in a neighbour's launch, the prep in qkv's epilogue, the merge by way 7 | 5. **222** | 10 (14 with `ARC_DENSE_FOLD=0`) | ~443 (~619) |
+| Spark-X2.6 4B (36 layers; added 2026-12-25, counted from the code) | as Nanbeige4.3, one run, with a gate a head in the merge and gelu for silu. Today: norm · qkv (· gate, where of another type) · prep · attention · merge + gate + quantization · o · norm · gate / up · gelu · down | 5. **180** | 10 or 11 (13 with `ARC_DENSE_FOLD=0`) | ~360 or ~396 (~468) + ~3 |
 | Gemma 4 26B MoE | qkv · attention · o · [the dense FFN's gate / up + the router, each with its own norm as a per-weight prologue] · [the experts' gate / up + the dense down, by way 6] · [the experts' down] | 6 | ~26 | |
 | Gemma 4 E2B / E4B (per-layer embeddings) | 5, plus 2 for the PLE: [`ple_gate`, which reads the layer's whole output] · [`ple_proj`, which reads the gate's whole output]; `gemm_ple_model` once a token | 7 (+1 a token) | ~18 | |
 | Flash Next (48 layers, 3 DeltaNet to 1 attention, hc 4 streams) | before each of the two blocks, the hc mixer is 2 global steps that can't be prologues: `hc_down` (K = 10,240, 6.9 MB of weights) and `hc_up` (10.5 MB), both too large to repeat per work-group. Then the block: the mixer's 3 or the MoE's 3. `hc_combine` goes into the block's last epilogue | 10. **~483**, plus 1 an attention layer for QSA past ~2K positions (scores + top-k in one launch by way 7) and 2 for the PLE at layer 1 | 21-25 | ~1,050 |
@@ -707,7 +714,7 @@ The structure makes few launches, few passes over the activations and small kern
 
 | Budget | What it counts | How it's checked |
 |---|---|---|
-| Launches a token | kernel launches per generated token and per prompt chunk, by model | `ARC_GEMM_PLAN` / `--prof-gen` counts. `tests/test_launch_budget.ps1` runs each model's short run and fails when a count exceeds its row in `tests/launch_budget.txt`. Each row holds today's count and the model's floor (3.7). The count is lowered toward the floor as fusions land, and the test prints the gap. Runs on the laptop and on contributors' cards |
+| Launches a token | kernel launches per generated token and per prompt chunk, by model | `ARC_GEMM_PLAN` / `--prof-gen` counts. `tests/test_launch_budget.ps1` (`.sh` on Linux) runs each model's short run, and one run for each feature (its `@run` lines: encoders, drafters, splits, several chats, expert misses, modes), and fails when a count exceeds its row in `tests/launch_budget.txt`. Each row holds today's count and the model's floor (3.7). The count is lowered toward the floor as fusions land, and the test prints the gap. Runs on the laptop and on contributors' cards |
 | Host work a token | the CPU's µs per token in the engine: argument setting, plan lookups, list appends | the plan is cached per weight; arguments that don't change are set once at plan time, and only the changing ones (row count, offsets) per launch. `--prof-gen` reports host µs a token next to GPU µs, with a budget row per model |
 | Activation bytes | the bytes of intermediates written and read between kernels (a norm's output, quantized activations, gate / up's output, the attention's output, the MoE's gathered rows and combine), per prompt chunk and per token, by model | `ARC_GEMM_PLAN=1` computes it from the plan, and `launch_budget.txt` gets a column for it. Its floor is the bytes left when every legal fusion is taken (3.14). For prompts this matters more than launches: a 4K chunk of the 27B spends ~1.9 ms on launches but moves ~110 GB of intermediates that fusion can remove |
 | Kernel size | each kernel form's instruction count, spills and private memory, per GPU family | `gemm_check --offline`: compiles every strategy's forms with ocloc for mtl, arl-h, dg2, bmg-g21, bmg-g31, and fails on a spill (unless the plan has a measured exception, as for the 125H prompt tiles) or on an instruction count above its budget (oneDNN's 812 KB kernel was larger than the instruction cache). Needs no GPU, so it can run on GitHub's Linux runners for every pull request |
@@ -1161,7 +1168,7 @@ bench/gemm_fit.cpp   fits each catalog entry's model from gemm_bench runs (3.0, 
 - The encoders (`audio_*`, `vision_*`) call `linear`.
 - Whisper drops its own split-K and grid and calls the shared layer through a thin adapter for its weights.
 - `zero/mgpu/` shrinks to the shard threads and the device-sum forms (3.15). The sharding itself is a field of `GemmOp`, and the stages of a layer split come from the planner, so shards and stages get every new kernel and fusion too.
-- `zero/xe2/` shrinks to the XMX strategies' host code; each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
+- `zero/xe2/` is gone since 2026-12-26: `zero/gemm/switches.h` (the switches), `strategies/h8_wide.h` and `strategies/expert_x.h` (the XMX host code). Each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
 
 ## 6. Migration, step by step
 
@@ -1330,7 +1337,7 @@ code goes by GPU kind:
 | gemm.cl DP4a tile (`gemm`, `-DMOE_TILES`); `matmul1`; `ARC_GEMM_*` tile switches | `tile_dp4a` staged (3.10), the oneDNN Xe-LPG entry | the laptop |
 | decode.cl `gemv` / `gemv_v` / `gemv_mt` / `gemv_mt_v` (+ `GU2`, `SPLITK`, `Q2F`); `ARC_GEMV_*` | `gemv`, `gemv_mt` (merged where one form is as fast) | the laptop, then every family |
 | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | `tile_xmx16` | B-series, B390 |
-| gemm_x8.cl | `tile_xmx8` | 140T, Alchemist |
+| gemm_x8.cl, gemm_w8x.cl | `tile_xmx8` | 140T, Alchemist |
 | gemm_xw.cl / gemm_xw8.cl and the H8R forms; zero/xe2/engine_xw.h; `ARC_GEMM_XW_*`, `ARC_H8_*` | `wide_h8r` / the XMX strategies, fusion rules as catalog data (3.11) | B-series, Alchemist, 140T |
 | gemm_x16.cl; `ARC_GEMM_X16` | `tile_f16` (approximate), or deleted if it never beats int8 | 140T |
 | moe.cl `moe_gateup` / `moe_down` (GSQ legacy) | deleted if no supported model uses it | (check) |
@@ -1392,7 +1399,7 @@ code goes by GPU kind:
 
 | Today | What it holds | After |
 |---|---|---|
-| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | one catalog per GPU kind; `zero/xe2/` only XMX code, or the XMX code under a name for XMX |
+| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | moved 2026-12-26, the folder is gone: `zero/gemm/switches.h`, `strategies/h8_wide.h`, `strategies/expert_x.h`; the defaults are in `kind_defaults.h` |
 | `zero/kernels/decode.cl` | the one-token GEMVs (`gemv`, `gemv_v`, `gemv_mt`, `gemv_mt_v`) and the W8 decodes (`decode_w8_*`, `h8r_decode`) | the GEMVs as the layer's GEMV strategies, the decodes as the weight loaders: each in a file named for it |
 | `zero/kernels/ops.cl` | the norms and their quantization, Whisper's layer norm and GELU (`wh_*`), DeltaNet's conv, gates and recurrence | prologues / epilogues (the norms), the encoder's file (Whisper's), the DeltaNet chain's file |
 | `docs/xe2-tuning.md` | every GPU kind's switches, measurements and defaults | one page per GPU kind's catalog, or a name for all of them |

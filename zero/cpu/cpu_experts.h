@@ -415,6 +415,36 @@ template <bool G> float dot_q2_0(int n, const void* vx, const int8_t* aq, const 
   }
   return hsum8(acc);
 }
+// Q1_0 (blocks of 128: f16 d, a bit a value, +d where set and -d where clear; element j in bit j % 8 of byte j / 8)
+// against four blocks of 32 activations: each activation's sign turned where its bit is clear
+template <bool G> inline const uint8_t* q10_d(const uint8_t* x, int b) {
+  return G ? x + (b >> 1) * 40 + 2 * (b & 1) : x + 18 * b;
+}
+template <bool G> inline const uint8_t* q10_q(const uint8_t* x, int b) {
+  return G ? x + (b >> 1) * 40 + 8 + 16 * (b & 1) : x + 18 * b + 2;
+}
+template <bool G> float dot_q1_0(int n, const void* vx, const int8_t* aq, const float* as) {
+  const uint8_t* x = (const uint8_t*)vx;
+  const __m256i spread = _mm256_set_epi8(3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2,
+                                         1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  const __m256i bit = _mm256_set1_epi64x((long long)0x8040201008040201ull), zero = _mm256_setzero_si256();
+  const __m256i one8 = _mm256_set1_epi8(1), one16 = _mm256_set1_epi16(1);
+  __m256 acc = _mm256_setzero_ps();
+  for (int b = 0; b < n / 128; ++b) {
+    const float d = d16(q10_d<G>(x, b));
+    for (int i = 0; i < 4; ++i) {
+      int w;
+      memcpy(&w, q10_q<G>(x, b) + 4 * i, 4);
+      const __m256i bytes = _mm256_shuffle_epi8(_mm256_set1_epi32(w), spread);
+      const __m256i neg = _mm256_cmpeq_epi8(_mm256_and_si256(bytes, bit), zero);
+      const __m256i a = _mm256_loadu_si256((const __m256i*)(aq + 128 * b + 32 * i));
+      const __m256i v = _mm256_sub_epi8(_mm256_xor_si256(a, neg), neg);
+      const __m256i p = _mm256_madd_epi16(_mm256_maddubs_epi16(one8, v), one16);
+      acc = _mm256_fmadd_ps(_mm256_set1_ps(d * as[4 * b + i]), _mm256_cvtepi32_ps(p), acc);
+    }
+  }
+  return hsum8(acc);
+}
 // ---- (2026-11-19) DeepSeek-V4.1's expert types: Unsloth's UD-Q8_K_XL has MXFP4 experts (some down projections Q5_1),
 // other builds Q8_0. Each against the GPU's int8 activations, one scale per 32, as the types above.
 // MXFP4 (blocks of 32: an E8M0 scale, then 16 bytes of E2M1 codes, low nibbles elements 0..15; the GPU raw form puts a
@@ -727,6 +757,7 @@ inline Kern kern(uint32_t t, bool gpu) {
     case GGML_IQ4_XS: return {dot_iq4_xs, 256, 136};
     case GGML_IQ4_NL: return {gpu ? dot_iq4_nl<true> : dot_iq4_nl<false>, 32, 144};
     case GGML_Q2_0: return {gpu ? dot_q2_0<true> : dot_q2_0<false>, 64, 72};
+    case GGML_Q1_0: return {gpu ? dot_q1_0<true> : dot_q1_0<false>, 128, gpu ? 40u : 36u};
     case GGML_MXFP4: return {gpu ? dot_mxfp4<true> : dot_mxfp4<false>, 32, 136};
     case GGML_Q8_0: return {gpu ? dot_q8_0<true> : dot_q8_0<false>, 32, 272};
     case GGML_NVFP4: return {gpu ? dot_nvfp4<true> : dot_nvfp4<false>, 64, 144};

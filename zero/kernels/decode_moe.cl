@@ -45,7 +45,7 @@ inline float situ_act(float g, float u) {
 // (types with a vector decoder, vblock: the block is read straight into registers instead of a staged window;
 //  -DMOE_VBK, one token with ARC_MOE_T1_AHEAD: Q4_K / Q5_K too, whose vblock gives decode32's w, scales, mins, d
 //  and dmin (decode.cl) and whose lanes take the same blocks, so the same terms in the same order: bit-identical)
-#if (VB_TYPE || defined(GRID_OFF) || (defined(MOE_VBK) && (QT == Q4_K || QT == Q5_K))) && !defined(MOE_WINDOW)
+#if VB_TYPE || defined(GRID_OFF) || (defined(MOE_VBK) && (QT == Q4_K || QT == Q5_K))
 #define MOE_VB 1
 #endif
 inline void moe_stage(__local uint* lgrid, __local uint* laux, __global const uint* tabs) {
@@ -176,7 +176,7 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
     const int nsb = swq_F / 256, nsg = get_num_groups(0) * get_num_sub_groups();
     for (int j = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); j < nsb * swq_M; j += nsg) {
       const int m = j / nsb, s = j % nsb;
-      swiglu_sb(swq_gu + (size_t)m * 2 * swq_F, swq_F, s, m, swq_M, m < swq_Mv, 0, 0, swq_aq, swq_asc, swq_ab, 1);
+      swiglu_sb(swq_gu + (size_t)m * 2 * swq_F, swq_F, s, m, swq_M, m < swq_Mv, 0, swq_aq, swq_asc, swq_ab, 1);
     }
     return;
   }
@@ -355,9 +355,6 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
             const float es = esc_gu[e];
             h[(size_t)(r0 + m) * HLD + n] = situ_act(g * es, u * es);
           }
-#elif defined(MOE_GELU)
-          if (lane == 0 && n < F && m < nr)
-            h[(size_t)(r0 + m) * HLD + n] = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g))) * u;
 #elif defined(SWI_CLAMP)
           if (lane == 0 && n < F && m < nr) {
             const float gc = fmin(g, SWI_CLAMP), uc = clamp(u, -SWI_CLAMP, SWI_CLAMP);
@@ -448,9 +445,6 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
         const float es = esc_gu[e];
         h[(size_t)(r0 + m) * HLD + n] = situ_act(g * es, u * es);
       }
-#elif defined(MOE_GELU)  // (Gemma 4 experts: gelu_tanh(gate) * up)
-      if (lane == 0 && n < F && m < nr)
-        h[(size_t)(r0 + m) * HLD + n] = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g))) * u;
 #elif defined(SWI_CLAMP)  // (DeepSeek-V4.1: the gate clamped from above, the up both ways)
       if (lane == 0 && n < F && m < nr) {
         const float gc = fmin(g, SWI_CLAMP), uc = clamp(u, -SWI_CLAMP, SWI_CLAMP);
@@ -873,9 +867,9 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #define RG_B(x, i) intel_sub_group_shuffle((x), (i))
 // (Q4_0 / Q8_0: each 32-block read straight from global memory with vblock, gemv_v's decoder, instead of copying the
 // whole superblock into registers first: that copy (36 / 68 words per lane) made moe_rg spill 2.6 KB per thread on
-// Gemma 4's Q4_0 experts. The same bytes and the same weights: bit-identical. -DRG_COPY: the copy, for A/B)
+// Q4_0 experts. The same bytes and the same weights: bit-identical)
 // (IQ4_XS in the 32 / 64-slot tiles too: its superblock copy (34 words a lane) beside 32 / 64 slots' sums spilled)
-#if (QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
+#if QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)
 #define RG_VB 1
 #endif
 #ifdef XCACHE
@@ -883,14 +877,14 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #else
 #define XARGS_RG
 #endif
-// -DRG_XMX (the plan's X1, 2026-11-17; zero/xe2/engine_moe_xw.h): the types with one scale per 32 values (RG_SC32:
+// -DRG_XMX (the plan's X1, 2026-11-17; expert_x.h): the types with one scale per 32 values (RG_SC32:
 // IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS and the per-32 float types) take each 64-value chunk's dot products as int8 DPAS
 // instead of DP4a. A lane's 32 decoded values (lo / hi, 8 words of 4) are DPAS's B operand as they are (lane = column);
 // the A operand is 8 of the tile's tokens, lane l holding their values 2l and 2l + 1 (one ushort block read per row).
 // A DPAS gives the 32-value integer sums exactly, as the DP4a loop does, and the float epilogue is the same fma's in the
-// same order: bit for bit the DP4a kernel's results (checked once per type at the first use, engine_moe_xw.h).
+// same order: bit for bit the DP4a kernel's results (checked once per type at the first use, expert_x.h).
 // -DRG_XEMU: DPAS emulated with DP4a (tests on a GPU without XMX).
-// -DRG_SG8 (with -DRG_XMX, 2026-11-24; zero/xe2/engine_moe_xw.h): the same kernel for GPUs whose DPAS takes 8-lane
+// -DRG_SG8 (with -DRG_XMX, 2026-11-24; expert_x.h): the same kernel for GPUs whose DPAS takes 8-lane
 // sub-groups (Alchemist, the 140T): lanes = 8 weight rows (a 16-row group is two sub-groups, as gemm_x8's halves), each
 // lane holding two of the tile's 16 slots (l and l + 8; rows past the tile repeat its last slot). A lane's 32 decoded
 // values are the B operand as on 16 lanes; the A operand is 8 tokens, lane l holding their values 4l .. 4l + 3 (one
@@ -937,7 +931,11 @@ inline int8 rg8_mad(int8 a, int8 b) {
 // loops' bounds are the work-group's). The pairing is the driver's: the first-use check compares it with DP4a bit for
 // bit. Under RG_XEMU the whole operand is read and the plain DPAS emulated
 #if defined(RG_DPASW) && !defined(RG_XEMU)
+#ifdef cl_intel_subgroup_split_matrix_multiply_accumulate
 #pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#else  // (the Arc 140T: the driver does not list it, ocloc 26.40 builds it for arl-h once declared, 2026-12-26)
+int8 __attribute__((overloadable)) intel_sub_group_i8_i8_split_matrix_mad_k32(int4 a, int8 b, int8 acc);
+#endif
 #define RG8_SPLIT 1
 #endif
 __attribute__((intel_reqd_sub_group_size(8)))
@@ -947,7 +945,15 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
                      __global const int* restrict rowmap, int use_map, __global const float* restrict rowscale,
                      int use_scale, int kv XARGS_RG SITU_ARG) {
   const int gy = get_group_id(1), ngy = get_num_groups(1);
+#ifdef RG8_SPLIT
+  // (the tiles this work-group takes, through work_group_broadcast: a branch or a loop around the split DPAS on the
+  //  group's own id makes the compiler turn the fused pair off, require_disable_eufusion, and a sub-group then gets its
+  //  own four rows twice; tools/kernel_isa.sh prints it)
+  const int rounds = work_group_broadcast((max(tstart[ne] - tstart[0] - gy, 0) + ngy - 1) / ngy, 0, 0);
+  if (rounds <= 0) return;
+#else
   if (tstart[0] + gy >= tstart[ne]) return;  // (no tile for this work-group: before the staging)
+#endif
 #ifdef GRID_OFF
   __local uint lgrid[GRID_N];
   for (int i = get_local_id(0); i < GRID_N; i += get_local_size(0)) lgrid[i] = tabs[GRID_OFF + i];
@@ -968,7 +974,12 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #endif
   const int lane = get_sub_group_local_id(), gc = get_group_id(0), nsb = K / 256, t_end = tstart[ne];
   const int hg = ((int)get_local_id(0) / RG_SGN) & 1;  // (which half of the 16-row group)
+#ifdef RG8_SPLIT
+  for (int rd = 0; rd < rounds; ++rd) {
+    const int t = tstart[0] + gy + rd * ngy;
+#else
   for (int t = tstart[0] + gy; t < t_end; t += ngy) {
+#endif
     const int e = tiles[1 + 3 * t], r0 = tiles[2 + 3 * t], nr = tiles[3 + 3 * t];
     int rl[2], tokl[2];  // (slots lane and lane + 8)
 #pragma unroll

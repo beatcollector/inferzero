@@ -2,10 +2,10 @@
 // model's attention runs, and with what values, from the GPU kind's entry (zero/gemm/kind_defaults.h KindAttn) and the
 // switches. The Engine's part (zero/gemm/strategies/attn.h) builds the plan once an engine, and the route functions
 // (engine_qwen.h layer_attn / qsa_attention / qsa_float_attention, engine.h attn_decode_rows, the XMX forms' set-up in
-// zero/xe2/engine_xe2.h) only read it. A plain header without the runtime, so tests/test_attn_plan.cpp checks it
+// zero/gemm/switches.h) only read it. A plain header without the runtime, so tests/test_attn_plan.cpp checks it
 // against the expressions it replaced on any PC. Today's values on every kind, so the same kernels, options and
-// launches as before, bit for bit. The float attention of Gemma 4 and
-// Qwen3 dense has a plan of its own (float_attn.h); Inkling's attention (ink_attn) reads neither.
+// launches as before, bit for bit. The float attention of Qwen3 dense and
+// Nemotron-H has a plan of its own (float_attn.h); Inkling's attention (ink_attn) reads neither.
 //
 // ARC_ATTN_PLAN="route,key=value,...": the plan's values by hand, for sweeps (bench) and owners' tests. Every part is
 // optional; a key set here wins over the older switches below. Route (prompt chunks of a plain causal int8 attention):
@@ -15,7 +15,8 @@
 //   ps   attn_ps, the head dims split over sub-groups (needs pns, phg, ptt, ptpw; bit-identical to attn_q8)
 //   auto the GPU kind's choice (the same as no route)
 // Keys: hs, tpw (attn_q8's q heads a sub-group and tokens a work-group), k4 (attn_q8 on DP4a: K's tile read as uint4,
-// 0 / 1, bit-identical; 4 q heads a sub-group or more; the Qwen routes, not Gemma's); pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
+// 0 / 1, bit-identical; 4 q heads a sub-group or more), buf (attn_q8's tile in 1 or 2 SLM buffers, bit-identical);
+// pns, phg, ptt, ptpw, from (attn_ps); nt, nh,
 // pf, pfd, grf, qre (attn_fx); gq (attn_fa's q heads a sub-group); fz (attn_fa's sub-groups a work-group, 1 / 2 / 4 /
 // 8 / 16, bit-identical); fcomb (attn_fa's decode split combined by its last split, 0 / 1, no attn_combine launch);
 // fgate (attn_fa's output gated and quantized in attn_fa, 0 / 1, no attn_gate_quant launch); on Inkling 2 gq, rows
@@ -157,13 +158,14 @@ struct AttnIn {
   int fx_hd = 256;          // attn_fx's head dims (Engine::attn_hd, as attnfx_defs)
   bool inkling = false;     // Inkling 2 (the plan's ink_gq; the Qwen routes are not read)
   bool qwen4 = false;       // Qwen4 (attn_fxq's KL was checked on it alone: the kind's qfx)
-  bool gemma = false;       // Gemma 4 (attn_ps off; the plan's hs is not read for Gemma, attn_hs keeps its rule)
   bool qwen3 = false;       // Qwen3 dense (the float route, layer_float_attn: the prep is not read)
   bool rope_norm = false;   // RoPE on consecutive pairs (LLAMA_ROPE_TYPE_NORM: Muse Glimmer), not NEOX's halves
   bool nope = false;        // some layers without RoPE (Muse Glimmer's full-attention layers)
   bool window = false;      // some layers with a sliding window (AttnLayer::window: attn_q8 and the decode take it)
   bool ring = false;        // ... their K / V in a ring (AttnLayer::ring: attn_prep -DPREP_RING)
   AttnGate gate = AttnGate::Joined;  // the output gate's form (none: no matter to the routes)
+  bool fx_sized = false;     // attn_fx is the kind's default at the sized prep too: a model whose KL and speed with it
+                             // were measured (Nanbeige4.3, 128 dims)
   bool rope_halves = false;  // NEOX RoPE over each layer's own count of dims (Spark-X)
 #ifdef _WIN32
   bool os_linux = false;    // Linux (a kind's fa_gq_linux; the driver differs by OS)
@@ -184,6 +186,8 @@ struct AttnPlan {
   bool hs_set = false, tpw_set = false;  // (taken from ARC_ATTN_PLAN: the engine's note where a cache overrides them)
   // attn_q8 on DP4a (the Qwen routes, the QSA form included): K's SLM tile read as uint4 (-DQ8_K4, bit for bit)
   bool k4 = false;
+  // ... and its K / V tile in two SLM buffers in turns, one barrier a tile (-DDOUBLE_BUF, bit for bit)
+  bool buf2 = false;
   // attn_ps for chunks ending past ps_from; pns 0: never
   int ps_pns = 0, ps_phg = 0, ps_ptt = 0, ps_tpw = 0, ps_from = 0;
   // attn_fx: -1 the kind's default (fx_kind, an iGPU only where XMX passed its checks), 0 off, 1 on
@@ -292,14 +296,14 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     int v = 0;
   };
   Kv hs, tpw, k4, pns, phg, ptt, ptpw, from, nt, nh, pf, pfd, grf, qre, gq, vb, u1, fz, fcomb, fgate, dsg, dsmax, dgrf, kw8, ds, dslen, dsfrom, qsl, qsh;
-  Kv qfx;
+  Kv qfx, buf;
   Kv rows, tile;  // (Inkling's)
   {
     const struct { const char* n; Kv* kv; } keys[] = {
         {"hs", &hs},   {"tpw", &tpw},   {"k4", &k4},     {"pns", &pns},   {"phg", &phg},   {"ptt", &ptt},     {"ptpw", &ptpw},
         {"from", &from}, {"nt", &nt},   {"nh", &nh},     {"pf", &pf},     {"pfd", &pfd},     {"grf", &grf},
         {"qre", &qre}, {"gq", &gq},     {"vb", &vb},    {"u1", &u1},    {"fz", &fz},     {"fcomb", &fcomb}, {"fgate", &fgate}, {"dsg", &dsg},   {"dsmax", &dsmax}, {"dgrf", &dgrf}, {"kw8", &kw8},
-        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh},
+        {"ds", &ds},   {"dslen", &dslen}, {"dsfrom", &dsfrom}, {"qsl", &qsl}, {"qsh", &qsh}, {"buf", &buf},
         {"rows", &rows}, {"tile", &tile}, {"qfx", &qfx}};
     size_t i = 0;
     const std::string& s = env.plan;
@@ -355,9 +359,12 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
     if (k4.set) note("k4=1 left out: " + std::to_string(p.hs) + " q heads a sub-group (the K4 form needs 4 or more)");
     p.k4 = false;
   }
+  // (by default only with the K4 form and heads of up to 256 dims, as timed: 512 decoded 1.5x slower with two)
+  p.buf2 = buf.set ? buf.v == 2 : k.q8_buf2 && p.k4 && in.hd <= 256;
+  if (buf.set && buf.v != 1 && buf.v != 2) note("buf=" + std::to_string(buf.v) + " taken as 1: 1 or 2 buffers");
 
   // ---- attn_ps (Qwen, 256 dims): the kind's values, ARC_QWEN_PS, then the keys; checked as qwen_ps did
-  if (!in.gemma && in.hd == 256) {
+  if (in.hd == 256) {
     p.ps_pns = k.ps_pns, p.ps_phg = k.ps_phg, p.ps_ptt = k.ps_ptt, p.ps_tpw = k.ps_tpw, p.ps_from = k.ps_from;
     bool given = false;
     if (env.qwen_ps_set) {
@@ -441,9 +448,9 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   //      windows and rings, the gate a matrix of its own), whose routes are attn_q8 on DP4a and the decode kernels,
   //      built for the head size, both with the window; attn_ps (256 dims) left out. The XMX forms, at the head size
   //      and with the window, only where asked for (route fx / q8x, ARC_ATTN_FX=1, ARC_ATTN_XMX=1): no kind's default
-  //      until the KL and speed of these models are measured. Gemma 4, Inkling 2 and Qwen3 dense have their own: not
-  //      read
-  if (!in.gemma && !in.inkling && !in.qwen3 &&
+  //      until the KL and speed of these models are measured (in.fx_sized: Nanbeige4.3's attn_fx was).
+  //      Inkling 2 and Qwen3 dense have their own: not read
+  if (!in.inkling && !in.qwen3 &&
       (in.hd != 256 || in.rope_norm || in.rope_halves || in.nope || in.window || in.ring ||
        in.gate == AttnGate::Own || in.gate == AttnGate::Head)) {
     p.prep = AttnPrep::Sized;
@@ -451,8 +458,9 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
       note("route attn_ps left out: the sized prep's routes are attn_q8, attn_q8x, attn_fx and the decode");
       p.route = AttnRoute::Q8;
     }
-    p.fx = std::max(p.fx, 0), p.q8x = std::max(p.q8x, 0);
-    p.fx_kind = p.q8x_kind = p.qfx = false, p.ps_pns = 0;
+    if (!in.fx_sized) p.fx = std::max(p.fx, 0), p.fx_kind = false;
+    p.q8x = std::max(p.q8x, 0);
+    p.q8x_kind = p.qfx = false, p.ps_pns = 0;
   }
 
   // ---- attn_fa's q heads a sub-group: the kind's cap (2 on Xe-LPG without DPAS: spills at 4; on Linux its
@@ -576,7 +584,8 @@ inline std::string attn_plan_text(const AttnPlan& p, AttnRoute r) {
   char b[200];
   switch (r) {
     case AttnRoute::Q8:
-      snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d) k4 %d", p.hs, p.nsp, p.tpw, 16 * p.nsp * p.tpw, p.k4 ? 1 : 0);
+      snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d) k4 %d buf %d", p.hs, p.nsp, p.tpw,
+               16 * p.nsp * p.tpw, p.k4 ? 1 : 0, p.buf2 ? 2 : 1);
       break;
     case AttnRoute::Q8x:
       snprintf(b, sizeof b, "hs %d nsp %d tpw %d (work-group %d)", p.hs, p.nsp, p.tpw, 16 * p.nsp * p.tpw);

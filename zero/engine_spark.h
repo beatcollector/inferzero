@@ -36,7 +36,6 @@
     hp.rope_halves = true;
     hp.qk_norm = false;
     hp.attn_gate = gemm::AttnGate::Head;
-    hp.geglu = true;
     hp.gelu_erf = true;
     // (each layer's window and RoPE from the pattern: 1 a sliding layer, 0 a full one)
     const int win = I("attention.sliding_window", 0), rot_swa = I("rope.dimension_count_swa", hp.head_dim);

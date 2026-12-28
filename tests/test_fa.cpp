@@ -1,4 +1,4 @@
-// Checks the float attention kernels of zero/kernels/ops.cl (Gemma 4, and head 128) against a CPU
+// Checks the float attention kernels of zero/kernels/ops.cl (heads of 128 and 256) against a CPU
 // computation in double on random data: attn_fa_g (one row per sub-group, -DFA_ROWS, -DFA_SPLIT + attn_fa_gc) and
 // attn_fa_gh (KB 1 and 2), heads of 128 and 256, global (causal) and sliding with a ring cache smaller than the
 // positions. The forms that are meant to be bit-identical (attn_fa_g, FA_ROWS, attn_fa_gh) are compared byte for
@@ -10,6 +10,7 @@
 #include "../src/clrt.h"
 #include "../src/quants.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -17,10 +18,31 @@
 #include <string>
 #include <vector>
 
+// (every build with the engine's options for this GPU: -DNO_SG8 where it has no 8-lane sub-groups (Xe2 / Xe3), as
+//  zero/engine_setup.h: ops.cl's gdn_recur does not build there without it)
+static cl_program build(ClRt& cl, const std::string& src, const std::string& opts) {
+  return cl.build(src, opts + (cl.sg8 ? "" : " -DNO_SG8"));
+}
+
 static double rel_err(const std::vector<float>& a, const std::vector<double>& b) {
   double num = 0, den = 0;
   for (size_t i = 0; i < a.size(); ++i) { num += (a[i] - b[i]) * (a[i] - b[i]); den += b[i] * b[i]; }
   return std::sqrt(num / std::max(den, 1e-30));
+}
+
+// ARC_KV_V8R's rotation of a head's values, by its definition: H D without H's factor 1 / sqrt(n) (inverse: D H).
+// H[i][j] = -1 to the number of bits i and j share; D's signs the top bit of the hash ops_attn.cl's table was made with
+static void rotate_head(std::vector<double>& v, bool inverse) {
+  const uint32_t n = (uint32_t)v.size();
+  auto sign = [](uint32_t d) {
+    uint32_t x = d * 0x9E3779B1u;
+    x ^= x >> 15;
+    return (x * 0x85EBCA77u) >> 31 ? -1.0 : 1.0;
+  };
+  std::vector<double> o(n, 0.0);
+  for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t j = 0; j < n; ++j) o[i] += (std::popcount(i & j) & 1 ? -v[j] : v[j]) * (inverse ? 1.0 : sign(j));
+  for (uint32_t i = 0; i < n; ++i) v[i] = inverse ? o[i] * sign(i) : o[i];
 }
 
 int main(int argc, char** argv) {
@@ -33,9 +55,10 @@ int main(int argc, char** argv) {
       s += read_file(std::string("zero/kernels/") + f);
     return s;
   };
-  const std::string src = ops_src();
   ClRt cl;
   if (!cl.init()) return 1;
+  // (no 8-lane sub-groups, Xe2 / Xe3: the engine's -DNO_SG8, or gdn_recur stops the whole build there)
+  const std::string src = (cl.sg8 ? "" : "#define NO_SG8\n") + ops_src();
   std::mt19937 rng(7);
   std::normal_distribution<float> nd(0.0f, 1.0f);
   int fails = 0;
@@ -83,7 +106,7 @@ int main(int argc, char** argv) {
       cl_mem bk = cl.buffer(CL_MEM_READ_ONLY, kc.size() * 4, kc.data());
       cl_mem bv = cl.buffer(CL_MEM_READ_ONLY, vc.size() * 2, vc.data());
       cl_mem bo = cl.buffer(CL_MEM_READ_WRITE, (size_t)M * nh * HD * 4);
-      int cp = cap, nn = nh, nk = nkv, pp = pos0, w = win, nlo = -1, nhi = -1;
+      int cp = cap, nn = nh, nk = nkv, pp = pos0, w = win;
       auto result = [&](int rows) {
         std::vector<float> o((size_t)rows * nh * HD);
         CL_CHECK(clEnqueueReadBuffer(cl.queue, bo, CL_TRUE, 0, o.size() * 4, o.data(), 0, nullptr, nullptr));
@@ -103,18 +126,19 @@ int main(int argc, char** argv) {
       const int gq = 2;
       std::vector<float> o_g;
       {
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_G -DGQ=" + std::to_string(gq)), "attn_fa_g");
+        cl_kernel k = cl.kernel(build(cl, src, base + " -DFA_G -DGQ=" + std::to_string(gq)), "attn_fa_g");
         int MM = M;
-        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi);
+        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)M}, lws[3] = {16, 1, 1};
         CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 3, nullptr, gws, lws, 0, nullptr, nullptr));
         o_g = result(M);
         check("attn_fa_g", o_g, nullptr);
       }
       {  // FA_ROWS 4
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_G -DGQ=" + std::to_string(gq) + " -DFA_ROWS=4"), "attn_fa_g");
+        const std::string o = base + " -DFA_G -DGQ=" + std::to_string(gq) + " -DFA_ROWS=4";
+        cl_kernel k = cl.kernel(build(cl, src, o), "attn_fa_g");
         int MM = M;
-        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi);
+        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)M}, lws[3] = {16, 1, 4};
         CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 3, nullptr, gws, lws, 0, nullptr, nullptr));
         check("attn_fa_g FA_ROWS 4", result(M), &o_g);
@@ -122,15 +146,15 @@ int main(int argc, char** argv) {
       {  // FA_SPLIT + attn_fa_gc, the first 8 rows
         const int n = 8, last = pos0 + n - 1, lo0 = win > 0 ? std::max(0, pos0 - win + 1) : 0;
         const int nb = last / 16 - lo0 / 16 + 1, ns = std::min(64, (nb + 7) / 8);
-        cl_program pr = cl.build(src, base + " -DFA_G -DFA_SPLIT -DGQ=" + std::to_string(gq));
+        cl_program pr = build(cl, src, base + " -DFA_G -DFA_SPLIT -DGQ=" + std::to_string(gq));
         cl_mem part = cl.buffer(CL_MEM_READ_WRITE, (size_t)n * nh * 64 * (HD + 2) * 4);
         cl_kernel k = cl.kernel(pr, "attn_fa_g");
         int MM = n, sg = ns;
-        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi, sg, part);
+        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, sg, part);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)n * ns}, lws[3] = {16, 1, 1};
         CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 3, nullptr, gws, lws, 0, nullptr, nullptr));
         cl_kernel kc2 = cl.kernel(pr, "attn_fa_gc");
-        set_args(kc2, 0, part, nn, pp, MM, bo, w, nlo, nhi);
+        set_args(kc2, 0, part, nn, pp, MM, bo, w);
         size_t g2[3] = {(size_t)HD, (size_t)nh, (size_t)n};
         CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kc2, 3, nullptr, g2, nullptr, 0, nullptr, nullptr));
         check("attn_fa_g FA_SPLIT", result(n), nullptr);
@@ -138,11 +162,12 @@ int main(int argc, char** argv) {
       // attn_fa_gh: 4 output dims per lane (head 128: 2 sub-groups, head 256: 4)
       const int fs = HD / 64, gd = HD / fs / 16, gr = std::clamp(64 / (hpg * gd), 1, 4);
       for (int kb : {1, 2}) {
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_GH -DHPG=" + std::to_string(hpg) + " -DFS=" + std::to_string(fs) +
+        cl_kernel k = cl.kernel(build(cl, src, base + " -DFA_GH -DHPG=" + std::to_string(hpg) + " -DFS=" +
+                                std::to_string(fs) +
                                                   " -DGR=" + std::to_string(gr) + " -DKB=" + std::to_string(kb)),
                                 "attn_fa_gh");
         int MM = M;
-        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi);
+        set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w);
         size_t gws[3] = {(size_t)16 * fs, (size_t)nkv, (size_t)(M + gr - 1) / gr}, lws[3] = {(size_t)16 * fs, 1, 1};
         CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 3, nullptr, gws, lws, 0, nullptr, nullptr));
         check(kb == 1 ? "attn_fa_gh KB 1" : "attn_fa_gh KB 2", result(M), &o_g);
@@ -150,13 +175,12 @@ int main(int argc, char** argv) {
     }
   }
   // attn_prep_g at head 128: q / k RMS norms with weights, NEOX RoPE (base 10000) or none
-  // (theta_base 0), q scaled by 1/sqrt(128), V as projected (has_v = 2, no norm); the f32 q and the float K / V rows.
-  // Then Nanbeige4.3's form: no norms, RoPE on consecutive pairs (base 1.2e8), its angles computed, then from the table
-  const struct { const char* name; bool rope, norm, table; } preps[] = {
-      {"RoPE", true, false, false}, {"no RoPE", false, false, false},
-      {"no norms, RoPE on pairs", true, true, false}, {"... from the table", true, true, true}};
+  // (theta_base 0), q scaled by 1/sqrt(128), V as projected; the f32 q and the float K / V rows. Then Nanbeige4.3's
+  // form: no norms, RoPE on consecutive pairs (base 1.2e8)
+  const struct { const char* name; bool rope, pairs; } preps[] = {
+      {"RoPE", true, false}, {"no RoPE", false, false}, {"no norms, RoPE on pairs", true, true}};
   for (const auto& form : preps) {
-    const bool rope = form.rope, pairs = form.norm;
+    const bool rope = form.rope, pairs = form.pairs;
     const double theta = pairs ? 1.2e8 : 10000.0;
     const int HD = 128, Mr = 4, pos0 = 37, cap = 64, ldq = (nh + 2 * nkv) * HD;
     const float eps = 1e-6f, base = rope ? (float)theta : 0.0f, qs = 1.0f / std::sqrt(128.0f);
@@ -164,28 +188,23 @@ int main(int argc, char** argv) {
     for (auto& x : qkv) x = nd(rng);
     for (auto& x : qn) x = 1.0f + 0.3f * nd(rng);
     for (auto& x : kn) x = 1.0f + 0.3f * nd(rng);
-    cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DSB=2") +
-                                      (pairs ? " -DNO_QKNORM -DROPE_NORM" : "") + (form.table ? " -DRT_TABLE" : ""));
+    cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DSB=2") +
+                                      (pairs ? " -DNO_QKNORM -DROPE_NORM" : ""));
     cl_mem bqkv = cl.buffer(CL_MEM_READ_ONLY, qkv.size() * 4, qkv.data());
     cl_mem bqn = cl.buffer(CL_MEM_READ_ONLY, qn.size() * 4, qn.data()), bkn = cl.buffer(CL_MEM_READ_ONLY, kn.size() * 4, kn.data());
     cl_mem bqf = cl.buffer(CL_MEM_READ_WRITE, (size_t)Mr * nh * HD * 4);
     cl_mem bkc = cl.buffer(CL_MEM_READ_WRITE, (size_t)nkv * cap * HD * 4), bvc = cl.buffer(CL_MEM_READ_WRITE, (size_t)nkv * cap * HD * 2);
-    cl_mem dummy = cl.buffer(CL_MEM_READ_WRITE, (size_t)Mr * nh * HD * 4);
+    std::vector<float> rt((size_t)Mr * HD);  // (rope_table's rows: the angles' cos and sin)
+    for (int m = 0; m < Mr; ++m)
+      for (int i = 0; i < HD / 2; ++i) {
+        const double th = (pos0 + m) * std::pow(theta, -2.0 * i / HD);
+        rt[(size_t)m * HD + 2 * i] = (float)std::cos(th), rt[(size_t)m * HD + 2 * i + 1] = (float)std::sin(th);
+      }
+    cl_mem brt = cl.buffer(CL_MEM_READ_ONLY, rt.size() * 4, rt.data());
     cl_kernel k = cl.kernel(pr, "attn_prep_g");
-    int ld = ldq, nn = nh, nk = nkv, hv = 2, MM = Mr, pp = pos0, uff = 0, cp = cap, f16 = 3;
+    int ld = ldq, nn = nh, nk = nkv, MM = Mr, pp = pos0, cp = cap;
     float ep = eps, bs = base, q_s = qs;
-    cl_mem table = nullptr;
-    if (form.table) {
-      table = cl.buffer(CL_MEM_READ_WRITE, (size_t)Mr * (HD / 2) * 8);
-      cl_kernel kt = cl.kernel(pr, "rope_table");
-      int hd = HD, noff = 0;
-      set_args(kt, 0, table, hd, pp, bs, bqn, noff);
-      size_t g[2] = {(size_t)HD / 2, (size_t)Mr};
-      CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kt, 2, nullptr, g, nullptr, 0, nullptr, nullptr));
-    }
-    set_args(k, 0, bqkv, ld, nn, nk, hv, bqn, bkn, MM, pp, ep, bs, bqn, uff, q_s, dummy, dummy, dummy, dummy, dummy, dummy,
-             cp, table);
-    set_args(k, 22, f16, bqf, bkc, bvc);
+    set_args(k, 0, bqkv, ld, nn, nk, bqn, bkn, MM, pp, ep, bs, q_s, cp, brt, bqf, bkc, bvc);
     size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Mr}, lws[2] = {16, 1};
     CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 2, nullptr, gws, lws, 0, nullptr, nullptr));
     std::vector<float> qf((size_t)Mr * nh * HD), kcg((size_t)nkv * cap * HD);
@@ -246,21 +265,27 @@ int main(int argc, char** argv) {
   // row (SB); the blocks of slots not written stay zero. With -DGATE_SEP the gate is a matrix of its own: q's rows
   // without it (the row q | k | v | gate); with -DGATE_NONE and -DNO_QKNORM (Nanbeige4.3) q | k | v and q, k as they
   // come (their norms' weights must not be read: they stay random here). -DROPE_HALVES with -DGATE_HEAD (Spark-X, 256
-  // dims): NeoX's halves in place of the pairs, over the whole head and over its first 64 dims
+  // dims): NeoX's halves in place of the pairs, over the whole head and over its first 64 dims. Last, the form
+  // without a gate or norms with its int8 rows rotated, -DV8R V, -DQK8R q and K (Nanbeige4.3's default) and both
+  // (ARC_KV_V8R; the float rows as before), and the one with halves with q and K rotated
   for (int HD : {128, 256}) {
     for (int ring = 0; ring < 2; ++ring) {
-      // (SB 2 / 1, the same with a gate of its own, with no gate or norms, and with halves and a gate a head)
-      for (int form = 0; form < (HD == 256 ? 8 : 6); ++form) {
-        const int sb = form % 2 ? 1 : 2, gs = form / 2;
+      // (SB 2 / 1, the same with a gate of its own, with no gate or norms, and with halves and a gate a head; 8-10 no
+      //  gate with V8R, QK8R and both; 11: halves with QK8R)
+      for (int form = 0; form < 12; ++form) {
+        const int rot = form < 8 ? 0 : form == 11 ? 2 : form - 7;
+        const int sb = rot || form % 2 ? 1 : 2, gs = form == 11 ? 3 : rot ? 2 : form / 2;
+        if (HD != 256 && gs == 3) continue;
         const int Mr = 4, pos0 = 100, rs = 3, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
         const size_t qs = gs ? HD : 2 * HD, kvoff = (size_t)nh * qs;
-        cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
+        cl_program pr = build(cl, src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
                                           std::to_string(HD) + (gs == 3 ? " -DROPE_HALVES" : " -DROPE_NORM") +
                                           (ring ? " -DPREP_RING" : "") +
                                           (gs == 3   ? " -DGATE_HEAD -DNO_QKNORM"
                                            : gs == 2 ? " -DGATE_NONE -DNO_QKNORM"
                                            : gs      ? " -DGATE_SEP"
-                                                     : ""));
+                                                     : "") +
+                                          (rot & 1 ? " -DV8R" : "") + (rot & 2 ? " -DQK8R" : ""));
         for (int rope : {HD, gs == 3 ? 64 : 0}) {  // (the dims that turn)
           const float eps = 1e-6f, ts = rope ? std::pow(10000.0f, -2.0f / rope) : 0.0f;
           const float q_scale = 1.0f / std::sqrt((float)HD);
@@ -322,7 +347,10 @@ int main(int argc, char** argv) {
           // (an int8 row against its double values: within half a step of its scale block, and that scale the block's
           //  largest |value| / 127)
           int i8_bad = 0;
-          auto i8_row = [&](const std::vector<double>& ref, auto byte, auto scale) {
+          //  (rot: the row rotated first; norm: the factor its scale takes with it)
+          auto i8_row = [&](std::vector<double> ref, auto byte, auto scale, bool rotated = false, double norm = 1.0) {
+            if (rotated) rotate_head(ref, false);
+            for (double& x : ref) x *= norm;
             for (int b = 0; b < sb; ++b) {
               const int n = HD / sb;
               double amax = 0;
@@ -344,7 +372,8 @@ int main(int argc, char** argv) {
               rq.insert(rq.end(), o.begin(), o.end());
               gq.insert(gq.end(), qf.begin() + ((size_t)m * nh + h) * HD, qf.begin() + ((size_t)m * nh + h + 1) * HD);
               const size_t r = (size_t)m * nh + h;
-              i8_row(o, [&](int d) { return (double)qi[r * HD + d]; }, [&](int b) { return (double)qsc[r * sb + b]; });
+              i8_row(o, [&](int d) { return (double)qi[r * HD + d]; }, [&](int b) { return (double)qsc[r * sb + b]; },
+                     (rot & 2) != 0, rot & 2 ? 1.0 / HD : 1.0);
             }
             const int slot = ring ? pos % cap : pos, kk = slot % 16;
             for (int g = 0; g < nkv; ++g) {
@@ -363,9 +392,10 @@ int main(int argc, char** argv) {
               }
               // (K: [block][HD / 4 words][16 keys], word w holding dims 4w .. 4w + 3; V: [block][HD dims][16 keys])
               i8_row(o, [&](int d) { return (double)(int8_t)kq[((blk * (HD / 4) + d / 4) * 16 + kk) * 4 + d % 4]; },
-                     [&](int b) { return (double)ksc[(blk * sb + b) * 16 + kk]; });
+                     [&](int b) { return (double)ksc[(blk * sb + b) * 16 + kk]; }, (rot & 2) != 0);
               i8_row(vr, [&](int d) { return (double)(int8_t)vq[(blk * HD + d) * 16 + kk]; },
-                     [&](int b) { return (double)vsc[(blk * sb + b) * 16 + kk]; });
+                     [&](int b) { return (double)vsc[(blk * sb + b) * 16 + kk]; }, (rot & 1) != 0,
+                     rot & 1 ? 1.0 / HD : 1.0);
             }
           }
           int stray = 0;  // (bytes of slots not written)
@@ -383,8 +413,9 @@ int main(int argc, char** argv) {
           printf("attn_prep PREP_HD %d %s %-4s SB %d %-9s RoPE on %3d q rel err %.2e, k %.2e, v %.2e, int8 %d off, "
                  "%d stray %s\n",
                  HD, gs == 3 ? "halves" : "NORM", ring ? "ring" : "flat", sb,
-                 gs == 3 ? "gate head" : gs == 2 ? "no gate" : gs ? "gate own" : "q|gate", rope, eq, ek, ev, i8_bad,
-                 stray, ok ? "OK" : "FAIL");
+                 rot ? (gs == 3 ? "head QK8R" : rot == 1 ? "V8R" : rot == 2 ? "QK8R" : "both")
+                 : gs == 3 ? "gate head" : gs == 2 ? "no gate" : gs ? "gate own" : "q|gate", rope,
+                 eq, ek, ev, i8_bad, stray, ok ? "OK" : "FAIL");
           fails += !ok;
         }
       }
@@ -403,8 +434,8 @@ int main(int argc, char** argv) {
       for (int ring = 0; ring < (c.defs.empty() ? 1 : 2); ++ring) {
         const std::string o = "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + c.defs +
                               (c.table ? " -DROPE_TAB" : "") + (ring ? " -DPREP_RING" : "");
-        cl_kernel ks[2] = {cl.kernel(cl.build(src, o), "attn_prep"),
-                           cl.kernel(cl.build(src, o + " -DKV_BLK"), "attn_prep")};
+        cl_kernel ks[2] = {cl.kernel(build(cl, src, o), "attn_prep"),
+                           cl.kernel(build(cl, src, o + " -DKV_BLK"), "attn_prep")};
         const int HD = c.hd, cap = 128, ldq = (2 * nh + 2 * nkv) * HD + nh;
         for (auto [p0, T] : {std::pair{32, 48}, {37, 60}, {0, 16}, {35, 20}, {16, 41}, {ring ? 230 : 70, 57}}) {
           const int nrot = c.defs.empty() ? 64 : HD;
@@ -478,7 +509,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> out[3][3];
     for (int v = 0; v < 3; ++v) {  // (128 interleaved, 256, 128 a gate of its own)
       const std::vector<float>& qq = v == 0 ? q128 : v == 1 ? q256 : gsep;
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
                                         (v == 0 ? " -DGATE_HD=128" : v == 2 ? " -DGATE_HD=128 -DGATE_SEP" : ""));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -514,7 +545,7 @@ int main(int argc, char** argv) {
     cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, g40.size() * 4, g40.data());
     std::vector<uint8_t> out[2][3];
     for (int v = 0; v < 2; ++v) {
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=128") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=128") +
                                         (v ? " -DGATE_NONE" : " -DGATE_SEP"));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -536,6 +567,71 @@ int main(int argc, char** argv) {
     printf("attn_gate_quant GATE_NONE act32 %d: %s\n", act32, ok ? "byte for byte an open gate's, OK" : "FAIL");
     fails += !ok;
   }
+  // attn_combine_q (dense_fold(): a model without an output gate) against attn_combine, then attn_gate_quant
+  // -DGATE_NONE: the merged rows and the int8 rows, scales and sums byte for byte, with splits that hold no key (max
+  // -inf), 1 to 37 splits, a row's partials in any of 3 places; with H8's float copy of the rows (-DH8F) too;
+  // then with one gate value a head (-DGATE_HEAD, Spark-X), with that copy and without
+  struct CombCase { int hd; bool h8f, gate; };
+  for (const CombCase& c : {CombCase{128, false, false}, CombCase{256, false, false}, CombCase{128, true, false},
+                            CombCase{256, false, true}, CombCase{256, true, true}}) {
+    const int hd = c.hd;
+    const bool h8f = c.h8f;
+    const size_t h8f_off = (size_t)3 * 6 * hd;  // (after the int8 rows: M x K)
+    cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
+                                      (c.gate ? " -DGATE_HEAD" : " -DGATE_NONE") + " -DGATE_HD=" + std::to_string(hd) +
+                                      " -DCOMB_HD=" + std::to_string(hd) +
+                                      (h8f ? " -DH8F=" + std::to_string(h8f_off) : std::string()));
+    cl_kernel kc = cl.kernel(pr, "attn_combine"), kg = cl.kernel(pr, "attn_gate_quant");
+    cl_kernel kq = cl.kernel(pr, "attn_combine_q");
+    for (int ns : {1, 5, 16, 37}) {
+      const int heads = 6, K = heads * hd, M = 3;
+      std::vector<float> part((size_t)M * ns * heads * (hd + 2));
+      for (auto& x : part) x = nd(rng);
+      for (size_t r = 0; r < part.size() / (hd + 2); ++r) {
+        part[r * (hd + 2)] = r % 7 == 3 && ns > 1 ? -INFINITY : 3.0f * nd(rng);
+        part[r * (hd + 2) + 1] = 0.5f + std::fabs(nd(rng));
+      }
+      const int ldg = heads + 10;
+      std::vector<float> gv((size_t)M * ldg);
+      for (auto& x : gv) x = nd(rng);
+      cl_mem bp = cl.buffer(CL_MEM_READ_ONLY, part.size() * 4, part.data());
+      cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, gv.size() * 4, gv.data());
+      std::vector<uint8_t> z((size_t)M * K * (h8f ? 5 : 4), 0), res[2][4];
+      for (int v = 0; v < 2; ++v) {
+        cl_mem bs[4];  // (the merged rows, aq, asc, absum)
+        for (cl_mem& x : bs) x = cl.buffer(CL_MEM_READ_WRITE, z.size(), z.data());
+        int nss = ns, nn = heads, h = hd, KK = K, MM = M, ld = ldg, a32 = 1;
+        for (int row = 0, rows; row < M; row += rows) {  // (attn_combine_q: two rows in one launch, then one)
+          int prow = (row + 1) % M;
+          rows = v && row == 0 ? 2 : 1;
+          if (v && c.gate) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32, bg, ld);
+          else if (v) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32);
+          else set_args(kc, 0, bp, nss, nn, bs[0], row, h, prow);
+          size_t g[2] = {v ? (size_t)K / 16 : (size_t)K, (size_t)rows}, l[2] = {(size_t)(v ? 16 : 64), 1};
+          CL_CHECK(clEnqueueNDRangeKernel(cl.queue, v ? kq : kc, rows, nullptr, g, l, 0, nullptr, nullptr));
+        }
+        if (!v) {
+          set_args(kg, 0, bs[0], bg, ld, KK, MM, MM, bs[1], bs[2], bs[3], a32);
+          size_t gws[2] = {256, (size_t)M}, lws[2] = {256, 1};
+          CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kg, 2, nullptr, gws, lws, 0, nullptr, nullptr));
+        }
+        for (int x = 0; x < 4; ++x) {
+          res[v][x].resize(z.size());
+          CL_CHECK(clEnqueueReadBuffer(cl.queue, bs[x], CL_TRUE, 0, z.size(), res[v][x].data(), 0, nullptr, nullptr));
+          clReleaseMemObject(bs[x]);
+        }
+      }
+      size_t nz = 0;
+      for (uint8_t c : res[0][1]) nz += c != 0;
+      bool ok = nz > (size_t)M * K / 2;
+      for (int x = 0; x < 4; ++x) ok = ok && res[0][x] == res[1][x];
+      printf("attn_combine_q HD %d%s%s, %d splits: %s\n", hd, c.gate ? " GATE_HEAD" : "", h8f ? " with H8F" : "", ns,
+             ok ? "byte for byte the two launches', OK" : "FAIL");
+      fails += !ok;
+      clReleaseMemObject(bp);
+      clReleaseMemObject(bg);
+    }
+  }
   // attn_gate_quant -DGATE_HEAD (one gate value a head, Spark-X; 256-dim heads): against -DGATE_SEP with that value in
   // each of the head's 256 columns, byte for byte
   for (int act32 = 0; act32 < 2; ++act32) {
@@ -550,7 +646,7 @@ int main(int argc, char** argv) {
     for (int v = 0; v < 2; ++v) {
       const std::vector<float>& g = v ? gh : gs;
       cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, g.size() * 4, g.data());
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=256") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=256") +
                                         (v ? " -DGATE_HEAD" : " -DGATE_SEP"));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -571,6 +667,59 @@ int main(int argc, char** argv) {
     for (int b = 0; b < 3; ++b) ok = ok && out[0][b] == out[1][b];
     printf("attn_gate_quant GATE_HEAD act32 %d: %s\n", act32, ok ? "byte for byte a full gate's, OK" : "FAIL");
     fails += !ok;
+  }
+  // attn_gate_quant -DV8R (ARC_KV_V8R): the attention's output, in the rotated V's frame, brought back before the gate.
+  // Against the build without it on values the CPU rotated back: the same rows within a step of their int8 rounding
+  for (int hd : {128, 256}) {
+    for (int gate = 0; gate < 2; ++gate) {
+      const int K = nh * 128, M = 6, Mv = 5, ld = 2 * K;
+      std::vector<float> att((size_t)M * K), back(att.size()), qg((size_t)M * ld);
+      for (auto& x : att) x = nd(rng);
+      for (auto& x : qg) x = nd(rng);
+      for (size_t r = 0; r < att.size(); r += hd) {
+        std::vector<double> h(att.begin() + r, att.begin() + r + hd);
+        rotate_head(h, true);
+        for (int d = 0; d < hd; ++d) back[r + d] = (float)h[d];
+      }
+      std::vector<float> val[2];
+      std::vector<int8_t> q8[2];
+      cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, qg.size() * 4, qg.data());
+      for (int v = 0; v < 2; ++v) {
+        cl_program pr = build(cl, src, "-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=" + std::to_string(hd) +
+                                          (gate ? "" : " -DGATE_NONE") + (v ? " -DV8R" : ""));
+        cl_kernel k = cl.kernel(pr, "attn_gate_quant");
+        const std::vector<float>& in = v ? att : back;
+        cl_mem ba = cl.buffer(CL_MEM_READ_ONLY, in.size() * 4, const_cast<float*>(in.data()));
+        std::vector<uint8_t> z((size_t)M * K * 4, 0);
+        cl_mem bs[3];
+        for (cl_mem& b : bs) b = cl.buffer(CL_MEM_READ_WRITE, z.size(), z.data());
+        int l = ld, KK = K, MM = M, MV = Mv, a32 = 1;  // (a scale every 32 values: asc [m][K / 32])
+        set_args(k, 0, ba, bg, l, KK, MM, MV, bs[0], bs[1], bs[2], a32);
+        size_t gws[2] = {256, (size_t)M}, lws[2] = {256, 1};
+        CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 2, nullptr, gws, lws, 0, nullptr, nullptr));
+        std::vector<float> asc((size_t)M * K / 32);
+        val[v].resize(asc.size());
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, bs[1], CL_TRUE, 0, asc.size() * 4, asc.data(), 0, nullptr, nullptr));
+        val[v] = asc;
+        q8[v].resize((size_t)M * K);
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, bs[0], CL_TRUE, 0, q8[v].size(), q8[v].data(), 0, nullptr, nullptr));
+        for (cl_mem b : bs) clReleaseMemObject(b);
+        clReleaseMemObject(ba);
+      }
+      // (the scales, each the largest value of 32: equal to float rounding; the int8 values: a step apart at most)
+      double worst = 0, sum = 0;
+      for (size_t i = 0; i < val[0].size(); ++i) {
+        worst = std::max(worst, (double)std::fabs(val[0][i] - val[1][i]));
+        sum += std::fabs(val[0][i]);
+      }
+      int off = 0, nz = 0;
+      for (size_t i = 0; i < q8[0].size(); ++i) off += std::abs(q8[0][i] - q8[1][i]) > 1, nz += q8[0][i] != 0;
+      const bool ok = sum > 0 && worst < 1e-5 * sum / (Mv * K / 32) && !off && nz > Mv * K / 2;
+      printf("attn_gate_quant V8R GATE_HD %d %s: scales within %.1e of the mean one, %d values off %s\n", hd,
+             gate ? "q|gate" : "no gate", worst / (sum / (Mv * K / 32)), off, ok ? "OK" : "FAIL");
+      fails += !ok;
+      clReleaseMemObject(bg);
+    }
   }
   // The int8 attention over a ring (the shared attention's ring layers, Muse Glimmer: Engine::att_cap, 2026-12-19):
   // a window of 100 keys, prompt chunks of 160 (longer than the window), the ring's rows the window and a chunk
@@ -608,8 +757,8 @@ int main(int argc, char** argv) {
     };
     const std::string o8 = "-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DHPG=" + std::to_string(hpg) + " -DSB=1 -DHS=" +
                            std::to_string(hs);
-    cl_kernel kq8 = cl.kernel(cl.build(src, o8 + " -DTPW=" + std::to_string(tpw)), "attn_q8");
-    cl_kernel kcomb = cl.kernel(cl.build(src, "-cl-std=CL3.0 -cl-mad-enable"), "attn_combine");
+    cl_kernel kq8 = cl.kernel(build(cl, src, o8 + " -DTPW=" + std::to_string(tpw)), "attn_q8");
+    cl_kernel kcomb = cl.kernel(build(cl, src, "-cl-std=CL3.0 -cl-mad-enable"), "attn_combine");
     const size_t apart_n = (size_t)4 * 512 * nh * (HD + 2);
     cl_mem bpart = cl.buffer(CL_MEM_READ_WRITE, apart_n * 4);
     int bad_ring = 0, bad_ref = 0, steps = 0;
@@ -647,7 +796,7 @@ int main(int argc, char** argv) {
         } else {  // (attn_decode_rows at 16 * nsp >= 128: attn_split over up to 4 rows, attn_combine a row)
           int dt = 1;
           while (dt < T && dt < 4 && 16 * nsp * dt * 2 <= 512) dt *= 2;
-          cl_kernel ksp = cl.kernel(cl.build(src, o8 + " -DTPW=" + std::to_string(dt)), "attn_split");
+          cl_kernel ksp = cl.kernel(build(cl, src, o8 + " -DTPW=" + std::to_string(dt)), "attn_split");
           const int lsz = 16 * nsp * dt, plast = p0 + T - 1, lo = std::max(0, p0 - win + 1);
           int S = 256;
           while (S > 32 && ((plast - lo / S * S) / S + 1) * nkv * (lsz / 16) < 512) S /= 2;
@@ -716,7 +865,7 @@ int main(int argc, char** argv) {
     const int causal = form == 1, KVW = NKV * HD;
     const std::string defs = spark ? " -DDFL_HD=256 -DDFL_NO_QKNORM -DDFL_BLOCK_WIN" : "";
     const std::string base = "-cl-std=CL3.0 -cl-mad-enable", heads = spark ? "1" : std::to_string(G);
-    cl_program pr = cl.build(src, base + defs), pt = cl.build(src, base + " -DDFT_G=" + heads + defs);
+    cl_program pr = build(cl, src, base + defs), pt = build(cl, src, base + " -DDFT_G=" + heads + defs);
     auto rnd = [&](size_t n, float s) {
       std::vector<float> v(n);
       for (auto& x : v) x = nd(rng) * s;

@@ -7,9 +7,11 @@
 //    unless skip_loop_final_norm);
 //  - attention: q, k and v alone, no norms of q and k (Hparams::qk_norm), no output gate (gemm::AttnGate::None); RoPE
 //    on consecutive pairs over the whole 128-dim head (rope_norm); a SwiGLU FFN.
-// Two more precise forms, off until they are measured (2026-12-25), each alone or both: ARC_NB_FLOAT=1 (or
-// --attn-f32) the float attention on f16 K / V (layer_float_attn), ARC_NB_Q2=1 two int8 passes a product
-// (zero/gemm/accuracy.h).
+// Its modes (ARC_FN_PRECISE) are rows of gemm/modes.h: by default its prompt products run in H8 where the GPU kind has
+// it; 1 runs two int8 passes a product, without H8. In both, q and K are rotated
+// per head before their int8 rounding (ARC_KV_V8R=2, engine_setup.h). Two slower forms, each alone or both, by
+// switch only: ARC_NB_FLOAT=1 (or --attn-f32) the float attention on f16 K / V (layer_float_attn),
+// ARC_NB_Q2=1 two int8 passes a product (zero/gemm/accuracy.h).
 // llama.cpp's graph (src/models/nanbeige.cpp) and the model's modeling_nanbeige.py are the references;
 // tools/ref_nanbeige.h follows them in f32 for the KL. From PR #250 (chaples55).
 
@@ -61,11 +63,29 @@
       throw std::runtime_error("unsupported Nanbeige dimensions");
   }
 
+  // Fewer launches a layer (docs/design-shared-gemm.md 3.7), the same values bit for bit; ARC_DENSE_FOLD=0: every
+  // product on its own:
+  //  - q, k and v as one stack of rows (q and k alone where v has another type), and gate and up (load_attn,
+  //    load_weights). With H8, whose rotation and fused forms want them apart, the prompt's products read views of the
+  //    stack (Layer::wqs, gus) and up to 8 rows run it whole: stored once;
+  //  - up to 8 rows: the attention's merge also quantizes the row for the output product (attn_decode_rows).
+  // One token 14 -> 10 launches a layer, a prompt chunk without H8 13 -> 10.
+  // Spark-X2.6 too, whose file has q, k and v in one matrix: the gate a head joins them for up to 8 rows where it has
+  // their type (Q8_0, Q6_K, half of Q5_K_M's layers), and the merge gates the row. One token 13 -> 11, or 10
+  bool dense_fold() const { return (hp.arch == "nanbeige" || hp.arch == "spark2_5") && env01("ARC_DENSE_FOLD") != 0; }
+  // the stack alone, for every product; else, with H8, the stack and its views (load_w_stack's parts)
+  bool dense_stack() const { return dense_fold() && !h8_; }
+  // a pass of up to 8 rows takes the stack `s` in place of its parts (not from host memory, whose GEMVs run in pieces
+  // of one matrix, nor with ARC_OUTCH's column a matrix)
+  bool takes_stack(const GpuWeight& s, int T) const {
+    return s.raw && !s.host && T <= 8 && cur_T_ <= 8 && outch_ < 0;
+  }
+
   // Layer L's weights from the layer S that ran them before (Hparams::loop_layers): the same GPU buffers, each with its
   // chosen kernels; L keeps its own number, caches and attention form (load_attn's caches: alloc_kv)
   static void share_loop_weights(Layer& L, const Layer& S) {
     for (GpuWeight Layer::* w : {&Layer::wq, &Layer::wk, &Layer::wv, &Layer::wg, &Layer::wo, &Layer::gate, &Layer::up,
-                                 &Layer::down}) {
+                                 &Layer::down, &Layer::wqs, &Layer::gus}) {
       L.*w = S.*w;
       (L.*w).first = (S.*w).own();
     }

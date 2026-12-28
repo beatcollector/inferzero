@@ -732,6 +732,16 @@ inline void dequant_row(uint32_t type, const uint8_t* row, int K, float* out) {
     }
     return;
   }
+  if (type == GGML_Q1_0) {  // blocks of 128: f16 scale, element j = bit j % 8 of byte j / 8, value +d (1) or -d (0)
+    for (int b = 0; b < K / 128; ++b) {
+      const uint8_t* p = row + (size_t)b * 18;
+      uint16_t h;
+      memcpy(&h, p, 2);
+      const float d = fp16_to_f32(h);
+      for (int j = 0; j < 128; ++j) out[b * 128 + j] = (p[2 + j / 8] >> (j % 8)) & 1 ? d : -d;
+    }
+    return;
+  }
   if (type == GGML_Q2_0) {  // blocks of 64: f16 scale, element j = bits 2*(j%4) of byte j/4, value (q - 1) * d
     for (int b = 0; b < K / 64; ++b) {
       const uint8_t* p = row + (size_t)b * 18;
@@ -834,6 +844,7 @@ inline void quantize_act_cpu(const float* x, int M, int K, int8_t* aq, float* as
 // projections: K = 640) is padded to the next multiple with zero blocks (scale 0, dequantizing to zeros).
 inline bool is_small_block_type(uint32_t t) {
   return t == GGML_IQ4_NL || t == GGML_Q2_0 || t == GGML_MXFP4 || t == GGML_Q5_1 || t == GGML_NVFP4 ||
+         t == GGML_Q1_0 ||
          t == GGML_Q4_1 || t == GGML_Q5_0 || t == GGML_Q8_1;  // (since 2026-11-23, #88: on the GPU, no longer requantized to Q8_0 on the CPU)
 }
 // Types with a float scale per 32-block (their own block of 32): decoded into the W8 GEMM's
@@ -841,7 +852,7 @@ inline bool is_small_block_type(uint32_t t) {
 // types: PER32 in zero/kernels/decode.cl. (Q5_1: kept in its GGUF layout on the GPU, each block requantized to int8
 // with its own scale as it is decoded, since the per-32 form has no offset: decode.cl decode32.)
 inline bool is_per32_type(uint32_t t) {
-  return t == GGML_Q8_0 || t == GGML_Q4_0 || t == GGML_IQ4_NL || t == GGML_Q2_0 || t == GGML_MXFP4 ||
+  return t == GGML_Q8_0 || t == GGML_Q4_0 || t == GGML_IQ4_NL || t == GGML_Q2_0 || t == GGML_MXFP4 || t == GGML_Q1_0 ||
          t == GGML_Q5_1 || t == GGML_NVFP4 || t == GGML_Q4_1 || t == GGML_Q5_0 || t == GGML_Q8_1;  // (NVFP4: its per-16 scales folded per 32, nvfp4_block32_w8; Q4_1 as Q5_1)
 }
 inline int padded_k(int K) { return (K + 255) / 256 * 256; }
@@ -860,7 +871,8 @@ inline bool is_w8_type(uint32_t t) {
   switch (t) {
     case GGML_Q2_K: case GGML_Q3_K: case GGML_Q4_K: case GGML_Q5_K: case GGML_Q6_K: case GGML_IQ2_XXS: case GGML_IQ2_XS:
     case GGML_IQ2_S: case GGML_IQ3_XXS: case GGML_IQ3_S: case GGML_IQ1_S: case GGML_IQ1_M: case GGML_IQ4_XS: case GGML_Q8_0: case GGML_Q4_0:
-    case GGML_IQ4_NL: case GGML_Q2_0: case GGML_MXFP4: case GGML_Q5_1: case GGML_NVFP4: case GGML_Q4_1: case GGML_Q5_0: case GGML_Q8_1: return true;
+    case GGML_IQ4_NL: case GGML_Q2_0: case GGML_MXFP4: case GGML_Q5_1: case GGML_NVFP4: case GGML_Q4_1: case GGML_Q5_0:
+    case GGML_Q8_1: case GGML_Q1_0: return true;
     default: return false;
   }
 }
@@ -923,6 +935,14 @@ inline void gpu_raw_sb(uint32_t type, const uint8_t* src, uint8_t* dst) {
       dst[b] = src[17 * b];
       memcpy(dst + 8 + 16 * b, src + 17 * b + 1, 16);
     }
+    return;
+  }
+  if (type == GGML_Q1_0) {  // 2 blocks of 18 bytes (f16 d + 16 sign bytes) -> 2 scales, 4 zero bytes, 2 x 16
+    for (int b = 0; b < 2; ++b) {
+      memcpy(dst + 2 * b, src + 18 * b, 2);
+      memcpy(dst + 8 + 16 * b, src + 18 * b + 2, 16);
+    }
+    memset(dst + 4, 0, 4);
     return;
   }
   if (type == GGML_NVFP4) {  // 4 blocks of 36 bytes (4 scale bytes + 32 code bytes) -> the 16 scale bytes, then 4 x 32

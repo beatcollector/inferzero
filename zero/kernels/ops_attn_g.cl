@@ -1,16 +1,12 @@
 // Part of the non-GEMM kernels (zero/kernels/ops*.cl, KernelParts in zero/clrt.h): built after the parts before
-// it, whose definitions it uses. Float attention of Gemma 4 and Qwen3 dense (attn_prep_g, attn_fa_g / _gc / _gh, rope_table), then the
-// residual norms (add_norm_quant, add_rmsnorm), Gemma's PLE and the logit soft cap.
+// it, whose definitions it uses. The float attention of Qwen3 dense and Nemotron-H (attn_prep_g, attn_fa_g / _gc / _gh,
+// rope_table).
 
-// ---------------------------------------------------------------- Gemma 4
-// RoPE angles of rows pos0 .. pos0 + M_valid - 1 for one layer type (head size hd, base, optional frequency
-// factors): rt[m][i] = (cos, sin) of theta = pos * base^(-2i/hd) / ff[i], as attn_prep_g computes them, once per
-// forward pass instead of in every layer. grid (hd / 2, M_valid).
-__kernel void rope_table(__global float2* rt, int hd, int pos0, float theta_base, __global const float* ff,
-                         int use_ff) {
+// RoPE angles of rows pos0 .. pos0 + M_valid - 1 (head size hd): rt[m][i] = (cos, sin) of theta = pos * base^(-2i/hd),
+// once per forward pass instead of in every layer. grid (hd / 2, M_valid).
+__kernel void rope_table(__global float2* rt, int hd, int pos0, float theta_base) {
   const int fi = get_global_id(0), m = get_global_id(1);
-  float theta = (float)(pos0 + m) * pow(theta_base, -2.0f * (float)fi / (float)hd);
-  if (use_ff) theta /= ff[fi];
+  const float theta = (float)(pos0 + m) * pow(theta_base, -2.0f * (float)fi / (float)hd);
   rt[(size_t)m * (hd / 2) + fi] = (float2)(cos(theta), sin(theta));
 }
 
@@ -25,11 +21,9 @@ __kernel void rope_table(__global float2* rt, int hd, int pos0, float theta_base
     (dst)[8 * c_ + 6] = t_.s6; (dst)[8 * c_ + 7] = t_.s7;                               \
   }
 // Attention inputs for one (token, head) per sub-group: RMS norm per head (weighted for q and k), NEOX RoPE over all
-// HD dims (theta = pos * base^(-2i/HD) / ff[i] with optional frequency factors), V = RMS norm without weight of the
-// V projection, or of the raw K projection when the layer has none (has_v = 0); has_v = 2: the V projection as it
-// is, no norm. theta_base <= 0: no RoPE. int8 copies with a per-row scale:
-// q -> qi/qsc, K/V -> the 16-key-block cache (slot = pos % cap). Lane l holds dims [VPL*l, VPL*l + VPL).
-// qkv rows: [q nh*HD | k nkv*HD | v nkv*HD]. With rt (rope_table of these rows) the angles come from the table.
+// HD dims with the angles of rt (rope_table of these rows; theta_base <= 0: no RoPE), V as projected. The f32 query
+// goes to qf [M][nh][HD], the float K / V rows to kc / vc [kv head][cap][HD], slot = pos % cap (attn_fa_g reads them).
+// Lane l holds dims [VPL*l, VPL*l + VPL). qkv rows: [q nh*HD | k nkv*HD | v nkv*HD].
 // -DNO_QKNORM: q and k as projected, the positions kept; -DROPE_NORM: RoPE on consecutive pairs (2i, 2i + 1), angle i
 // (Nanbeige4.3's; the names and the rotation of attn_prep's sized forms, ops_attn.cl).
 // grid (16*(nh+nkv), M), local (16, 1).
@@ -38,12 +32,10 @@ __kernel void rope_table(__global float2* rt, int hd, int pos0, float theta_base
 #endif
 #define VPL (HD / 16)
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, int has_v, __global const float* qn,
-                          __global const float* kn, int M_valid, int pos0, float eps, float theta_base,
-                          __global const float* ff, int use_ff, float q_scale, __global char* qi,
-                          __global float* qsc, __global uint* kq, __global float* ksc, __global uchar* vq,
-                          __global float* vsc, int cap, __global const float2* rt, int f16kv, __global float* qf,
-                          __global KC_T* kc, __global VC_T* vc) {
+__kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, __global const float* qn,
+                          __global const float* kn, int M_valid, int pos0, float eps, float theta_base, float q_scale,
+                          int cap, __global const float2* rt, __global float* qf, __global KC_T* kc,
+                          __global VC_T* vc) {
   const int m = get_global_id(1), hs = get_global_id(0) / SG, lane = get_sub_group_local_id();
   if (m >= M_valid) return;
   const bool isq = hs < nh;
@@ -51,20 +43,16 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
   __global const float* row = qkv + (size_t)m * ldq;
   __global const float* src = isq ? row + (size_t)hs * HD : row + (size_t)(nh + kvh) * HD;
   float v[VPL];
-  float ss = 0.0f;
   LOADF(v, src + VPL * lane, VPL)
-#ifdef PREP_PLAIN  // (-DPREP_PLAIN: q, k and v as projected, no norms and no positions: Nemotron-H)
-  float r = 1.0f;
-#else
+#ifndef PREP_PLAIN  // (-DPREP_PLAIN: q, k and v as projected, no norms and no positions: Nemotron-H)
   // (norm weights, RoPE pairs and table in pieces of 8: whole-row copies spilled 4.6 KB per thread at HD 512)
 #define PRP (VPL < 8 ? VPL : 8)
-#ifdef NO_QKNORM
-  float r = 1.0f;
-#else
+#ifndef NO_QKNORM
+  float ss = 0.0f;
 #pragma unroll
   for (int i = 0; i < VPL; ++i) ss += v[i] * v[i];
   ss = sub_group_reduce_add(ss);
-  float r = rsqrt(ss / HD + eps);
+  const float r = rsqrt(ss / HD + eps);
   __global const float* nw = isq ? qn : kn;
 #pragma unroll
   for (int c0 = 0; c0 < VPL; c0 += PRP) {
@@ -79,20 +67,12 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
   __global const float* rtl = (__global const float*)(rt + (size_t)m * (HD / 2)) + VPL * lane;
 #pragma unroll
   for (int c0 = 0; c0 < VPL; c0 += PRP) {
-#ifdef RT_TABLE
     float rtv[PRP];
     LOADF(rtv, rtl + c0, PRP)
-#endif
 #pragma unroll
     for (int i = 0; i < PRP; i += 2) {
       const float a = v[c0 + i], b = v[c0 + i + 1];
-#ifdef RT_TABLE
       const float c = rtv[i], sn = rtv[i + 1];
-#else
-      const int fi = (VPL * lane + c0 + i) / 2;
-      const float theta = (float)pos * pow(theta_base, -2.0f * (float)fi / (float)HD) / (use_ff ? ff[fi] : 1.0f);
-      const float c = cos(theta), sn = sin(theta);
-#endif
       v[c0 + i] = a * c - b * sn;
       v[c0 + i + 1] = a * sn + b * c;
     }
@@ -107,31 +87,11 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
     float pv[PRP], rtv[2 * PRP];  // this lane's (cos, sin) pairs: angles (VPL * lane) % (HD / 2) + c0 ..
 #pragma unroll
     for (int i = 0; i < PRP; ++i) pv[i] = intel_sub_group_shuffle_xor(v[c0 + i], 8);
-#ifdef RT_TABLE  // (-DRT_TABLE: the caller always passes the table; the angles' code below (pow / cos / sin, ~8,000 of
-                 //  the kernel's 8,500 instructions) is left out. Without it: the Gemma 4 drafter's layers, no table)
     LOADF(rtv, rtl + 2 * c0, 2 * PRP)
-#else
-    if (rt) { LOADF(rtv, rtl + 2 * c0, 2 * PRP) }
-#endif
 #pragma unroll
     for (int i = 0; i < PRP; ++i) {
-      const int e = VPL * lane + c0 + i, fi = e % (HD / 2);
-      float c, sn;
-#ifdef RT_TABLE
-      c = rtv[2 * i];
-      sn = rtv[2 * i + 1];
-      (void)fi;
-#else
-      if (rt) {
-        c = rtv[2 * i];
-        sn = rtv[2 * i + 1];
-      } else {
-        float theta = (float)pos * pow(theta_base, -2.0f * (float)fi / (float)HD);
-        if (use_ff) theta /= ff[fi];
-        c = cos(theta);
-        sn = sin(theta);
-      }
-#endif
+      const int e = VPL * lane + c0 + i;
+      const float c = rtv[2 * i], sn = rtv[2 * i + 1];
       v[c0 + i] = e < HD / 2 ? v[c0 + i] * c - pv[i] * sn : v[c0 + i] * c + pv[i] * sn;
     }
   }
@@ -139,87 +99,103 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
 #endif
 #undef PRP
 #endif
-  float amax = 0.0f;
-#pragma unroll
-  for (int i = 0; i < VPL; ++i) {
-    if (isq) v[i] *= q_scale;
-    amax = fmax(amax, fabs(v[i]));
-  }
-#pragma unroll
-  for (int o = 1; o < 16 / SB; o <<= 1) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, o));  // scale block
-  float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-  uint pk[VPL / 4];
-#pragma unroll
-  for (int c = 0; c < VPL / 4; ++c) pk[c] = 0;
-#pragma unroll
-  for (int i = 0; i < VPL; ++i) pk[i / 4] |= (uint)(convert_int_rte(v[i] * inv) & 0xFF) << (8 * (i % 4));
-  // (f16kv bit 0: the f32 query and the float K / V rows for attn_fa_g as well: kc / vc [kv head][cap][HD], slot =
-  //  pos % cap)
-  if (f16kv & 1) {
-    if (isq) {
-      __global float* qd = qf + ((size_t)m * nh + hs) * HD + VPL * lane;
-#pragma unroll
-      for (int i = 0; i < VPL; ++i) qd[i] = v[i];
-    } else {
-      __global KC_T* kd = kc + ((size_t)kvh * cap + pos % cap) * HD + VPL * lane;
-#pragma unroll
-      for (int i = 0; i < VPL; ++i) KST1(v[i], kd + i);
-    }
-  }
   if (isq) {
-    __global uint* dst = (__global uint*)(qi + ((size_t)m * nh + hs) * HD) + (VPL / 4) * lane;
+    __global float* qd = qf + ((size_t)m * nh + hs) * HD + VPL * lane;
 #pragma unroll
-    for (int c = 0; c < VPL / 4; ++c) dst[c] = pk[c];
-    if (lane % (16 / SB) == 0) qsc[((size_t)m * nh + hs) * SB + lane / (16 / SB)] = amax / 127.0f;
+    for (int i = 0; i < VPL; ++i) qd[i] = v[i] * q_scale;
     return;
   }
-  const int slot = pos % cap, kk = slot % 16;
-  const size_t blk = (size_t)kvh * (cap / 16) + slot / 16;
-  // (f16kv bit 1: this layer keeps no int8 K / V copy, only the drafter's layers do)
-  const bool i8 = !(f16kv & 2);
+  const size_t at = ((size_t)kvh * cap + pos % cap) * HD + VPL * lane;
 #pragma unroll
-  for (int c = 0; c < VPL / 4; ++c)
-    if (i8) kq[(blk * (HD / 4) + (VPL / 4) * lane + c) * 16 + kk] = pk[c];
-  // V: the V projection, or the raw K projection, RMS-normalized without weight
-  // (the raw K projection is read again from qkv, an input only: a register copy of it spilled at HD 512)
+  for (int i = 0; i < VPL; ++i) KST1(v[i], kc + at + i);
   float raw[VPL];
-  if (has_v) {
-    __global const float* vs = row + (size_t)(nh + nkv + kvh) * HD;
-    ss = 0.0f;
-    LOADF(raw, vs + VPL * lane, VPL)
+  LOADF(raw, row + (size_t)(nh + nkv + kvh) * HD + VPL * lane, VPL)
 #pragma unroll
-    for (int i = 0; i < VPL; ++i) ss += raw[i] * raw[i];
-    ss = sub_group_reduce_add(ss);
-  } else {
-    LOADF(raw, src + VPL * lane, VPL)
-  }
-  r = has_v == 2 ? 1.0f : rsqrt(ss / HD + eps);
-  float vmax = 0.0f;
-#pragma unroll
-  for (int i = 0; i < VPL; ++i) { raw[i] *= r; vmax = fmax(vmax, fabs(raw[i])); }
-#pragma unroll
-  for (int o = 1; o < 16 / SB; o <<= 1) vmax = fmax(vmax, intel_sub_group_shuffle_xor(vmax, o));
-  inv = vmax > 0.0f ? 127.0f / vmax : 0.0f;
-#pragma unroll
-  for (int i = 0; i < VPL; ++i)
-    if (i8) vq[(blk * HD + VPL * lane + i) * 16 + kk] = (uchar)convert_int_rte(raw[i] * inv);
-  if (i8 && lane % (16 / SB) == 0) {  // scales [block][scale block][key]
-    ksc[(blk * SB + lane / (16 / SB)) * 16 + kk] = amax / 127.0f;
-    vsc[(blk * SB + lane / (16 / SB)) * 16 + kk] = vmax / 127.0f;
-  }
-  if (f16kv & 1) {
-    __global VC_T* vd = vc + ((size_t)kvh * cap + pos % cap) * HD + VPL * lane;
-#pragma unroll
-    for (int i = 0; i < VPL; ++i) VST1(raw[i], vd + i);
-  }
+  for (int i = 0; i < VPL; ++i) VST1(raw[i], vc + at + i);
 }
 
-// Gemma 4 attention in float (two-pass mode, QUEUE F21.3): f32 queries (qf [M][nh][HD]) against f16 K / V rows
-// (kc / vc [kv head][cap][HD], slot = position % cap, written by attn_prep_g), f32 scores, softmax and P.V; no
-// 1/sqrt(d) (Gemma 4). Query position p0 + m sees the keys lo .. hi: lo = p - win + 1 (win > 0, sliding) or 0,
-// hi = p, or nc_hi inside a non-causal span [nc_lo, nc_hi] (an image). Each row is computed alone (its result does
-// not depend on the other rows of the launch): verification rows equal single tokens. One sub-group per (GQ q heads
-// of one kv head, row); keys in blocks of 16, lane = key for the scores, lane = 16 dims per 256 for P.V
+// -DFA_SETS: a row's keys are a list of two sets (zero/gemm/strategies/attn_float_sets.h), one row of K for K and V
+// alike: first the last win positions up to the row's own, in order (from position pn on in kn, this pass's rows;
+// before it in kc, a ring of cap rows: slot = position % cap), then nsel[t] rows of k2, the indices sel[t][..]. The
+// forms below take blocks of 16 of the list from its start, with lo .. hi its first and last index. sinks: a score a
+// head whose key has no value. The scores times 1 / sqrt(HD). The output: its last nrot values rotated back as
+// adjacent pairs by the row's angles (tab row t + toff: (cos, sin) of nrot / 2 frequencies), stored in groups of hpo
+// heads: out [head / hpo][Mp rows][hpo][HD]. K_I8: the rows in int8.
+#ifdef FA_SETS
+// (K_I8: a row is HD int8 values, then HD / 128 floats, the scale of each 128 values)
+#ifdef K_I8
+#define FA_KST (HD + HD / 32)  // (elements from a key row to the next)
+#define FA_KSC(row, e) (((__global const float*)((row) + HD))[(e) / 128])
+#define FA_LDI(n, p) convert_float##n(vload##n(0, p))
+#define FA_LDP(n, row, e) (FA_LDI(n, (row) + (e)) * FA_KSC(row, e))  // (values e .. e + n - 1 of a key row, as V)
+#define FAK16(p, c) FA_LDP(16, p, 16 * (c))
+#else
+#define FA_KST HD
+#define FAK16(p, c) KLD16((p) + 16 * (c))
+#ifdef K_F16
+#define FA_LDN(n, p) vload_half##n(0, p)
+#else
+#define FA_LDN(n, p) vload##n(0, p)
+#endif
+#define FA_LDP(n, row, e) FA_LDN(n, (row) + (e))
+#endif
+#define FA_SC *rsqrt((float)HD)
+#define FA_SET_ARGS                                                                                                 \
+  , __global const KC_T* kn, int pn, __global const KC_T* k2, __global const int* sel, __global const int* nsel,    \
+      int use2, int ldsel, __global const float* sinks, __global const float2* tab, int nrot, int toff, int hpo,    \
+      int Mp
+inline __global const KC_T* fa_set_row(int i, int s0, int nw, int pn, __global const KC_T* kc, int cap,
+                                       __global const KC_T* kn, __global const KC_T* k2, __global const int* selr) {
+  if (i >= nw) return k2 + (size_t)selr[i - nw] * FA_KST;
+  const int p = s0 + i;
+  return p >= pn ? kn + (size_t)(p - pn) * FA_KST : kc + (size_t)(p % cap) * FA_KST;
+}
+// (row t's list: its first position, how many recent keys, and the last index)
+#define FA_SET_LIST(t)                                                                                      \
+  const int set_s0 = max(0, pos0 + (t) - win + 1), set_nw = pos0 + (t) - set_s0 + 1;                        \
+  const int set_hi = set_nw + (use2 ? nsel[t] : 0) - 1;                                                     \
+  __global const int* set_sel = sel + (size_t)(t) * ldsel;
+#define FA_SET_ROW(i) fa_set_row(i, set_s0, set_nw, pn, kc, cap, kn, k2, set_sel)
+// values e0 .. e0 + n - 1 (n even) of head h's output for row t
+inline void fa_set_store(const float* o, int n, int e0, int h, int t, __global const float2* tab, int nrot, int toff,
+                         int hpo, int Mp, __global float* out) {
+  __global float* d = out + ((size_t)(h / hpo) * Mp + t) * (hpo * HD) + (h % hpo) * HD + e0;
+  const int r0 = HD - nrot;
+#pragma unroll
+  for (int i = 0; i < n; i += 2) {
+    float a = o[i], b = o[i + 1];
+    if (e0 + i >= r0) {
+      const float2 cs = tab[(size_t)(t + toff) * (nrot / 2) + (e0 + i - r0) / 2];
+      const float x = a, y = b;
+      a = x * cs.x + y * cs.y;
+      b = -x * cs.y + y * cs.x;
+    }
+    d[i] = a;
+    d[i + 1] = b;
+  }
+}
+#else
+#define FA_SET_ARGS
+#define FA_LDP(n, p, e) VLD##n(p)  // (p: the value's place already)
+#define FAK16(p, c) KLD16((p) + 16 * (c))
+#define FA_SC
+#endif
+
+#ifdef FA_RING_STORE
+// The recent keys' ring after a pass: positions max(pos, pos + T - W) .. pos + T - 1 of this pass's rows into slots
+// p % W, rows of KS elements. grid (KS, min(T, W)).
+__kernel void fa_ring_store(__global const KC_T* rows, __global KC_T* ring, int W, int KS, int pos, int T) {
+  const int d = get_global_id(0), p = max(pos, pos + T - W) + get_global_id(1);
+  ring[(size_t)(p % W) * KS + d] = rows[(size_t)(p - pos) * KS + d];
+}
+#endif
+
+// The attention in float (QUEUE F21.3): f32 queries (qf [M][nh][HD]) against f16 K / V rows
+// (kc / vc [kv head][cap][HD], slot = position % cap, written by attn_prep_g), f32 scores, softmax and P.V; the
+// 1/sqrt(d) in the query already. Query position p0 + m sees the keys lo .. hi: lo = p - win + 1 (win > 0, sliding) or
+// 0, hi = p. Each row is computed alone (its result does not depend on the other rows of the launch): verification
+// rows equal single tokens. One sub-group per (GQ q heads of one kv head, row); keys in blocks of 16, lane = key for
+// the scores, lane = 16 dims per 256 for P.V
 // (head 128: 8 dims per lane).
 // grid (16, nh / GQ, M), local (16, 1, 1).
 // -DFA_ROWS=R (prompt chunks): a work-group of R consecutive rows, one sub-group each as above, loads every block of
@@ -245,8 +221,10 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
 // result alone and in a verification launch); each split runs the loop below over its blocks and writes its
 // unnormalized output, its max and its sum to part, and attn_fa_gc combines them. One row alone used to be 8
 // sub-groups scanning every key: 26B at 14K context, 142 ms of attention per token.
+#ifndef FA_SMAX
 #define FA_SMAX 64
 #define FA_BPS 8
+#endif
 inline void fa_split_range(int lo, int hi, int sp, int* b0, int* b1) {  // blocks [b0, b1) of split sp (empty: b0 >= b1)
   const int nb = hi / 16 - lo / 16 + 1, ns = min(FA_SMAX, (nb + FA_BPS - 1) / FA_BPS), per = (nb + ns - 1) / ns;
   *b0 = lo / 16 + sp * per;
@@ -254,6 +232,14 @@ inline void fa_split_range(int lo, int hi, int sp, int* b0, int* b1) {  // block
 }
 #ifndef FA_ROWS
 #define FA_ROWS 1
+#endif
+#ifdef FA_SETS
+#if !defined(FA_SPLIT) || FA_ROWS > 1
+#error "attn_fa_g -DFA_SETS: the split form only"
+#endif
+#define FVLOAD_AT(row, e) FA_LDP(FVW, row, (e) + FVW * lane)
+#else
+#define FVLOAD_AT(p, e) FVLOAD_H((p) + (e))
 #endif
 #if FA_ROWS > 1 && defined(K_F16)
 #error "FA_ROWS copies f32 K rows as 32-bit words: not with K_F16"
@@ -264,10 +250,11 @@ inline void fa_split_range(int lo, int hi, int sp, int* b0, int* b1) {  // block
 #endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __global const VC_T* vc, int cap, int nh,
-                        int nkv, int pos0, int M_valid, __global float* out, int win, int nc_lo, int nc_hi
+                        int nkv, int pos0, int M_valid, __global float* out, int win
 #ifdef FA_SPLIT
                         , int sgrid, __global float* part
 #endif
+                        FA_SET_ARGS
                         ) {
   const int lane = get_sub_group_local_id();
 #ifdef FA_SPLIT
@@ -284,8 +271,13 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
   const int mr = m;
 #endif
   const int pos = pos0 + mr, g = (hg * GQ) / (nh / nkv);
+#ifdef FA_SETS
+  FA_SET_LIST(mr)
+  const int lo = 0, hi = set_hi;
+#else
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
-  const int hi = (pos >= nc_lo && pos <= nc_hi) ? nc_hi : pos;
+  const int hi = pos;
+#endif
   __global const float* qp = qf + ((size_t)mr * nh + hg * GQ) * HD;
   __global const KC_T* kb = kc + (size_t)g * cap * HD;
   __global const VC_T* vb = vc + (size_t)g * cap * HD;
@@ -297,11 +289,17 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
     lp[r] = 0.0f;
 #pragma unroll
     for (int c = 0; c < FDC; ++c) o[r][c] = 0.0f;
+#ifdef FA_SETS  // (the sink: in the first split, exp(sink - mx) = 1 in lane 0's sum)
+    if (sp == 0) {
+      mx[r] = sinks[hg * GQ + r];
+      lp[r] = lane == 0 ? 1.0f : 0.0f;
+    }
+#endif
   }
 #if FA_ROWS > 1
   // the work-group's blocks: its first row's lo to its last row's hi (both grow with the position)
   const int m0 = get_group_id(2) * FA_ROWS, m1 = min(m0 + FA_ROWS, M_valid) - 1, q0 = pos0 + m0, q1 = pos0 + m1;
-  const int blo = (win > 0 ? max(0, q0 - win + 1) : 0) / 16, bhi = ((q1 >= nc_lo && q1 <= nc_hi) ? nc_hi : q1) / 16;
+  const int blo = (win > 0 ? max(0, q0 - win + 1) : 0) / 16, bhi = q1 / 16;
   const int tid = get_local_id(2) * 16 + lane;
   for (int b = blo; b <= bhi; ++b) {
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -330,11 +328,13 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
     for (int r = 0; r < GQ; ++r) s[r] = 0.0f;
 #if FA_ROWS > 1
     __local const KC_T* krow = (__local const KC_T*)sk + lane * FA_KS;
+#elif defined(FA_SETS)
+    __global const KC_T* krow = valid ? FA_SET_ROW(p) : kn;
 #else
     __global const KC_T* krow = kb + (size_t)(t0s + lane) * HD;
 #endif
     for (int c = 0; c < HD / 16; ++c) {
-      const float16 kv = valid ? KLD16(krow + 16 * c) : (float16)0.0f;
+      const float16 kv = valid ? FAK16(krow, c) : (float16)0.0f;
 #pragma unroll
       for (int r = 0; r < GQ; ++r) {
         const float qc = as_float(intel_sub_group_block_read((__global const uint*)(qp + r * HD + 16 * c)));
@@ -352,7 +352,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
     }
 #pragma unroll
     for (int r = 0; r < GQ; ++r) {
-      const float sv = valid ? s[r] : -INFINITY;
+      const float sv = valid ? s[r] FA_SC : -INFINITY;
       const float mn = fmax(mx[r], sub_group_reduce_max(sv));
       const float corr = exp(mx[r] - mn);
       const float pr = valid ? exp(sv - mn) : 0.0f;
@@ -367,12 +367,14 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
       if (pj < lo || pj > hi) continue;  // (the same for every lane)
 #if FA_ROWS > 1
       __local const VC_T* vrow = (__local const VC_T*)sv + j * HD + FVW * lane;
+#elif defined(FA_SETS)
+      __global const KC_T* vrow = FA_SET_ROW(pj);
 #else
       __global const VC_T* vrow = vb + (size_t)(t0s + j) * HD + FVW * lane;
 #endif
 #pragma unroll
       for (int c = 0; c < FDC; ++c) {
-        const FVT vv = FVLOAD_H(vrow + 16 * FVW * c);
+        const FVT vv = FVLOAD_AT(vrow, 16 * FVW * c);
 #pragma unroll
         for (int r = 0; r < GQ; ++r) o[r][c] = fma((FVT)sub_group_broadcast(s[r], j), vv, o[r][c]);
       }
@@ -399,14 +401,23 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
 }
 // The FA_SPLIT partials of each (row, head) combined: out = sum_s o_s e^(mx_s - mx) / sum_s L_s e^(mx_s - mx), the
 // splits in order. grid (HD, nh, M).
-__kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_valid, __global float* out, int win,
-                         int nc_lo, int nc_hi
+__kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_valid, __global float* out, int win
+#ifdef FA_SETS
+                         , __global const int* nsel, int use2, __global const float2* tab, int nrot, int toff,
+                         int hpo, int Mp
+#endif
                          ) {
   const int d = get_global_id(0), h = get_global_id(1), m = get_global_id(2);
   if (m >= M_valid) return;
   const int pos = pos0 + m;
+#ifdef FA_SETS
+  const int lo = 0, hi = pos - max(0, pos - win + 1) + (use2 ? nsel[m] : 0);  // (as FA_SET_LIST)
+  const int d2 = d >= HD - nrot ? d ^ 1 : d;  // (the other value of d's rotated pair)
+  float num2 = 0.0f;
+#else
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
-  const int hi = (pos >= nc_lo && pos <= nc_hi) ? nc_hi : pos;
+  const int hi = pos;
+#endif
   __global const float* pp = part + ((size_t)m * nh + h) * FA_SMAX * (HD + 2);
   float mx = -INFINITY;
   for (int sp = 0; sp < FA_SMAX; ++sp) {
@@ -424,18 +435,32 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
     const float w = exp(q[HD + 1] - mx);
     num = fma(q[d], w, num);
     den = fma(q[HD], w, den);
+#ifdef FA_SETS
+    num2 = fma(q[d2], w, num2);
+#endif
   }
+#ifdef FA_SETS  // (rotated back and grouped, as fa_set_store)
+  float v = num / den;
+  if (d2 != d) {
+    const float u = num2 / den;
+    const float2 cs = tab[(size_t)(m + toff) * (nrot / 2) + (d - (HD - nrot)) / 2];
+    v = d & 1 ? -u * cs.y + v * cs.x : v * cs.x + u * cs.y;
+  }
+  out[((size_t)(h / hpo) * Mp + m) * (hpo * HD) + (h % hpo) * HD + d] = v;
+#else
   out[((size_t)m * nh + h) * HD + d] = num / den;
+#endif
 }
 #undef FDC
 #undef FVW
 #undef FVT
 #undef FVLOAD_H
+#undef FVLOAD_AT
 #undef FVSTORE
 #endif  // FA_G
 
-// attn_fa_g for prompt chunks of the wide-head layers (-DFA_GH, two-pass mode; Gemma 4's global layers, head 512, 8
-// q heads per kv head): the same results bit for bit with each key row read once per row instead of once per pair of
+// attn_fa_g for prompt chunks of the wide-head layers (-DFA_GH; tuned at head 512, 8 q heads
+// per kv head): the same results bit for bit with each key row read once per row instead of once per pair of
 // q heads. A work-group = one row x one kv head, FS sub-groups. Per step the FS sub-groups take FS consecutive blocks
 // of 16 keys, one each, and score it for all HPG q heads (lane = key, each score the same fma chain over the dims as
 // attn_fa_g), into local memory. Then every sub-group runs the blocks' softmax updates in order for all heads (the
@@ -464,9 +489,13 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
 #if (FA_QB != 1 && FA_QB != 2 && FA_QB != 4) || (HD / 16) % FA_QB || (FA_QB > 1 && KB != 1)
 #error "FA_QB: 1, 2 or 4, dividing HD / 16, with KB 1"
 #endif
+#if defined(FA_SETS) && (GR != 1 || FA_QB != 1)
+#error "FA_SETS: one query row a work-group, FA_QB 1"
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __global const VC_T* vc, int cap, int nh,
-                         int nkv, int pos0, int M_valid, __global float* out, int win, int nc_lo, int nc_hi
+                         int nkv, int pos0, int M_valid, __global float* out, int win
+                         FA_SET_ARGS
                          ) {
   __local float sc[FS * KB][GRH][16];
   const int lane = get_sub_group_local_id(), sgi = get_sub_group_id();
@@ -477,9 +506,13 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
   for (int r = 0; r < GR; ++r) {
     const int pos = pos0 + min(m0 + r, M_valid - 1);
     lor[r] = win > 0 ? max(0, pos - win + 1) : 0;
-    hir[r] = (pos >= nc_lo && pos <= nc_hi) ? nc_hi : pos;
+    hir[r] = pos;
     if (m0 + r >= M_valid) lor[r] = 1, hir[r] = 0;  // (padding row: no keys)
   }
+#ifdef FA_SETS
+  FA_SET_LIST(m0)
+  lor[0] = 0, hir[0] = set_hi;
+#endif
   int lo = lor[0], hi = hir[0];
 #pragma unroll
   for (int r = 1; r < GR; ++r)
@@ -499,6 +532,10 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
     mx[h] = -INFINITY;
     lp[h] = 0.0f;
     o[h] = 0.0f;
+#ifdef FA_SETS  // (the sink: exp(sink - mx) = 1 in lane 0's sum, scaled with the rest from here on)
+    mx[h] = sinks[g * HPG + hb + h];
+    lp[h] = lane == 0 ? 1.0f : 0.0f;
+#endif
   }
   const int b0 = lo / 16, b1 = hi / 16;
   for (int bs = b0; bs <= b1; bs += FS * KB) {
@@ -512,7 +549,9 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
         any[kk] = b <= b1 && p >= lo && p <= hi;
         // (head 512: one modulo per block, cap a multiple of 16; 26B, 13,921 tokens: global attention 16.4 -> 15.3 s.
         //  Head 256 keeps one per key: per block it was 5 % slower there; the same slots either way)
-#if HD >= 512
+#ifdef FA_SETS
+        krow[kk] = any[kk] ? FA_SET_ROW(p) : kn;
+#elif HD >= 512
         krow[kk] = kb + (size_t)((b * 16) % cap + lane) * HD;
 #else
         krow[kk] = kb + (size_t)(p % cap) * HD;
@@ -559,7 +598,7 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
       for (int c = 0; c < HD / 16; ++c) {
         float16 kv[KB];
 #pragma unroll
-        for (int kk = 0; kk < KB; ++kk) kv[kk] = any[kk] ? KLD16(krow[kk] + 16 * c) : (float16)0.0f;
+        for (int kk = 0; kk < KB; ++kk) kv[kk] = any[kk] ? FAK16(krow[kk], c) : (float16)0.0f;
 #pragma unroll
         for (int h = 0; h < GRH; ++h) {
           const int r = h / HL, m = min(m0 + r, M_valid - 1);
@@ -586,7 +625,7 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
 #pragma unroll
         for (int h = 0; h < GRH; ++h) {
           const int r = h / HL;
-          sc[KB * sgi + kk][h][lane] = b <= b1 && p >= lor[r] && p <= hir[r] ? s[kk][h] : -INFINITY;
+          sc[KB * sgi + kk][h][lane] = b <= b1 && p >= lor[r] && p <= hir[r] ? s[kk][h] FA_SC : -INFINITY;
         }
       }
     }
@@ -610,21 +649,23 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
       for (int j = 0; j < 16; ++j) {
         const int pj = t0 + j;
         if (pj < lo || pj > hi) continue;  // (the same for every lane)
-#if HD >= 512
+#ifdef FA_SETS
+        __global const KC_T* vrow = FA_SET_ROW(pj);
+#elif HD >= 512
         __global const VC_T* vrow = vb + (size_t)(t0s + j) * HD + sgi * (HD / FS) + GD * lane;
 #else
         __global const VC_T* vrow = vb + (size_t)(pj % cap) * HD + sgi * (HD / FS) + GD * lane;
 #endif
 #if GD == 4
-        const float4 vv = VLD4(vrow);
+        const float4 vv = FA_LDP(4, vrow, sgi * (HD / FS) + GD * lane);
 #pragma unroll
         for (int h = 0; h < GRH; ++h) o[h] = fma((float4)sub_group_broadcast(pr[h], j), vv, o[h]);
 #elif GD == 8
-        const float8 vv = VLD8(vrow);
+        const float8 vv = FA_LDP(8, vrow, sgi * (HD / FS) + GD * lane);
 #pragma unroll
         for (int h = 0; h < GRH; ++h) o[h] = fma((float8)sub_group_broadcast(pr[h], j), vv, o[h]);
 #else
-        const float16 vv = VLD16(vrow);
+        const float16 vv = FA_LDP(16, vrow, sgi * (HD / FS) + GD * lane);
 #pragma unroll
         for (int h = 0; h < GRH; ++h) o[h] = fma((float16)sub_group_broadcast(pr[h], j), vv, o[h]);
 #endif
@@ -638,7 +679,18 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
     const float L = sub_group_reduce_add(lp[h]);
     if (m < M_valid) {
       __global float* op = out + ((size_t)m * nh + g * HPG + hb + h % HL) * HD + sgi * (HD / FS) + GD * lane;
+#ifdef FA_SETS
+      float v[GD];
+      (void)op;
 #if GD == 4
+      vstore4(o[h] / L, 0, v);
+#elif GD == 8
+      vstore8(o[h] / L, 0, v);
+#else
+      vstore16(o[h] / L, 0, v);
+#endif
+      fa_set_store(v, GD, sgi * (HD / FS) + GD * lane, g * HPG + hb + h, m, tab, nrot, toff, hpo, Mp, out);
+#elif GD == 4
       vstore4(o[h] / L, 0, op);
 #elif GD == 8
       vstore8(o[h] / L, 0, op);
@@ -653,117 +705,3 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
 #undef KB
 #undef FA_QB
 #endif  // FA_GH
-// Single-token rows: x[m] = (x[m] + rmsnorm(t[m]) * w) * s (as add_rmsnorm), then the next GEMV input from the new
-// x[m]: rmsnorm(x[m]) * w2 (or x[m] itself with w2_norm = 0) quantized like rmsnorm_quant. The new values stay in
-// registers for the second step (sub-group j, lane l: elements 256 (j + 16 i) + 16 l .. +15; K <= 16384): reading
-// them back from x could return the pre-update values from L1. grid (256, M_valid), local (256, 1).
-#ifndef ANQ_MAX  // (superblocks per sub-group: the engine passes ceil(K / 256 / 16))
-#define ANQ_MAX 4
-#endif
-__attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void add_norm_quant(__global float* x, __global const float* t, __global const float* w, int K, float eps,
-                             float s, __global const float* w2, int w2_norm, int M, __global char* aq,
-                             __global float* asc, __global ushort* absum, int act32) {
-  const int m = get_group_id(1), lane = get_sub_group_local_id(), sg = get_sub_group_id(), nsg = get_num_sub_groups();
-  __global const float* tr = t + (size_t)m * K;
-  __global float* xr = x + (size_t)m * K;
-  float ss = 0.0f;
-  for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += tr[i] * tr[i];
-  ss = work_group_reduce_add(ss);
-  const float r = rsqrt(ss / K + eps);
-  float xv[ANQ_MAX][16], s2 = 0.0f;
-#pragma unroll
-  for (int j = 0; j < ANQ_MAX; ++j) {
-    const int sb = sg + j * nsg;
-    if (sb < K / 256) {
-      const int base = sb * 256 + 16 * lane;
-      float xo[16], to[16], wo[16];
-      LOADF(xo, xr + base, 16)
-      LOADF(to, tr + base, 16)
-      LOADF(wo, w + base, 16)
-#pragma unroll
-      for (int i = 0; i < 16; ++i) {
-        const float v = (xo[i] + to[i] * r * wo[i]) * s;
-        xv[j][i] = v;
-        s2 += v * v;
-      }
-      vstore8((float8)(xv[j][0], xv[j][1], xv[j][2], xv[j][3], xv[j][4], xv[j][5], xv[j][6], xv[j][7]), 0, xr + base);
-      vstore8((float8)(xv[j][8], xv[j][9], xv[j][10], xv[j][11], xv[j][12], xv[j][13], xv[j][14], xv[j][15]), 0,
-              xr + base + 8);
-    }
-  }
-  s2 = work_group_reduce_add(s2);
-  const float r2 = w2_norm ? rsqrt(s2 / K + eps) : 1.0f;
-#pragma unroll
-  for (int j = 0; j < ANQ_MAX; ++j) {
-    const int sb = sg + j * nsg;
-    if (sb < K / 256) {
-      const int base = sb * 256 + 16 * lane;
-      float v[16], w2v[16];
-      if (w2_norm) { LOADF(w2v, w2 + base, 16) }
-#pragma unroll
-      for (int i = 0; i < 16; ++i) v[i] = w2_norm ? xv[j][i] * r2 * w2v[i] : xv[j][i];
-      quant_store16(v, sb, m, M, K, aq, asc, absum, act32);
-    }
-  }
-}
-
-// x[m] = (x[m] + rmsnorm(t[m]) * w) * s: Gemma's post-attention / post-FFN norm, residual add and layer output
-// scale. grid (256, M_valid), local (256, 1).
-__kernel void add_rmsnorm(__global float* x, __global const float* t, __global const float* w, int K, float eps,
-                          float s) {
-  const int m = get_group_id(1), l = get_local_id(0);
-  __global const float* tr = t + (size_t)m * K;
-  __global float* xr = x + (size_t)m * K;
-  float ss = 0.0f;
-  for (int i = l; i < K; i += get_local_size(0)) ss += tr[i] * tr[i];
-  ss = work_group_reduce_add(ss);
-  const float r = rsqrt(ss / K + eps);
-  for (int i = l; i < K; i += get_local_size(0)) xr[i] = (xr[i] + tr[i] * r * w[i]) * s;
-}
-
-// Gemma 4 per-layer embeddings (E2B / E4B). pl rows hold the per-layer projection of the token embedding
-// (n_layer groups of NPL values); tok rows the scaled per-layer token embeddings. In place:
-// pl[g] = (rmsnorm(pl[g] * pre_scale) * w + tok[g]) * out_scale. grid (16 * n_layer, M), local (16, 1).
-#define NPL 256
-__attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void ple_combine(__global float* pl, __global const float* tok, __global const float* w, int n_layer,
-                          int M_valid, float pre_scale, float eps, float out_scale) {
-  const int m = get_global_id(1), l = get_global_id(0) / SG, lane = get_sub_group_local_id();
-  if (m >= M_valid) return;
-  __global float* p = pl + ((size_t)m * n_layer + l) * NPL + lane * 16;
-  __global const float* t = tok + ((size_t)m * n_layer + l) * NPL + lane * 16;
-  float v[16], ss = 0.0f;
-#pragma unroll
-  for (int i = 0; i < 16; ++i) { v[i] = p[i] * pre_scale; ss += v[i] * v[i]; }
-  ss = sub_group_reduce_add(ss);
-  const float r = rsqrt(ss / NPL + eps);
-#pragma unroll
-  for (int i = 0; i < 16; ++i) p[i] = (v[i] * r * w[lane * 16 + i] + t[i]) * out_scale;
-}
-
-// Per-layer input gate of layer `il`: v = gelu(g[m]) * pl[m][il], quantized for the following projection
-// (K = NPL, one superblock). grid (16, M), local (16, 1).
-__attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void ple_gate_quant(__global const float* g, __global const float* pl, int il, int n_layer, int M,
-                             int M_valid, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
-  const int m = get_global_id(1), lane = get_sub_group_local_id();
-  float v[16];
-  const bool valid = m < M_valid;
-#pragma unroll
-  for (int i = 0; i < 16; ++i) {
-    const int e = lane * 16 + i;
-    v[i] = valid ? gelu_tanh(g[(size_t)m * NPL + e]) * pl[((size_t)m * n_layer + il) * NPL + e] : 0.0f;
-  }
-  quant_store16(v, 0, m, M, NPL, aq, asc, absum, act32);
-}
-
-// Logit softcap of rows r of C (row stride ld, from column off): v = cap * tanh(v / cap), as the head GEMVs' HEAD_OUT
-// (two-pass mode: after both passes). grid (ceil(N / 256) * 256, rows).
-__kernel void softcap_rows(__global float* C, int ld, int off, int N, float cap) {
-  const int n = get_global_id(0), r = get_global_id(1);
-  if (n >= N) return;
-  __global float* p = C + (size_t)r * ld + off + n;
-  *p = cap * tanh(*p * (1.0f / cap));
-}
-

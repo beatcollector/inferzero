@@ -10,7 +10,7 @@ and since 2026-11-18 Docker and Kubernetes files (`docker/`; Docker has run on U
 ## What carries over as it is
 
 - **The GPU layer.** The engine talks to the GPU through Level Zero and compiles its kernels through OpenCL; Intel ships
-  both for Linux (`libze_loader.so.1`, `libOpenCL.so.1`, the compute runtime). The kernel files (22 then, 24 now) (OpenCL C with
+  both for Linux (`libze_loader.so.1`, `libOpenCL.so.1`, the compute runtime). The kernel files (OpenCL C with
   Intel's sub-group and DPAS extensions) are the same on both systems.
 - **Most of the C++** (~58,000 lines in `src/`, `zero/`, `tools/`): the engine, the tokenizer, the chat templates,
   the JSON / HTTP parsing, the samplers, the document readers (DOCX / XLSX / PPTX / PDF text), Whisper and Qwen3-ASR,
@@ -34,7 +34,7 @@ and since 2026-11-18 Docker and Kubernetes files (`docker/`; Docker has run on U
 | The NPU | `zero/npu/` | the same Level Zero graph extension, which Intel's Linux NPU driver has too: ported and compiled (2026-11-13), not run; `--npu` is not refused on Linux |
 | Process details | `SetProcessWorkingSetSize`, power requests, the AVX2 check's message box | `madvise`, nothing, a message on stderr |
 | The build | `build.ps1` (MSVC `cl`, `/FI` force-includes, `/openmp`) | CMake with GCC or Clang (`-include`, `-fopenmp`, `-mavx2 -mfma`) |
-| The scripts and the launcher | the 14 scripts in `scripts/` (4,300 lines; 30 `.ps1` files in all with `bench/` and `tests/`), the WinForms launcher | a small shell script to start `serverz`, a systemd unit; PowerShell 7 runs on Linux for some of the rest (not `vcvars.ps1`, `make-package.ps1` or the launcher's); the launcher stays Windows-only |
+| The scripts and the launcher | the scripts in `scripts/`, `bench/` and `tests/`, the WinForms launcher | a small shell script to start `serverz`, a systemd unit; PowerShell 7 runs on Linux for some of the rest (not `vcvars.ps1`, `make-package.ps1` or the launcher's); the launcher stays Windows-only |
 
 ## Progress
 

@@ -17,7 +17,7 @@
 // GPUs holds 6 / 6 / 4 k-heads, 2 / 1 / 1 kv-heads.
 // The output projections (ssm_out, attn_output, ffn_down) write partial sums that tp_out adds over the shards
 // (TpComm::reduce) before they reach x_. MTP runs on GPU 0 for supported Qwen4 and Flash Next hyper-connection
-// splits; DFlash2 and the NPU remain off on a split. Slots and batched decoding work as on one GPU (each shard holds
+// splits; the NPU remains off on a split. Slots and batched decoding work as on one GPU (each shard holds
 // its part of every slot's state).
 //
 // Mixture of experts (qwen35moe: Qwen3.6 35B, Ornith): the routed experts are divided instead of FFN columns, shard r
@@ -63,8 +63,8 @@
     for (const Layer& L : layers_)
       if (L.qr > 0 && kv8_sb(hp.head_dim) == 1) attnfxq_kernel(L.qr);
   }
-  // (the MTP layer or Gemma 4's drafter is loaded here: on a split, GPU 0 only)
-  bool mtp_placed() const { return mtp_block_ || gemma_mtp_; }
+  // (the MTP layer is loaded here: on a split, GPU 0 only)
+  bool mtp_placed() const { return mtp_block_; }
   int n_logits() const { return lm_head_.N; }  // this engine's logits per row (its vocabulary rows when split)
   const std::vector<float>& logits_host() const { return logits_host_; }
   const std::vector<float>& batch_logits_host() const { return batch_logits_host_; }  // (rows of n_logits())
@@ -303,11 +303,10 @@
     const bool spark = hp.arch == "spark2_5";
     if ((hp.arch != "qwen35" && !(hp.arch == "qwen35moe" && moe) && !fn && !ds && !ink && !glim && !lat && !nanb &&
          !spark) ||
-        (hp.hc && !fn) || hp.gemma || hp.qwen3)
+        (hp.hc && !fn) || hp.qwen3)
       throw std::runtime_error("multi-GPU (--gpus) runs Qwen3.5 / 3.6 / 3.8 models (dense, the 35B-A3B MoE, Flash "
                                "Next), DeepSeek-V4.1, Inkling 2 (its experts streamed), Muse Glimmer, NemoChonk, "
-                               "Nemotron-H MoE, Nanbeige4.3 and Spark-X only for now (this is " + hp.arch + ")" +
-                               (hp.gemma ? "; Gemma 4 splits by layers: --split layer" : ""));
+                               "Nemotron-H MoE, Nanbeige4.3 and Spark-X only for now (this is " + hp.arch + ")");
     if (r < 0 || r >= N) throw std::runtime_error("tensor parallel: bad rank");
     tpg_ = {hp.ssm_nk, hp.ssm_nv, hp.n_head, hp.n_head_kv, hp.n_ff, hp.n_ff_shexp, hp.n_vocab};
     auto need = [&](bool ok, const char* what) {
@@ -393,7 +392,7 @@
     tpk_ = lat ? TpRange{0, hp.ssm_nk} : hp.ssm_nk > 0 ? tp_range(hp.ssm_nk, 2, N, r) : TpRange{0, 0};
     tpf_sh_ = {0, tpg_.ffs};
     static const bool want_sh_split = getenv("ARC_TP_SH_SPLIT") && atoi(getenv("ARC_TP_SH_SPLIT")) != 0;
-    if (want_sh_split && moe && !hp.gemma && !hp.inkling && !lat && tpg_.ffs >= 512 && tpg_.ffs % 256 == 0) {
+    if (want_sh_split && moe && !hp.inkling && !lat && tpg_.ffs >= 512 && tpg_.ffs % 256 == 0) {
       tp_sh_split_ = true;
       tpf_sh_ = tp_sh_range(tpg_.ffs, N, r);
       hp.n_ff_shexp = (int)(tpf_sh_.second - tpf_sh_.first);
@@ -749,7 +748,7 @@
     if (clear) fill(dst, (size_t)rows * hp.n_embd * 4);
     tp_reduce_at(rows, TpSum{dst, tp_part_, false});
   }
-  bool tp_served() const;  // (zero/engine_tp.h: the server drives this split model)
+  bool tp_served() const;  // (zero/mgpu/engine_tp.h: the server drives this split model)
   bool tp_cancelled();
   // One sum's buffers: the residual rows it adds to and the partial output it sums; bg: on the sum thread
   // (ARC_TP_OVERLAP: its own kernels and command lists, no profiling)
@@ -758,7 +757,7 @@
     bool bg = false;
   };
   struct TpKs { cl_kernel add, half, rs_sum, rs_add, rs_add_r; };
-  void tp_reduce(int rows) { tp_sum_into(x_, rows, false); }  // (zero/engine_tp.h)
+  void tp_reduce(int rows) { tp_sum_into(x_, rows, false); }  // (zero/mgpu/engine_tp.h)
   void tp_reduce_at(int rows, const TpSum& a);
   void tp_reduce_rs(int rows, const TpSum& a);
   void tp_reduce_rs_pipe(int rows, const TpSum& a);

@@ -35,7 +35,7 @@
   1,024 for a model that nearly fills the GPU) if need be, and warns "does not fit ... expect paging" when even that
   is past the card. `--plan-for` gives the same line for cards of other sizes ([plan-for.md](plan-for.md)).
 - **Speech to text only**: `serverz -m none` (`zero-server start -Model none`, the launcher's More >
-  **Start speech to text only**) loads Qwen3-ASR alone (~3.2 GB of GPU memory; `--whisper auto` adds Whisper) for the Transcripts tab and
+  **Start speech to text only**) loads Qwen3-ASR alone (~3.4 GB of GPU memory; `--whisper auto` adds Whisper) for the Transcripts tab and
   `POST /v1/audio/transcriptions`. A chat model loads later, when a chat asks for one.
 - Web UI: http://127.0.0.1:8090/: chats with images, audio and files (one folder per chat, kept by the server),
   voice messages and **Talk**, web search, documents the model reads and writes, a terminal, and with `--whisper` the
@@ -128,7 +128,7 @@
   `repeat_penalty` / `repeat_last_n`, `logit_bias`, `seed` (0 is a seed too), `stop`, `max_tokens`; `logprobs` /
   `top_logprobs`; `top_k` 0 or less: no top-k (not sent: the model's own default);
   `presence_penalty` not sent: 1.5 during the reasoning on Qwen and Inkling 2 (against endless reasoning), 0 on Muse
-  Glimmer, Gemma 4, DeepSeek-V4.1, Nanbeige4.3 and Spark-X2.6; 0 for the answer;
+  Glimmer, DeepSeek-V4.1, Nanbeige4.3 and Spark-X2.6; 0 for the answer;
   `n` > 1 (without streaming; `/v1/completions` takes `n` too); `response_format` `json_object` / `json_schema` (sampling is constrained, so the answer
   always parses and fits the schema: types, properties / required / additionalProperties, items, prefixItems
   (`items: false`: none past them), minItems / maxItems, enum, const, anyOf / oneOf, allOf (object parts merged into
@@ -172,10 +172,10 @@
     `GET /api/tags`, `POST /api/show`, `GET /api/ps`, `GET /api/version`: apps with an Ollama setting connect to
     `http://127.0.0.1:8090`.
   - OpenAI audio: `POST /v1/audio/transcriptions` and `/v1/audio/translations` (multipart upload) with
-    `--whisper auto`: Qwen3-ASR 1.7B by default, `model=gemma4-e4b` or `model=whisper` (Whisper large-v3, words
-    with times, translations; its encoder on the NPU with `--whisper-device npu`); Gemma 4 12B is refused; json,
-    text, srt, vtt, verbose_json, streaming, and subtitle / Remotion formats. Without `--whisper`: a model with an
-    audio encoder (Gemma 4 E4B). Saved transcripts: `/v1/transcripts`; live recording: `/v1/live`. Which model
+    `--whisper auto`: Qwen3-ASR 1.7B by default, or `model=whisper` (Whisper large-v3, words
+    with times, translations; its encoder on the NPU with `--whisper-device npu`); json,
+    text, srt, vtt, verbose_json, streaming, and subtitle / Remotion formats. Without `--whisper`: a chat model with an
+    audio encoder, which no model here has now. Saved transcripts: `/v1/transcripts`; live recording: `/v1/live`. Which model
     answers what: [docs/qwen3-asr.md](qwen3-asr.md#using-it); the endpoints in full:
     [docs/whisper-native.md](whisper-native.md#server-api).
 - Model switching: a request whose `model` is another model of `--list-models` (its id, `org/repo` name or file; with
@@ -239,7 +239,11 @@
   folder (read from the `<cwd>` section of its system prompt): each folder keeps its 2 latest versions, which other
   folders do not replace (27B: ~290 MB each); other clients' prompts: the 8 used last. All models together
   stay under `--prefix-cache-gb` (default 8; least recently used go first); `--no-prefix-cache` turns it off.
-  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>.arcp`. The system prompt's end comes from the chat
+  Files: `<folder>-<folder hash>-<prompt hash>-<tokens>-<build>.arcp`. The build stands for the GPU and its driver, the
+  compiler and the kernel files: after an update of one of them the system prompt is processed once more and saved
+  anew (the log says so), and the older file goes by the rules above. A run whose kernel files are not the program's
+  own (a warning at the start) neither loads nor saves system prompts, and saves no conversation; saved conversations
+  themselves stay usable over updates. The modes keep their states apart. The system prompt's end comes from the chat
   renderer, so a system prompt that quotes a template's turn markers (`<|im_start|>assistant` in a document about chat
   formats) resumes at its real end (2026.12.20.01).
 - Prompt checkpoints (models with DeltaNet layers, Qwen4 among them, Inkling 2 and Muse Glimmer): such a model can
@@ -252,9 +256,8 @@
   the load less 2 GiB, as the load's line "prompt checkpoints: up to X GiB of host RAM" says. The request's log line
   says how many it holds.
   Muse Glimmer takes them where its prompt goes chunk by chunk (its W8 copies resident, the discrete cards); where
-  its prompt goes layer by layer with weights decoded just in time (the iGPUs) it takes none, as no model does there:
-  each piece would read every matrix again. Gemma 4 takes none: a rewind within its rings serves it, and its own
-  rings are left as they are.
+  its prompt goes layer by layer with weights decoded just in time (the iGPUs) it keeps one between the engine's
+  segments, up to 16,384 tokens apart (since 2026-12-25): a shorter piece would read every matrix again.
 - Long prompts of a Mixture-of-Experts model (Qwen4, the 35B-A3B, Flash Next) go **layer by layer** when the GPU's
   expert cache has room for at most half of the experts, in segments of up to 8,192 tokens (16,384 on the 35B): the
   experts that are not on the GPU are read once a segment, not once a chunk. The same output bit for bit, and
@@ -262,10 +265,10 @@
   - With several conversation slots (`--slots`), one chunk at a time as before: a segment would hold up the others.
   - A cancelled request loses the segment it stopped. The same prompt sent again then goes chunk by chunk until it is
     finished, so a client that times out and retries gets there.
-  - `ARC_PROMPT_LAYERS=0` turns it off; `=1` turns it on at any cache share and with several slots. Gemma 4, Inkling 2,
+  - `ARC_PROMPT_LAYERS=0` turns it off; `=1` turns it on at any cache share and with several slots. Inkling 2,
     DeepSeek-V4.1 and `--split layer` always go chunk by chunk.
 - The NPU next to the GPU (`--npu on|off|force`, default off): the Intel AI Boost NPU computes part of each prompt
-  chunk's matrix products while the GPU computes the rest, through Level Zero alone (Qwen3.8 27B and Gemma 4 12B;
+  chunk's matrix products while the GPU computes the rest, through Level Zero alone (Qwen3.8 27B;
   generation unchanged). Where it pays off, how it is turned on and off, and the results:
   [docs/npu-experiment.md](npu-experiment.md).
 - Several GPUs (`--gpus N`, inferzero): `--split tensor` (the default: every layer cut over the GPUs) or `--split
@@ -283,13 +286,18 @@
   `server.log` (2026.12.21.03, #252); a start the test refuses exits with code 3 and rotates nothing.
 - Conversation slots (`--slots N`, inferzero): the server holds N conversations, each with its own KV cache and
   states; requests in different slots take turns step by step (by GPU time), so two clients answer at the same
-  time. When several are generating, their next tokens and drafts run in one engine pass (Qwen dense and MoE, Gemma
-  4, and Flash Next without a drafter; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). Each
+  time. When several are generating, their next tokens and drafts run in one engine pass (Qwen dense and MoE,
+  and Flash Next without a drafter; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). A step
+  waits up to `ARC_BATCH_WAIT_MS` (20 by default) for the other conversations' steps; 0 pairs the first two only. Each
   slot gets the context that fits N of them (streamed MoE models: 128K in all, at least 32K per slot). A step that
   fails ends its requests and starts their conversations over. A batched pass verifies at most 8 rows, so every
   slot's answer equals what it gets alone: two MTP slots (1 + 3 rows each) share a pass, DFlash2 slots take turns
   (after 2026.12.21.03). Use and speeds:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server).
+- A long prompt beside generating conversations (`--slots`): they get a step between two calls of the prompt, so they
+  can stand still for seconds. `ARC_PROMPT_YIELD_MS=N` (opt-in) gives them the engine for N ms after each call, and
+  `ARC_PROMPT_CALL=N` makes the calls N tokens long while others generate (a multiple of `--chunk` that divides 8192;
+  just-in-time weights, or `--split layer` with `ARC_PP_PIPE=1`). The prompt takes longer by the time it gives away; alone it runs as before
 - Session cache: when a request belongs to another conversation (a new Pi session, or switching back to an older
   one), the server saves the conversation it holds to disk (KV cache, DeltaNet states; `%USERPROFILE%\.inferzero\zero\sessions`)
   and loads a saved one that matches the request, instead of processing its whole prompt again. New conversations
@@ -306,11 +314,10 @@
   that turn again, not the whole conversation. `--preserve-thinking` (Qwen3.6; Qwen3.8 always does) keeps earlier
   reasoning in the prompt instead: nothing is processed again, the context fills faster.
 - `--mtp`: speculative decoding. Qwen3.5/3.6/3.8: the model's own MTP (multi-token prediction) block in the GGUF
-  (`nextn` tensors). Gemma 4: the assistant drafter `mtp-*.gguf` next to the model (found automatically), which
-  reads the main model's KV cache. The drafts are verified in one main-model pass and the next token is still
+  (`nextn` tensors). The drafts are verified in one main-model pass and the next token is still
   sampled from the model's distribution, so the output is unchanged (checked: identical answers at every draft
-  count). `--mtp-drafts N`: inferzero 1–7 (default 7 for the 27B, 3 for it on the B-series cards, 7 whenever
-  DFlash2 drafts, 5 for the 35B, 3 for the 4B and Flash Next, 2 for the 9B; Gemma 4's drafters always draft 3).
+  count). `--mtp-drafts N`: inferzero 1–7 (default 7 for the 27B on iGPUs, for it 4 on the A770 / B50 / B60 / B65 / B580, 3 on the
+  B70 and 5 on the Data Center GPU Max; 7 whenever DFlash2 drafts, 5 for the 35B, 3 for the 4B and Flash Next, 2 for the 9B).
   `--mtp-min-p P` (as runz's): a further draft only while the MTP block gives the last one at least this probability
   (default 0.5; lower drafts more, higher fewer). The output is the same at any value.
   `--mtp-model FILE` (implies `--mtp`): an MTP head in a file of its own, such as Flash Next's
@@ -341,8 +348,8 @@
   A `.gguf` drafter is read in llama.cpp's DFlash2 form (`dflash.*` keys, Q8_0 weights). A drafter that cannot be
   read (another kind of file, a missing `config.json`) logs one line and the model runs without it; `--ctx auto`
   drops a drafter that leaves no room for the smallest context, with one warning.
-  With `--mtp` and no `--dflash`, the server looks for a drafter itself: first a `.gguf` with `dflash` or `dspark`
-  in its name next to the model or in a `dflash` folder beside it whose `dflash.*` keys fit it (its width, the layers it reads; one named after the
+  With `--mtp` and no `--dflash`, the server looks for a drafter itself: first a `dflash-*.gguf`
+  (or `dspark-*`, Spark-X2.6's) next to the model or in a `dflash` folder beside it whose `dflash.*` keys fit it (its width, the layers it reads; one named after the
   model first, then the Q8_0 file), then a DFlash2 repository in the Hugging Face cache. `--no-dflash` turns that off.
   A model with a DFlash2 drafter is also listed with one drafter only: `<id>-nodf` drafts with the MTP block only,
   `<id>-df` with DFlash2 only (the MTP block is not loaded); `--draft auto|mtp|dflash` (server, `runz`) does the
@@ -353,10 +360,9 @@
   `zero-server` and both launchers pass the one they find next to the model or in its Hugging Face repository
   ([USAGE.md](../USAGE.md)).
 - Images (`image_url` content parts, data URLs) and audio (`input_audio`, `/v1/audio/transcriptions`) when the
-  model's `mmproj-*.gguf` is next to it (or given with `--mmproj`): images on Gemma 4 12B / E4B / 26B, Qwen3.5 4B /
-  9B, Qwen3.8 27B, Qwen3.6 35B, Qwen4, Flash Next, Muse Glimmer and Inkling 2 Mini (one GPU), audio on Gemma 4 12B /
-  E4B; the encoders run on the GPU.
-- Constrained tool calls (Gemma 4 and Qwen): while the model writes a tool call, only tokens that keep the call
+  model's `mmproj-*.gguf` is next to it (or given with `--mmproj`): images on Qwen3.5 4B /
+  9B, Qwen3.8 27B, Qwen3.6 35B, Qwen4, Flash Next, Muse Glimmer and Inkling 2 Mini (one GPU); the encoders run on the GPU.
+- Constrained tool calls (Qwen and NemoChonk): while the model writes a tool call, only tokens that keep the call
   valid for the tool's JSON schema are allowed (required arguments such as `path` cannot be left out, only known
   keys); the content stays the model's choice. `ARC_TOOL_CONSTRAINT=0` turns it off; `ARC_LOG_TOOLCALLS=file.jsonl`
   logs the raw text of every tool call.
@@ -366,19 +372,19 @@
 - Qwen3.8 Flash Next (inferzero only): pass the first part (`...-IQ3_S-00001-of-00002.gguf`) with `-m`; part 2
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. It and Qwen4 have three
   modes, `--mode fast`, `balanced` or `precise` ([USAGE.md](../USAGE.md) says what each is for). Fast: prompts ~1.7x as
-  fast, less exact on markdown and code (KL up to ~0.05). Balanced, Qwen4's default: KL under 0.015, an int8 KV cache
-  (four 64-dim scale blocks a row, the last 128 tokens also in f16 for generation with one slot), about 0.6 GiB less
-  at 64K than f16, saved conversations and system prompts kept; not measured yet on Flash Next. Precise, Flash Next's
-  default: the f16 cache, a little closer to full precision, more memory, larger saved conversations. `/v1/models` lists a
+  fast, less exact on markdown and code (KL up to ~0.05). Balanced, the default of both: KL under 0.015, an int8 KV cache
+  (four 64-dim scale blocks a row, or one with the rows rotated, `ARC_KV_V8R`; the last 128 tokens also in f16 for
+  generation with one slot), about 0.6 GiB less
+  at 64K than f16, saved conversations and system prompts kept. Precise: the f16 cache, a little closer to full precision, more memory, larger saved conversations. `/v1/models` lists a
   model's modes with an id for each (`"modes"`) and the one it is in (`"mode"`); a request with such an id loads the
   model in that mode. Flash Next's MTP head comes as a file of its
-  own (`--mtp-model`, above). Its speed and KL: the tables above and "Supported models"; running it:
+  own (`--mtp-model`, above). Its KL: [models.md](models.md); running it:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server); where its time goes and what was tried: QUEUE F21.13 /
   F21.15.
 
 ## Using Pi
 
-`zero-pi` (step 9, or `setup.cmd`) starts the server in the background if it is not running, then Pi; the server
+`zero-pi` (installed by `setup.cmd`, or by hand: [install.md](install.md), section 9) starts the server in the background if it is not running, then Pi; the server
 stays loaded between Pi sessions. Choosing the model, the context, the reasoning levels, what each new or resumed
 session processes, Esc and compaction: [USAGE.md, section 2](../USAGE.md#2-using-pi) and
 [section 5](../USAGE.md#5-context-size-and-when-a-conversation-gets-long).
@@ -445,10 +451,10 @@ What to run on a discrete Arc card (B580 / B570 / Pro B50 / B60 / B65 / B70, A77
 Center GPU Max): [docs/xe2-tuning.md](xe2-tuning.md).
 
 `--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next,
-Qwen4, DeepSeek-V4.1, Inkling 2 and Muse Glimmer), and each reads 1/N of the weights per token:
+Qwen4, DeepSeek-V4.1, Inkling 2, Muse Glimmer, NemoChonk and Nemotron-H), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split;
-- `--split layer` gives each GPU whole layers instead: every model but DeepSeek-V4.1, Gemma 4 only this way.
+- `--split layer` gives each GPU whole layers instead: every model but DeepSeek-V4.1.
 
 Not yet on a split model: the prompt and session caches on disk. MTP drafting works on both splits (by tensors since
 2026-12-10, by layers since 2026-12-16), DFlash2 too (2026-12-21, docs/multi-gpu.md), and images (2026-12-15). A

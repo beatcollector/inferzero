@@ -25,12 +25,12 @@ the generation, decides how long each answer takes.
 
 Mixture-of-experts models stream their experts from the SSD into a GPU cache while the GPU computes; only the
 experts in use stay in memory. Qwen3.6 35B-A3B runs with a 131K-262K context; Qwen3.8 Flash Next (52 GB of experts)
-runs on a 32 GB laptop; Gemma 4 26B-A4B, Qwen4 35B-A3B (experimental) and Inkling 2 Mini likewise.
+runs on a 32 GB laptop; Qwen4 35B-A3B (experimental) and Inkling 2 Mini likewise.
 
 - **On discrete cards, a RAM tier** keeps experts read from the SSD in RAM too (`--expert-ram-gb N`, sized
   automatically). Since 2026-12-04 it holds the experts the GPU's cache does not (`ARC_XTIER_COMP`, `=0` the old
   tier): on an Arc B580 12 GB with Qwen3.6 35B-A3B Q3_K_M, the SSD read over 35 requests fell from 815 to 215 GB and
-  generation went from 23.5 to 41.0 tok/s (median). Its automatic size starts from half the free RAM and
+  generation went from 23.5 to 41.0 tok/s (median). Its automatic size starts from half the free RAM (the free RAM less 16 GiB where that is more) and
   grows towards those experts where at least 4 GiB stays free (one GPU). In a layer split, RAM one GPU leaves free
   goes to the next one's experts (2026-12-18). Since 2026.12.24.01 an expert copied to the card for a prompt keeps its
   place in RAM while there is room (`ARC_XTIER_KEEP`: an A770 with a 6.1 GiB tier, a 4K Qwen4 prompt 817-819 ->
@@ -61,7 +61,7 @@ runs on a 32 GB laptop; Gemma 4 26B-A4B, Qwen4 35B-A3B (experimental) and Inklin
 
 ## 3. Speculative decoding that never changes the answer
 
-The model's MTP block, the Gemma 4 assistant drafters and the DFlash2 block drafter guess several tokens; the model
+The model's MTP block and the DFlash2 block drafter guess several tokens; the model
 checks them in one pass and keeps only those it would have chosen. Python code on the 35B runs at ~50 tok/s with
 DFlash2, and the text is identical to plain decoding.
 
@@ -92,7 +92,8 @@ DFlash2, and the text is identical to plain decoding.
   the plain token's kernel (`ARC_GDN_SPEC_FUSE`, default there since 2026.12.20.02; lact-lab, #223): on A770s
   generation with MTP +15 to +31 % (the Qwen3.5 9B on code 77.3 -> 91.7 tok/s), on a 140T Qwen4 precise +6.3 % (#127).
   Alchemist also fuses a two-pass verification's GEMV passes (`ARC_GEMV_MT_Q2F`, #244: two A770s, Qwen4 precise with
-  MTP +5.5 % on code, +6.6 % on a story) and stacks a pass's matrices in one launch (`ARC_MT_STACK`, #227 / #228:
+  MTP +5.5 % on code, +6.6 % on a story; also the default on iGPUs without XMX: a Core Ultra 5 245K +9 to +11 % on
+  code) and stacks a pass's matrices in one launch (`ARC_MT_STACK`, #227 / #228:
   +2.3 to +5.5 % on the MoE models). The same text bit for bit.
 
 ## 4. Accuracy measured, and the same output every time
@@ -100,11 +101,12 @@ DFlash2, and the text is identical to plain decoding.
 - Every model is compared with an independent f32 CPU implementation: KL of the next-token distributions under
   0.015 (speech models under 0.01); perplexity at or below llama.cpp's on the same files (Qwen3.5 4B 6.056 against
   6.141). Qwen4 35B-A3B and Flash Next have three modes to choose from (`--mode`, the launchers, the web UI's model
-  menu; [USAGE.md](../USAGE.md)). Precise, Flash Next's default: KL 0.0033 on 480 tokens of markdown, Qwen4 0.00560 on
-  the prompt and 0.00293 token by token. Balanced, Qwen4's default since 2026-12-22, with an int8 KV cache: about
+  menu; [USAGE.md](../USAGE.md)). Balanced is the default of both (Qwen4 since 2026-12-22, Flash Next since
+  2026-12-27). Precise: Flash Next KL 0.0033 on 480 tokens of markdown, Qwen4 0.00560 on the prompt and 0.00293 token
+  by token. Balanced, with an int8 KV cache: about
   0.6 GiB less at 64K, KL 0.00908 / 0.00651 on the laptop (480 tokens of USAGE.md; at 2,048 positions 0.012-0.015,
-  docs/before-after.md 2026-12-23), up to ~35 % faster generation on an 8 GB A750 at 64K; not measured yet on Flash
-  Next. Fast reads prompts about 1.7x as fast: Flash Next 0.0415 on the markdown, Qwen4 0.032 (on an Arc 130T 0.02377
+  docs/before-after.md 2026-12-23), up to ~35 % faster generation on an 8 GB A750 at 64K; Flash Next 0.0005 on code
+  and 0.0049 on prose (#308). Fast reads prompts about 1.7x as fast: Flash Next 0.0415 on the markdown, Qwen4 0.032 (on an Arc 130T 0.02377
   against Precise's 0.01400, PR #256).
 - The same prompt gives the same logits bit for bit, run after run, whatever the expert cache size; every speed
   change is held to that (56 of 56 regression runs bit-identical).
@@ -120,24 +122,22 @@ A new message processes only itself:
   off), so a request that changes late in a long prompt resumes near the change. Inkling 2 too since 2026-12-16 (its
   short convolutions' states and sliding windows, ~164 MiB a checkpoint on Inkling 2 Mini), Muse Glimmer since
   2026-12-20 (its sliding rings' window, ~42 MB a checkpoint). A model whose weights are decoded just in time keeps
-  one every 16,384 tokens, 8,192 where memory is tight (since 2026-12-25; none before). Qwen4 35B on the
-  laptop, a 10K-token system prompt and a growing user message: the sixth request answered after 9.0 s instead of
-  31.8 s.
+  one every 16,384 tokens, 8,192 where memory is tight (since 2026-12-25; none before), and with DeltaNet layers one
+  near the end of each call too, and in its middle from 8,192 tokens on (since 2026-12-26). Qwen4 35B on the laptop,
+  a 10K-token system prompt and a growing user message: the sixth request answered after 9.0 s instead of 31.8 s.
 - **Qwen4's system and developer messages** count as one system prompt for the cache (2026-12-09): a long system
   message is no longer processed again on every request. A system prompt that quotes a chat template's markers (a
   document about chat formats) resumes at its real end too (2026-12-20): a later question on a 32,592-token document
   took 0.7 s instead of 4.0 s on the laptop's Qwen3.5 4B.
-- **Gemma 4** (since 2026-10-31): a tool call is rendered without its reasoning every turn, so the prompt does not
-  change before the tool results, and the snapshots keep a copy of the sliding-window rings, so the cache goes back
-  further than the rings reach. After a 20K-token tool result, a one-line follow-up on Gemma 4 E4B took 0.8 s
-  (38.4 s before).
+- **Models with sliding windows**: the snapshots keep a copy of the sliding-window rings, so the cache goes back
+  further than the rings reach.
 - **Session cache**: other conversations are saved to disk and loaded when they come back (8 GB for all models
   together by default, set in the launcher or with `-SessionCacheGb`; other models' oldest go first); **system
   prompts** are kept on disk per project (Pi).
 - **Counting a prompt** without answering it: `POST /v1/chat/completions/input_tokens`, tools, images and audio
   included (2026-12-17).
 - **Two conversations at once** (`--slots 2`, up to 8): their next tokens run in one engine pass (27B prose 7.3 ->
-  10.5 tok/s together, Gemma 4 26B 19.8 -> 26.2). Qwen4 in its precise mode batches too since 2026-12-10 (4 slots on
+  10.5 tok/s together). Qwen4 in its precise mode batches too since 2026-12-10 (4 slots on
   the laptop: 1.73-1.80x the total speed of one; not yet with `--mtp`). Inkling 2 runs one slot. A batched
   verification holds at most 8 rows, so each answer equals what it gets alone: two MTP conversations (1 + 3 rows
   each) share a pass, DFlash2 conversations take turns (after 2026.12.21.03).
@@ -154,8 +154,7 @@ Markdown, CSV), and every answer says which section or page it comes from:
 - For **all** of a long document (a summary, a review, its weak points) **`digest_file`** has the server read it
   part by part with the loaded model, each section (or function, in source files) kept whole, and returns notes of
   every part with their pages. The notes are saved as `<name> (notes).md` in the chat's files, so the next
-  question reads them at once. With a 16K context: README.md (57 KB) 3 parts in 3 minutes on Qwen3.5 4B; a 159 KB
-  source file 4 parts on Gemma 4 E4B.
+  question reads them at once. With a 16K context: README.md (57 KB) 3 parts in 3 minutes on Qwen3.5 4B.
 - **Scanned PDFs**: the loaded vision model transcribes the pages when they are read, and the text is kept with
   the file.
 - The model also **writes** files: DOCX, PDF, RTF and XLSX from Markdown (tables become sheets, Rp amounts and
@@ -182,7 +181,7 @@ as tables; `tabel`, `rumus`, `json: tanggal, total`).
 ## 8. Tool calls that stay well formed
 
 While a model writes a tool call, only tokens that keep it valid for the tool's JSON schema are drawn (Qwen and
-Gemma 4 formats): no lost required argument, no argument in the wrong place, enum values only. The rest of the call
+NemoChonk formats): no lost required argument, no argument in the wrong place, enum values only. The rest of the call
 is the model's own choice. The check runs 4-41x faster since 2026-12-02. A Qwen model's
 call counts even when it forgets to close its reasoning first (2026-12-17); when it stops inside its reasoning, the
 server closes it and the model goes on to its answer or tool call, never to an empty reply (2026.12.20.02, #215).
@@ -203,7 +202,7 @@ the user), chats search.
 - **Downloads**: with Web search on, the model can save a file of any type from the web to the chat's files
   (2026-12-15).
 - **Talk**: the microphone stays open, the answer is spoken sentence by sentence, can be interrupted, and looks
-  things up while it talks (Gemma 4 E4B / 12B hear the audio themselves; Qwen3-ASR writes it down for any model).
+  things up while it talks (Qwen3-ASR writes your speech down for any model).
 - **Transcripts and Meetings**: audio and video files, recordings from the browser (microphone or a tab, mono or
   stereo, WAV, MP3 or M4A at a chosen bitrate) and meeting recordings, with speakers and times.
 - **One chat on several devices** (2026-12-24): an answer is shown on every device while it is written and goes on when
@@ -227,7 +226,7 @@ the user), chats search.
 
 ## 9a. Pictures
 
-Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Gemma 4, Muse Glimmer and Inkling 2 (since 2026-12-18, one GPU) read pictures
+Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Muse Glimmer and Inkling 2 (since 2026-12-18, one GPU) read pictures
 with their projector (`mmproj`) next to the model. The encoder runs on the GPU, also when the model is split over
 several.
 
@@ -250,15 +249,14 @@ several.
 
 ## 10. More hardware
 
-- **NPU next to the GPU** for prompts (`--npu on`): Qwen3.8 27B +15 %, Gemma 4 12B +10 %
+- **NPU next to the GPU** for prompts (`--npu on`): Qwen3.8 27B +15 %
   ([npu-experiment.md](npu-experiment.md)).
 - **Several GPUs** for one model (`runz` / `serverz --gpus N`):
   - `--split tensor` (the default) cuts every layer over the GPUs: Qwen dense, the 35B-A3B, Flash Next, Qwen4,
-    DeepSeek-V4.1-Flash, Inkling 2 (2026-12-18) and Muse Glimmer (2026-12-20). Each GPU reads 1/N of the weights per
+    DeepSeek-V4.1-Flash, Inkling 2 (2026-12-18), Muse Glimmer (2026-12-20), NemoChonk and Nemotron-H. Each GPU reads 1/N of the weights per
     token, and the KL on 2-4 shards matches one GPU's.
   - `--split layer` (since 2026-11-21) gives each GPU a range of layers, for slow links, unlike cards and models one
-    card cannot hold: every model but DeepSeek-V4.1, Gemma 4 since 2026.12.24.01 (its 31B on Pro B50s: 1.1 tok/s on one
-    card, 9.9 on two, 22.6 with its drafter, #285). Without
+    card cannot hold: every model but DeepSeek-V4.1. Without
     `--tensor-split a,b,...` the shares follow each GPU's free memory (2026-12-10). On two A770s, one in a PCIe 3.0
     x4 slot, Qwen4 generated 42.0 tok/s by layers against 16.9 on the tensor split.
   - batched slots, images (2026-12-15) and MTP drafting (`--mtp`, 2026-12-10 by tensors, 2026-12-16 by layers) work

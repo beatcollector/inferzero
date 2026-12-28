@@ -63,8 +63,7 @@
         // (Spark-X's name ends where the next tag starts, so the forced text cannot end it: the constraint knows this
         //  tool only, else "get" went on as "get_all")
         if (spark_) force_only = fname;
-        force_tool = gemma_ ? "<|tool_call>call:" + (fname.empty() ? std::string() : fname + "{")
-                     : ds41_ ? std::string(deepseek::kNlCalls) + "\n" + deepseek::kInvoke +
+        force_tool = ds41_ ? std::string(deepseek::kNlCalls) + "\n" + deepseek::kInvoke +
                                    (fname.empty() ? std::string() : fname + "\">\n")
                      : spark_ ? "<tool_call>" + fname
                      : chonk_ ? nemochonk::kCalls + (fname.empty() ? std::string() : fname + nemochonk::kArgs)
@@ -88,14 +87,13 @@
         jc = std::make_unique<jcon::Checker>(sch.is_object() ? sch : Json::object(), false);
       }
     }
-    // tool calls (Gemma 4 and Qwen formats): while a call is open, only tokens that keep it well formed and fitting
-    // its tool's schema (tools/tool_constraint.h; ARC_TOOL_CONSTRAINT=0 turns it off)
+    // tool calls (the Qwen and NemoChonk formats): while a call is open, only tokens that keep it well formed and
+    // fitting its tool's schema (tools/tool_constraint.h; ARC_TOOL_CONSTRAINT=0 turns it off)
     std::unique_ptr<tcon::ToolCon> tcc;
     {
       const char* e = getenv("ARC_TOOL_CONSTRAINT");
       if (input.constrain_tools && offered.is_array() && offered.size() && !no_calls && !(e && std::string(e) == "0")) {
-        if (gemma_) tcc = std::make_unique<tcon::GemmaCall>(offered);
-        else if (chonk_) tcc = std::make_unique<tcon::NemoCall>(offered);
+        if (chonk_) tcc = std::make_unique<tcon::NemoCall>(offered);
         // Inkling 2, DeepSeek and Muse Glimmer have no tool constraint yet.
         else if (!ink_ && !ds41_ && !glim_) tcc = std::make_unique<tcon::QwenCall>(offered, call_tags());
         if (tcc && !force_only.empty()) tcc->only(force_only);
@@ -218,11 +216,11 @@
     const std::string req_n = std::to_string(++counter_);  // (this request's number: its id and its tool calls' ids)
     const std::string id = "chatcmpl-arc" + req_n;
     const long long created = (long long)time(nullptr);
-    if (stream) rs.sse_begin();
+    if (stream) rs.sse_begin(true);  // (the events go out with the engine locked: they wait for no client)
 
     // ---- prompt processing (with prefix reuse)
     const auto t_prompt = clk::now();
-    // end of the system prompt (the start of the second turn; Gemma's first turn follows <bos>): every conversation
+    // end of the system prompt (the start of the second turn): every conversation
     // of a client (Pi: its system prompt and tool list, ~4K tokens) shares it
     const size_t sys_cut = system_end(P, input.sys_tokens);
     // ("cache_prompt": false, llama.cpp's request option, e.g. for benchmarks: the whole prompt evaluated; no cached
@@ -247,7 +245,7 @@
       cached_.clear();
     }
     cur_saved_ = false;
-    // start of the last turn header "<|im_start|>assistant\n" (Gemma: "<|turn>model\n"). The next request of the
+    // start of the last turn header "<|im_start|>assistant\n". The next request of the
     // conversation diverges after it (the reply as the template renders it) or, after an aborted or failed reply that
     // the client drops (Pi does), right inside it: a snapshot here serves both.
     // (Inkling 2: no generation prompt, the model writes its own <|message_model|>: the turn starts at the prompt's end,
@@ -264,7 +262,7 @@
       for (size_t i = P.size(); i-- > 0;)
         if (P[i] == close) { turn_cut = i + 1; break; }
     }
-    if (!jinja_ && !ink_ && !ds41_ && !chonk_ && im_start_ >= 0)
+    if (!ink_ && !ds41_ && !chonk_ && im_start_ >= 0)
       for (size_t i = gen_cut; i-- > 0;) {
         if (P[i] != im_start_ || !turn_is(P, i, true)) continue;
         std::string head;
@@ -312,7 +310,10 @@
     report(done);  // (the total and the cached part at once: the first piece takes ~22 s on a 125H)
     // --slots: before each piece of the prompt, a waiting request in another slot may take a step (then the engine is
     // bound to this slot and its callbacks set again)
+    bool prompt_ran = false;  // (a call of this prompt ran: its first one waits for nobody's slice)
     auto prompt_turn = [&] {
+      if (prompt_ran) yield_to_steps(lock, my_slot);
+      prompt_ran = true;
       take_turns(lock, my_slot);
       eng_.cancel = client_gone;
     };
@@ -323,11 +324,27 @@
     const bool lost_segment = lost_.has(P);
     prompt_plan::Grid grid;  // (the prompt checkpoints' places, set for each stage after the system prompt, below)
     size_t ckpt_from = 0;    // (the first one's distance counts from here: the system prompt's end)
+    auto jit_slot_piece = [&] { return std::max<size_t>(eng_.max_chunk, 8192); };
+    // ARC_PROMPT_CALL=N: calls of N tokens (a part of jit_slot_piece) while others generate, so they wait less (0: not
+    // set, or left out)
+    auto prompt_call = [&]() -> size_t {
+      static const int n = getenv("ARC_PROMPT_CALL") ? atoi(getenv("ARC_PROMPT_CALL")) : 0;
+      if (n <= 0) return 0;
+      if (n >= eng_.max_chunk && n % eng_.max_chunk == 0 && jit_slot_piece() % n == 0) return (size_t)n;
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_WRN("inferzero: ARC_PROMPT_CALL=%d left out: not a multiple of the chunk (%d) that divides %zu\n", n,
+                eng_.max_chunk, jit_slot_piece());
+      return 0;
+    };
+    // (beside others with ARC_PROMPT_CALL: the layer split's pipeline in calls of that length, not one chunk, which it
+    // runs serially)
     auto call_tokens = [&]() -> size_t {
       if (lost_segment) return eng_.max_chunk;
       for (int k = 0; k < (int)slots_.size(); ++k)
-        if (k != my_slot && slots_[k].busy) return eng_.max_chunk;
-      return eng_.prompt_seg();
+        if (k != my_slot && slots_[k].busy)
+          return std::max<size_t>(eng_.max_chunk, std::min(prompt_call(), eng_.pp_pipe_seg()));
+      return std::max<size_t>(eng_.prompt_seg(), eng_.pp_pipe_seg());
     };
     // the checkpoints of the next call, known before it runs: which stay with the new ones beside them, and the ones
     // inside it told to the engine. The others go only once the call is done (take_ckpts): a cancelled call leaves
@@ -359,7 +376,11 @@
       if (grid.at(at) && ckpt_kept((int)at)) eng_.ckpt_take();
     };
     const bool jit = !eng_.w8_resident && !eng_.w8_jit_chunked;  // (just-in-time weights, layer by layer)
-    auto jit_slot_piece = [&] { return std::max<size_t>(eng_.max_chunk, 8192); };
+    auto jit_call = [&]() -> size_t {
+      if (const size_t n = prompt_call(); n > 0 && gen_active_ > 0) return n;
+      // (after shorter calls: up to the next checkpoint's place first)
+      return jit_slot_piece() - (grid.step != 0 ? (done - grid.base) % jit_slot_piece() : 0);
+    };
     // runs P[done, upto); false when cancelled (cached_ then matches the engine again)
     auto feed_tokens = [&](size_t upto) {
       size_t segment_to = 0;  // (the end of the segment that runs; 0: a chunk)
@@ -375,8 +396,31 @@
             prompt_turn();
             const size_t base = done;
             prompt_plan::Piece pc;
-            pc.to = slots_.size() > 1 ? std::min(upto, done + jit_slot_piece())
-                                      : prompt_plan::jit_to(done, upto, grid.step);
+            // (another conversation answers or waits: shorter calls (ARC_PROMPT_CALL), its steps in between)
+            bool others = false;
+            for (int k = 0; k < (int)slots_.size(); ++k) others = others || (k != my_slot && slots_[k].busy);
+            const size_t pipe_all = lost_segment ? 0 : eng_.pp_pipe_seg();
+            const size_t pipe_seg = others ? std::min(pipe_all, jit_call()) : pipe_all;
+            if (pipe_seg > 0) {
+              pc.to = std::min(upto, done + pipe_seg);
+              if (grid.step > 0) {
+                const size_t mc = (size_t)std::max(1, eng_.max_chunk);
+                const size_t seg = (size_t)std::max(1, eng_.prompt_seg_len());
+                for (size_t s = done; s < pc.to;) {
+                  const size_t t = prompt_plan::jit_to(s, pc.to, grid.step);
+                  if (eng_.ckpt_inside_ok((int)(t - s)))
+                    for (int p : prompt_plan::jit_inside(s, t, mc, seg))
+                      if (((size_t)p - done) % mc == 0) pc.inside.push_back(p);
+                  if (t < pc.to && grid.at(t) && (t - done) % mc == 0) pc.inside.push_back((int)t);
+                  s = t;
+                }
+              }
+            } else {
+              pc.to = slots_.size() > 1 ? std::min(upto, done + jit_call())
+                                        : prompt_plan::jit_to(done, upto, grid.step);
+              if (grid.step > 0 && eng_.ckpt_inside_ok((int)(pc.to - done)))
+                pc.inside = prompt_plan::jit_inside(done, pc.to, (size_t)eng_.max_chunk, (size_t)eng_.prompt_seg_len());
+            }
             const size_t to = pc.to;
             const bool ckpt = plan_ckpts(pc);
             eng_.progress = [&](int d, int) { report_in(base + d); };
@@ -415,7 +459,7 @@
           lost_.add(P, segment_to);
           LOG_DBG("prompt checkpoints after the cancel:%s\n", ckpts_at().c_str());
         }
-        if (eng_.pos < (int)done) cached_.clear();  // (Gemma: reset)
+        if (eng_.pos < (int)done) cached_.clear();
         else cached_.insert(cached_.end(), P.begin() + done, P.begin() + eng_.pos);
         done = eng_.pos;
         gone = true;
@@ -441,7 +485,7 @@
     static const bool passes = getenv("ARC_MEDIA_PASSES") != nullptr;
     const bool inline_media = !passes && !spans.empty() && eng_.media_inline_ok() && qvision_ &&
                               std::all_of(spans.begin(), spans.end(), [&](const ImgSpan& s2) {
-                                return s2.causal && (s2.gw > 0 || ink_ || glim_ || chonk_) &&
+                                return (s2.gw > 0 || ink_ || glim_ || chonk_) &&
                                        (int)(s2.embd->size() / s2.n) == eng_.hp.n_embd;
                               });
     if (inline_media) {
@@ -481,7 +525,7 @@
         if (client_gone()) return false;
         const int width = (int)(sp->embd->size() / sp->n);
         for (int o = 0; o < sp->n;) {
-          const int k = sp->causal ? std::min(eng_.max_chunk, sp->n - o) : sp->n;
+          const int k = std::min(eng_.max_chunk, sp->n - o);
           std::vector<int> rp;
           if (sp->gw > 0) {  // (t, h, w) = start + shift + (0, row, column) over the merged-token grid
             const int t = (int)sp->start + shift_at(sp->start);
@@ -493,7 +537,7 @@
               rp[3 * i + 2] = t + r % sp->gw;
             }
           }
-          logits = eng_.forward_embd(sp->embd->data() + (size_t)o * width, k, !sp->causal, sp->start + o + k >= P.size(),
+          logits = eng_.forward_embd(sp->embd->data() + (size_t)o * width, k, sp->start + o + k >= P.size(),
                                      rp.empty() ? nullptr : rp.data());
           o += k;
         }
@@ -507,8 +551,8 @@
     bool ok = true;  // the prompt was processed up to where the stage aimed
     if (sys_cut > done && sys_cut < gen_cut) {
       ok = feed(sys_cut);
-      // (Gemma 4's rings resume anywhere in their cache, rewind(); the shared attention's, Muse Glimmer, also from a
-      //  host snapshot carrying their window, once the rings have moved past the system prompt's)
+      // (the shared attention's rings, Muse Glimmer: the host snapshot carries their window, for once they have moved
+      //  past the system prompt's)
       if (ok && (!rings_ || eng_.att_rings())) eng_.snapshot_host();
       if (ok) save_prefix(P, sys_cut, folder);
     }
@@ -522,9 +566,10 @@
     // max_chunk; the first stage of a resumed prompt counts from the system prompt's end): the prompt is processed in
     // the same pieces as without them; feed_tokens takes them, those inside a segment too. Not with media (the token
     // path only). Layer-major just in time: between the engine's own segments of up to 16,384 tokens (jit_step), as a
-    // shorter piece would decode every matrix again. Until 2026-12-25 it took none, and no stage but the first did: an
+    // shorter piece would decode every matrix again, and inside them, as the layers run, for a DeltaNet model
+    // (jit_inside). Until 2026-12-25 it took none, and no stage but the first did: an
     // agent's tool results after one user message had none either (#239)
-    // (ring models: the shared attention's, Muse Glimmer, whose checkpoints carry the window; Gemma 4's none)
+    // (ring models, Muse Glimmer: the checkpoints carry the window)
     if (ok && !client_gone() && (!rings_ || eng_.att_rings()) && spans.empty() &&
         eng_.ckpt_cap() > 0) {
       const size_t mc = (size_t)std::max(1, eng_.max_chunk);
@@ -574,12 +619,7 @@
     // ---- generation
     Sampler sampler(sp);
     std::unique_ptr<chat::OutputParserBase> parser_p;
-    if (gemma_) {  // (the prompt may end with an opened thought block: Gemma 4 after a tool response, thinking on)
-      static const std::string opened = "<|channel>thought\n";
-      const bool in_thought = prompt.size() >= opened.size() && prompt.compare(prompt.size() - opened.size(), opened.size(), opened) == 0;
-      parser_p = std::make_unique<gemma4::OutputParser>(in_thought, tools);
-    }
-    else if (ink_) parser_p = std::make_unique<inkling::OutputParser>();  // (Inkling 2: src/chat_inkling.h)
+    if (ink_) parser_p = std::make_unique<inkling::OutputParser>();  // (Inkling 2: src/chat_inkling.h)
     // (Muse Glimmer, src/chat_glimmer.h: with thinking off the prompt opened the answer, a message to=user)
     else if (glim_) parser_p = std::make_unique<glimmer::OutputParser>(co.enable_thinking ? "" : "user", tools);
     else if (chonk_) parser_p = std::make_unique<nemochonk::OutputParser>();
@@ -694,7 +734,7 @@
     }
     // (Qwen4, DeepSeek-V4.1, Spark-X: "</think>" alone, as their formats write a closed reasoning, no newlines)
     // (Muse Glimmer: the reasoning message ended, one to the user opened)
-    const std::vector<int> close_think = tok_.encode(gemma_ ? "<channel|>" : ink_ ? "<|end_message|><|message_model|><|content_text|>"
+    const std::vector<int> close_think = tok_.encode(ink_ ? "<|end_message|><|message_model|><|content_text|>"
                                                      : glim_ ? "<|eom|><|start|>assistant to=user<|message|>"
                                                      : chonk_ ? nemochonk::kThinkEnd
                                                      : q4_ || ds41_ || nemo_ || spark_ ? "</think>"
@@ -733,7 +773,7 @@
     clk::time_point dg_t0;
     size_t dg_g0 = 0;
     int n_plain_auto = 0;
-    // (per drafter for the log: [0] the MTP block / Gemma drafter, [1] DFlash2; steps, drafts, accepted)
+    // (per drafter for the log: [0] the MTP block, [1] DFlash2; steps, drafts, accepted)
     int dr_steps[2] = {0, 0}, dr_drafts[2] = {0, 0}, dr_acc[2] = {0, 0}, dr_cur = 0;
     size_t call_from = std::string::npos;  // where the open tool call's text starts (after <|tool_call>)
     int n_tool_tok = 0, n_tool_fixed = 0;   // tokens drawn inside tool calls; of them, a refused first choice
@@ -777,6 +817,7 @@
       ~GenLeave() {
         --s.gen_active_;
         s.gen_cv_.notify_all();
+        s.turn_cv_.notify_all();  // (a prompt that gives way to the steps: none left, yield_to_steps)
       }
     } gen_leave{*this};
     for (int i = 0; i < max_tokens; ++i) {
@@ -812,7 +853,7 @@
           t = forced.front();
           forced.erase(forced.begin());
           took_forced = true;
-        } else if (tcc && call_from != std::string::npos && (gemma_ || answering)) {  // (Qwen calls only after reasoning)
+        } else if (tcc && call_from != std::string::npos && answering) {  // (Qwen calls only after reasoning)
           // inside a tool call: a token that keeps the call valid. As the JSON output (#145, 2026-12-10, llama.cpp's
           // order): the whole chain's draw, then one test of the drawn token; the allowed tokens' draw only when it
           // is refused (tools/sampler.h sample_first). The first token tested is the drawn one, so the counter is the
@@ -956,7 +997,7 @@
       }
       // (a Qwen model that ends its answer inside the reasoning, with no call there that counts (chat::calls_at_end):
       //  the reasoning is closed once, as at the end of the thinking budget, and the model goes on to its answer)
-      if (in_think && !gemma_ && !ink_ && !ds41_ && !glim_ && forced.empty() &&
+      if (in_think && !ink_ && !ds41_ && !glim_ && forced.empty() &&
           std::find(stop_ids_.begin(), stop_ids_.end(), t) != stop_ids_.end() &&
           text.find(think_close_) == std::string::npos && !(chonk_ && text.empty()) &&
           (force_tool_on || chat::calls_at_end(text, tools, true, call_tags()) == std::string::npos)) {
@@ -1033,7 +1074,7 @@
         // (Qwen: a <tool_call> its reasoning writes is no call: taken as one, the answer after </think> failed the
         //  constraint at every token, each a scan of the whole vocabulary, and the real call went unchecked)
         const bool thinking = chonk_ ? !nemochonk::past_reasoning(text)
-                                     : !gemma_ && co.enable_thinking && text.find(think_close_) == std::string::npos;
+                                     : co.enable_thinking && text.find(think_close_) == std::string::npos;
         if (call_from == std::string::npos && !thinking) {
           const size_t o = text.find(tcc->open(), from);
           if (o != std::string::npos) call_from = o + strlen(tcc->open());
@@ -1150,11 +1191,13 @@
       send_tool_deltas(text, true);
     }
     const auto calls = parser.tool_calls(text);
-    if (!calls.empty()) finish = "tool_calls";
+    // (an answer that ran out of tokens says "length", its last call may be cut: a client ran it without the
+    //  arguments that were still to come)
+    if (!calls.empty() && finish == "stop") finish = "tool_calls";
     // ARC_LOG_TOOLCALLS=file: every answer that writes a tool call, raw text and parsed calls (to see what a model
     // wrote when a call fails), one JSON line each
     if (const char* lf = getenv("ARC_LOG_TOOLCALLS")) {
-      const char* opener = gemma_ ? "<|tool_call>" : ink_ ? "<|content_invoke_tool" : ds41_ ? deepseek::kCalls
+      const char* opener = ink_ ? "<|content_invoke_tool" : ds41_ ? deepseek::kCalls
                            : chonk_ ? nemochonk::kCalls : "<tool_call>";
       if (text.find(opener) != std::string::npos) {
         Json j = Json::object(), pc = Json::array();

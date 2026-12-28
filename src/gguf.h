@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@ enum GgmlType : uint32_t {
   // Unsloth's llama.cpp fork for DeepSeek-V4.1 (its Engram table): 32 E4M3 (fn) values sharing one E8M0 scale, 33
   // bytes. Upstream ggml gives 43 to plain F8_E4M3 (1 byte a value, no scale), which no model this engine runs uses.
   GGML_MXFP8 = 43,
+  GGML_Q1_0 = 41,  // blocks of 128: f16 scale + 1 bit a value, +d (1) or -d (0)
   GGML_Q2_0 = 42,  // blocks of 64: f16 scale + 2-bit codes, value (q - 1) * d (Qwen3.8 Flash Next down projections)
 };
 
@@ -51,7 +53,7 @@ inline const char* ggml_type_name(uint32_t t) {
     case GGML_IQ2_XXS: return "IQ2_XXS"; case GGML_IQ2_XS: return "IQ2_XS"; case GGML_IQ3_XXS: return "IQ3_XXS";
     case GGML_IQ1_S: return "IQ1_S"; case GGML_IQ3_S: return "IQ3_S"; case GGML_IQ2_S: return "IQ2_S"; case GGML_IQ1_M: return "IQ1_M";
     case GGML_MXFP4: return "MXFP4"; case GGML_MXFP8: return "MXFP8"; case GGML_Q2_0: return "Q2_0";
-    case GGML_NVFP4: return "NVFP4";
+    case GGML_NVFP4: return "NVFP4"; case GGML_Q1_0: return "Q1_0";
     case GGML_Q8_1: return "Q8_1"; case GGML_Q8_K: return "Q8_K"; case GGML_TQ1_0: return "TQ1_0"; case GGML_TQ2_0: return "TQ2_0";
     default: return "?";
   }
@@ -87,6 +89,7 @@ inline void ggml_block_info(uint32_t t, int& blk, int& bytes) {
     case GGML_NVFP4: blk = 64; bytes = 36; return;
     case GGML_MXFP8: blk = 32; bytes = 33; return;
     case GGML_Q2_0: blk = 64; bytes = 18; return;
+    case GGML_Q1_0: blk = 128; bytes = 18; return;
     // (known so a file holding them opens; Q8_1 decodes on the CPU at load, Q8_K / TQ1_0 / TQ2_0 are named in the error
     //  when a weight of theirs is used: QUEUE Q2 / Q4, 2026-11-21)
     case GGML_Q8_1: blk = 32; bytes = 36; return;
@@ -122,7 +125,8 @@ class GgufFile {
   std::unordered_map<std::string, size_t> tensor_index;
 
   GgufFile() = default;  // (no file: an engine without a language model, zero/engine.h Bare)
-  explicit GgufFile(const std::string& path_) : path(path_) {
+  // (look: false for a file opened only to see whether it is an Engram table, find_table)
+  explicit GgufFile(const std::string& path_, bool look = true) : path(path_) {
     if (!fm_.open(path.c_str())) throw std::runtime_error("cannot open " + path);
     try {  // (a file that fails to parse: no handle or mapping left open; the destructor does not run here)
       if (!fm_.size(size_)) throw std::runtime_error("cannot read the size of " + path);
@@ -132,6 +136,7 @@ class GgufFile {
       base_ = fm_.data();
       parse();
       open_parts();
+      if (look) find_table();
       split_fused();
       // (an AutoRound package, setup -Models flash-ar4 until 2026-12-10, when AutoRound support was removed: refused
       //  with the way out; the catalog lists it with this note, ModelInfo::note)
@@ -159,8 +164,25 @@ class GgufFile {
   }
   const GgufTensor& get(const std::string& name) const {
     auto t = find(name);
+    if (!t && name == kTable && !table_missing.empty()) throw std::runtime_error(table_missing);
     if (!t) throw std::runtime_error("missing tensor " + name);
     return *t;
+  }
+  // DeepSeek-V4.1's Engram table where it lies in a GGUF of its own beside the model (ISTA-DASLab's GSQ-RCO files of
+  // the 1214 model share one, 103 GiB). The file it was read from (empty: none, or the model holds it); why there is
+  // none, a line to show as it is (empty: nothing is missing); what does not match although its shape fits
+  static constexpr const char* kTable = "per_layer_token_embd.weight";
+  std::string table_path() const { return table_ ? table_->path : std::string(); }
+  std::string table_missing, table_doubt;
+  // whether the file holds such a table and nothing else: no model of its own. By its content: whole models have
+  // "Engram" in their names too (...-IQ2_XS-Engram-Q2_K-00001-of-00007.gguf)
+  static bool is_table(const std::string& p) {
+    if (!table_name(p)) return false;
+    try {
+      return GgufFile(p, false).table_only();
+    } catch (const std::exception&) {
+      return false;  // (not whole yet, or damaged)
+    }
   }
   // The tensors of `o` whose names start with `prefix` and that this file lacks, added to this file's list (their data
   // stays in o's mapping: o must outlive this file's use of them). For an MTP block in a file of its own (Qwen3.8
@@ -235,7 +257,7 @@ class GgufFile {
     if (base_ && q >= base_ && n <= size_ && (uint64_t)(q - base_) <= size_ - n) return true;
     for (const auto& f : parts_)
       if (f && f->maps(p, n)) return true;
-    return false;
+    return table_ && table_->maps(p, n);
   }
 
   // (the paths of a split model's other parts, 2 to N)
@@ -256,7 +278,7 @@ class GgufFile {
     }
     for (const auto& f : parts_)
       if (f && f->locate(p, n, file, off)) return true;
-    return false;
+    return table_ && table_->locate(p, n, file, off);
   }
 
  private:
@@ -265,6 +287,8 @@ class GgufFile {
   uint64_t size_ = 0, pos_ = 0;
 
   std::vector<std::unique_ptr<GgufFile>> parts_;  // the other parts of a split model
+  std::unique_ptr<GgufFile> table_;               // the Engram table's own file (find_table)
+  int64_t absent_ = 0;  // the last part's number where it is not there and can only be the Engram table (open_parts)
   // (split_fused's views: found by find / get like the file's tensors, but not in `tensors`, so whatever walks the
   //  file's own list (a package's writer, byte counts, gguf_dump) sees each fused tensor once. A deque: stable addresses)
   std::deque<GgufTensor> views_;
@@ -297,6 +321,11 @@ class GgufFile {
                                "cannot be found. Keep the parts' names as they were downloaded, in one folder: e.g. " +
                                stem + "-00001-of-" + cnt + ".gguf ... " + stem + "-" + cnt + "-of-" + cnt + ".gguf");
     }
+    const auto refuse = [&](int64_t k, const std::string& why) {  // (which one, and the names to keep)
+      throw std::runtime_error("gguf: part " + std::to_string(k) + " of " + std::to_string(n) + " of " + path +
+                               " cannot be read: " + why + ". The parts must sit in one folder with their names " +
+                               "as downloaded (-00001-of-" + cnt + " ... -" + cnt + "-of-" + cnt + ")");
+    };
     for (int64_t k = 2; k <= n; ++k) {
       char num[8];
       snprintf(num, sizeof num, "%05d", (int)k);
@@ -304,10 +333,16 @@ class GgufFile {
       pp.replace(at + 1, 5, num);
       try {
         parts_.push_back(std::make_unique<GgufFile>(pp));
-      } catch (const std::exception& ex) {  // (a part missing or renamed: which one, and the names to keep)
-        throw std::runtime_error("gguf: part " + std::to_string(k) + " of " + std::to_string(n) + " of " + path +
-                                 " cannot be read: " + ex.what() + ". The parts must sit in one folder with their names " +
-                                 "as downloaded (-00001-of-" + cnt + " ... -" + cnt + "-of-" + cnt + ")");
+      } catch (const std::exception& ex) {  // (a part missing or renamed)
+        // (DeepSeek-V4.1's 1017 GSQ-RCO files: the last part is the Engram table alone, published under a name of its
+        //  own, which find_table looks for. Only where that one tensor is all that the other parts lack)
+        std::error_code ec;
+        if (k == n && !std::filesystem::exists(pp, ec) && get_str("general.architecture") == "deepseek41" &&
+            !find(kTable) && get_int("split.tensors.count", 0) == (int64_t)tensors.size() + 1) {
+          absent_ = n;
+          return;
+        }
+        refuse(k, ex.what());
       }
       for (const GgufTensor& t : parts_.back()->tensors) {
         if (tensor_index.count(t.name)) continue;
@@ -315,6 +350,125 @@ class GgufFile {
         tensors.push_back(t);
       }
     }
+  }
+  bool table_only() const { return tensors.size() == 1 && tensors[0].name == kTable && !has("general.architecture"); }
+  // a name an Engram table's file may have: "engram" in it, ending in .gguf, and no part of a split model
+  static bool table_name(const std::string& p) {
+    std::string n = p.substr(p.find_last_of("\\/") + 1);
+    for (char& c : n) c = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    const size_t L = n.size();
+    if (L < 5 || n.compare(L - 5, 5, ".gguf") != 0 || n.find("engram") == std::string::npos) return false;
+    return L < 20 || n[L - 20] != '-' || n.compare(L - 14, 4, "-of-") != 0;  // ("-00002-of-00003.gguf")
+  }
+  // A DeepSeek-V4.1 without its Engram table: the table's file beside it, by its tensor's name and shape and the count
+  // of all tensors where both files say one: one more than the model's own (the 1214 files), or the same where the
+  // table is the model's absent last part (the 1017 files, absent_). Of several that fit, the one alone in naming this
+  // model (general.name against general.basename: two versions of the model have tables of the same shape, and 1214's
+  // says part 6 of 6 of 1,043 tensors as 1017's does: an absent part is never taken from a file of another name). With
+  // none that names it in the model's folder, the folder above (a repository with its parts in IQ2_XXS/ and the table
+  // beside that folder): there only one that names this model, as other models may lie there. None: table_missing says
+  // what to download, and get() throws it where the table is read
+  void find_table() {
+    const std::string a = "deepseek41";
+    if (get_str("general.architecture") != a || get_int("split.no", 0) > 0 || find(kTable)) return;
+    const auto *off = get_ints(a + ".ple.head_offsets"), *siz = get_ints(a + ".ple.head_vocab_sizes");
+    const int64_t dim = get_int(a + ".embedding_length_per_layer_input", 0);
+    int64_t rows = 0;
+    for (size_t i = 0; off && siz && i < std::min(off->size(), siz->size()); ++i)
+      if ((*off)[i] >= 0 && (*siz)[i] >= 0 && (*off)[i] < INT64_MAX - (*siz)[i])
+        rows = std::max(rows, (*off)[i] + (*siz)[i]);
+    if (!absent_ && (dim <= 0 || rows <= 0)) return;  // (the loader names the missing key)
+    namespace fs = std::filesystem;
+    const std::string base = get_str("general.basename");
+    std::vector<std::unique_ptr<GgufFile>> fit;
+    std::string why;  // (the files that look like one, and what is wrong with each)
+    std::error_code ec;
+    fs::path dir = fs::path(path).parent_path();
+    if (dir.empty()) dir = ".";
+    auto names_it = [&](const GgufFile& g) {
+      return !base.empty() && g.get_str("general.name").rfind(base, 0) == 0;
+    };
+    auto other_name = [&](const GgufFile& g) {
+      return !base.empty() && !g.get_str("general.name").empty() && !names_it(g);
+    };
+    auto look_in = [&](const fs::path& in, bool above) {
+      for (fs::directory_iterator it(in, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string p;
+        try {
+          p = it->path().string();
+        } catch (const std::exception&) {
+          continue;  // (a name this program cannot spell)
+        }
+        if (!table_name(p)) continue;
+        const std::string leaf = p.substr(p.find_last_of("\\/") + 1);
+        std::string bad;
+        try {
+          auto g = std::make_unique<GgufFile>(p, false);
+          if (!g->table_only()) continue;  // (a whole model with Engram in its name)
+          const GgufTensor& t = g->tensors[0];
+          const int64_t all = g->get_int("split.tensors.count", 0), mine = get_int("split.tensors.count", 0);
+          if (t.dims.size() != 2 || dim <= 0 || rows <= 0 || (int64_t)t.dims[0] != dim || (int64_t)t.dims[1] < rows)
+            bad = "its table has another shape";
+          else if (above ? !names_it(*g) : absent_ && other_name(*g))
+            bad = "it calls itself \"" + g->get_str("general.name") + "\", the model is " + base;
+          else if (absent_ && (g->get_int("split.no", -1) + 1 != absent_ || g->get_int("split.count", 0) != absent_ ||
+                               all != mine))
+            bad = "it is not part " + std::to_string(absent_) + " of a model of " + std::to_string(absent_) +
+                  " parts and " + std::to_string(mine) + " tensors";
+          else if (absent_)
+            fit.push_back(std::move(g));
+          else if (all > 0 && mine > 0 && all != mine + 1)
+            bad = "it belongs to a model of " + std::to_string(all - 1) + " tensors, this one has " +
+                  std::to_string(mine);
+          else
+            fit.push_back(std::move(g));
+        } catch (const std::exception& e) {
+          bad = std::string("it cannot be read, perhaps not downloaded whole: ") + e.what();
+        }
+        if (!bad.empty()) why += (why.empty() ? " Found, but not used: " : "; ") + leaf + " (" + bad + ")";
+      }
+    };
+    look_in(dir, false);
+    if (std::none_of(fit.begin(), fit.end(), [&](const auto& g) { return names_it(*g); })) {
+      fs::path full = fs::absolute(dir, ec).lexically_normal();
+      if (full.filename().empty()) full = full.parent_path();  // ("folder/.": its trailing separator)
+      const fs::path up = full.parent_path();
+      if (!up.empty() && up != full) look_in(up, true);
+    }
+    if (fit.size() > 1) {
+      size_t n = 0, at = 0;
+      for (size_t i = 0; i < fit.size(); ++i)
+        if (names_it(*fit[i])) ++n, at = i;
+      if (n == 1) std::swap(fit[0], fit[at]), fit.resize(1);
+    }
+    const std::string leaf = path.substr(path.find_last_of("\\/") + 1);
+    if (fit.size() != 1) {
+      // (the 1017 table's name says no version: *-Engram-*.gguf)
+      const std::string name = absent_ ? "*-Engram-*.gguf" : (base.empty() ? "<model>" : base) + "-Engram-*.gguf";
+      if (fit.empty() && absent_) {
+        char num[32];
+        snprintf(num, sizeof num, "-%05d-of-%05d.gguf", (int)absent_, (int)absent_);
+        table_missing = "gguf: " + leaf + " comes without its Engram table, part " + std::to_string(absent_) + " of " +
+                        std::to_string(absent_) + ": download " + name + " from the model's repository into the same "
+                        "folder or the one above, or put the part there as " +
+                        leaf.substr(0, leaf.rfind("-00001-of-")) +
+                        num + "." + why;
+      } else if (fit.empty()) {
+        table_missing = "gguf: " + leaf + " comes without its Engram table, which is a file of its own: download " +
+                        name + " from the model's repository into the same folder." + why;
+      } else {
+        table_missing = "gguf: several Engram tables lie beside " + leaf + " and fit it:";
+        for (const auto& g : fit) table_missing += " " + g->path.substr(g->path.find_last_of("\\/") + 1);
+        table_missing += ". Keep only the model's own there (" + name + " from its repository)";
+      }
+      return;
+    }
+    table_ = std::move(fit[0]);
+    if (other_name(*table_))
+      table_doubt = "the Engram table beside the model calls itself \"" + table_->get_str("general.name") +
+                    "\", the model is " + base + ": another version's table gives wrong answers";
+    tensor_index[kTable] = tensors.size();
+    tensors.push_back(table_->tensors[0]);
   }
   // Fused matrices as llama.cpp's converter writes them since Qwen4 (2026-12-03, its create_merged: two products of
   // the same input as one tensor, the rows of the first then those of the second), added as the two tensors they

@@ -20,6 +20,7 @@
 #define Q8_0 8
 #define IQ4_NL 20
 #define Q2_0 42
+#define Q1_0 41  // (one bit a value, +d or -d: a published DeepSeek-V4.1's experts, a Nanbeige4.3's matrices)
 #define MXFP4 39
 #define NVFP4 40  // (Inkling 2 Mini's experts: blocks of 64, a UE4M3 scale per 16; folded per 32 in decode32)
 // (NV16: NVFP4 in the expert GEMVs (-DMOE_Q, decode_moe.cl) exact per 16, each 16-value half's DP4a sum times its own
@@ -53,13 +54,13 @@
 // per-32 float scales (decoded into the W8 GEMM's VARIANT 4 layout: one f32 per 32-block in the header; C++
 // is_per32_type)
 #define PER32 (QT == Q8_0 || QT == Q4_0 || QT == IQ4_NL || QT == Q2_0 || QT == MXFP4 || QT == Q5_1 || QT == Q4_1 || QT == Q5_0 || QT == Q8_1 || \
-               QT == NVFP4)
+               QT == NVFP4 || QT == Q1_0)
 // a vector decoder, vblock (gemv_v, and the experts' MOE_VB / moe_rg): each 32-block read straight into registers
 // (NVFP4 only in its exact per-16 form, NV16: the expert kernels of -DMOE_Q; its folded form stays on decode32, so
 //  gemv_v and the dense paths are as before. 2026-11-24, after skipzx-lab's B60: the per-tile experts still 1.50x /
 //  1.64x IQ4_NL's time through the staged window, #45)
 #define VB_TYPE (QT == IQ4_XS || QT == Q6_K || QT == Q4_0 || QT == Q8_0 || QT == IQ4_NL || QT == Q2_0 || \
-                 QT == MXFP4 || (QT == NVFP4 && NV16_ON) || PMIN_ON)
+                 QT == MXFP4 || QT == Q1_0 || (QT == NVFP4 && NV16_ON) || PMIN_ON)
 
 // header uints per superblock and lane: W8 (d, dmin, 16 scales, 16 mins) or, for PER32, the 8 f32 block scales in
 // the layout of the GEMM's native Q8_0 form (kernels/gemm.cl QTYPE 8), which reads the decoded weights directly
@@ -121,6 +122,8 @@
 #define BB 136  // (8 blocks of 32: 8 E8M0 scale bytes, then 8 x 16 nibble bytes)
 #elif QT == Q2_0
 #define BB 72  // (4 blocks of 64)
+#elif QT == Q1_0
+#define BB 36  // (2 blocks of 128; 40 bytes in the GPU raw form, the signs from byte 8 on)
 #elif QT == Q5_1
 #define BB 192  // (8 blocks of 32 as in the GGUF: f16 d, f16 m, 32 high bits, 16 nibble bytes)
 #elif QT == Q4_1
@@ -252,6 +255,8 @@ inline uint sub1_bytes(uint q) { return ((q | 0x80808080u) - 0x01010101u) ^ 0x80
 inline uint q2_word(uint b) {
   return sub1_bytes((b & 3u) | (((b >> 2) & 3u) << 8) | (((b >> 4) & 3u) << 16) | (((b >> 6) & 3u) << 24));
 }
+// The four signs in the low bits of n (element i in bit i) as packed bytes, +1 for a set bit, -1 for a clear one (Q1_0)
+inline uint q1_word(uint n) { return ~((((n & 15u) * 0x00204081u) & 0x01010101u) * 0xFEu); }
 // Per-byte (q - 8) for 4-bit unsigned values, without cross-byte borrows.
 inline uint sub8_bytes(uint q) { return ((q | 0x80808080u) - 0x08080808u) ^ 0x80808080u; }
 // Per-byte (q - 32) for 6-bit unsigned values, without cross-byte borrows.
@@ -382,6 +387,16 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
       w[4 + k] = kv[(b >> 4) & 0xF] | ((uint)kv[(b >> 12) & 0xF] << 8) | ((uint)kv[(b >> 20) & 0xF] << 16) |
                  ((uint)kv[(b >> 28) & 0xF] << 24);
     }
+  }
+#elif QT == Q1_0
+  {
+    // GPU form: 2 f16 scales (one per 128-block), 4 zero bytes, then 16 sign bytes per 128-block: 32-block ib is the
+    // word at 8 + 4 ib, its elements 4k..4k+3 in bits 4k..4k+3; w = +d or -d
+    d = f16(rd16(p + 2 * (ib / 4)));
+    sc0 = sc1 = 1;
+    const uint b = rd32(p + 8 + 4 * ib);
+#pragma unroll
+    for (int k = 0; k < 8; ++k) w[k] = q1_word(b >> (4 * k));
   }
 #elif QT == Q2_0
   {
@@ -1174,9 +1189,16 @@ __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const
 // then every value is rounded once to its row's scale. The blocks are decoded again for that (without ONE_TOPQ): their
 // words kept over the barrier (64 registers) spilled with 256 registers, ocloc 26.40 bmg-g21. grid (N, K / 256), local
 // (LSZ, K / 256), LSZ dividing N. -DWRES: what that rounding leaves out, in wr, 4 bits a value in steps of 1/14 of the
-// row's scale: a word holds 8 values in order (the DPAS's), -DWRES_DP4A: byte j values j and j + 4
+// row's scale: a word holds 8 values in order (the DPAS's), -DWRES_DP4A: byte j values j and j + 4. -DW8_TSTART: an
+// expert without tokens in the chunk is left as it is (LSZ divides an expert's rows)
 __kernel void decode_w8_one(__global const uchar* raw, int N, int K, __global const uint* tabs, __global uint* wq,
-                            __global uint* wh, __global uint* wr XARGS_W8) {
+                            __global uint* wh, __global uint* wr XARGS_W8 TARGS_W8) {
+#ifdef W8_TSTART
+  {
+    const int ex_id = xe0 + (int)(get_group_id(0) * get_local_size(0)) / xn;
+    if (tstart[ex_id + 1] == tstart[ex_id]) return;
+  }
+#endif
   __local float tops[TOPS_N];  // (a work-group's superblocks)
   const int wgs = get_local_size(0) * get_local_size(1);
 #ifdef GRID_OFF
@@ -1451,8 +1473,8 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
 #else
   const uint* aux = tabs;
 #endif
-  __local uint sl[16 * SL_NSB * BBP / 4];
-  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16;
+  __local uint sl[SL_NG * 16 * SL_NSB * BBP / 4];
+  const int lid = get_local_id(0), nsb = SL_NSB, n0 = get_group_id(0) * 16 * SL_NG;
   {
 #ifdef XCACHE
     __global const uint* src = (__global const uint*)XROW(raw, xoff, xe0 + n0 / xn, 0, n0 % xn, 0);
@@ -1462,11 +1484,16 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
     // (16 bytes a work-item and step, 2026-12-20: the copy of 4 bytes ran the laptop's 125H at ~63 % of its bandwidth,
     //  Qwen4 fast's IQ4_XS gate / up 708 ms of a 4K prompt; 16 bytes 524 ms, the same words. The group's 16 rows are
     //  16 x SL_NSB x BBP bytes, a multiple of 16)
-    for (int i = lid; i < SL_NSB * BBP; i += 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
+    for (int i = lid; i < SL_NG * SL_NSB * BBP; i += SL_NG * 16 * SL_NSB) vstore4(vload4(i, src), i, sl);
   }
   barrier(CLK_LOCAL_MEM_FENCE);
+#if SL_NG > 1  // (SL_NG blocks of 16 rows a work-group: the block rb's rows start at n0 + 16 * rb)
+  const int lane = lid % 16, s = lid / 16 % SL_NSB, rb = lid / (16 * SL_NSB), n = n0 + 16 * rb + lane, g = n / GL;
+  const uchar* p = (const uchar*)(sl + ((16 * rb + lane) * nsb + s) * (BBP / 4));
+#else
   const int lane = lid % 16, s = lid / 16, n = n0 + lane, g = n / GL;
   const uchar* p = (const uchar*)(sl + (lane * nsb + s) * (BBP / 4));
+#endif
   __global uint* hd = wh + ((size_t)g * nsb + s) * HSTR * GL;
   uint scw[4] = {0, 0, 0, 0};
   float d0 = 0.0f;
@@ -1513,7 +1540,7 @@ __kernel void decode_w8_sl(__global const uchar* raw, int N, int K, __global con
 #ifndef GROWS
 #define GROWS 4
 #endif
-// -DSOFTCAP=c (output head of Gemma): results are soft-capped, c * tanh(v / c)
+// -DSOFTCAP=c (an output head with a logit softcap: Muse Glimmer): results are soft-capped, c * tanh(v / c)
 #ifdef SOFTCAP
 #define HEAD_OUT(v) (SOFTCAP * tanh((v) * (1.0f / SOFTCAP)))
 #else
@@ -1558,7 +1585,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #define AMAX_END
 #endif
 
-// -DQ2F (Gemma 4 two-pass mode, one token): the second pass fused in. Next to the activations' int8 values the
+// -DQ2F (two-pass mode, one token): the second pass fused in. Next to the activations' int8 values the
 // buffers hold their rounding residuals at fixed offsets (-DQ2_AQ bytes into aq, -DQ2_SC floats into asc, -DQ2_AB
 // halves into absum, as ops.cl's quant_store16 writes them); each weight block read is dotted with both and kept in
 // two accumulators. The output is what the two launches gave, value pass then residual pass (accumulate = 1):
@@ -1689,7 +1716,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #endif
 #define WIN_U (2 * BBP / 4)          // uints per two-superblock window
 #define WIN_CALLS ((WIN_U + 15) / 16)
-// -DGEMV_DB (ARC_GEMV_DB=1, zero/xe2/engine_xe2.h; 2026-11-15, the loads kept in flight across the decode): the window
+// -DGEMV_DB (ARC_GEMV_DB=1, zero/gemm/switches.h; 2026-11-15, the loads kept in flight across the decode): the window
 // reads one window ahead. The (step, row) windows a sub-group reads, in order, are loaded
 // into registers one window early, so the next row's (or the next step's first row's) bytes are on their way while
 // this row is decoded; without it each row's reads are issued and waited for before its decode. The same bytes in
@@ -1730,7 +1757,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #endif
 #define WIDE_C 7  // (block-read words a lane for two windows: 4 x 112 bytes = 7 x 64)
 #endif
-// ---- -DGEMV_PAIR64 (ARC_GEMV_PAIR64=1, opt-in: Q4_K / Q5_K, one token) ---------------------------------------
+// ---- -DGEMV_PAIR64 (ARC_GEMV_PAIR64, a default per GPU kind: Q4_K / Q5_K, one token) --------------------------
 // Four superblocks a step. They come in large block reads and go through local memory as blocks, and every lane then
 // takes 64 values: the pair (l & 3) of superblock sp + l / 4, whose 32 code bytes hold two 32-blocks (low and high
 // nibbles). The window loop decodes 32 values a lane, assembles its words from single bytes of the window and loads
@@ -1740,6 +1767,12 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #if defined(GEMV_PAIR64) && (QT == Q4_K || (QT == Q5_K && GROWS >= 4)) && !defined(Q2F) && !defined(GU2) && \
     !defined(SPLITK) && !defined(GV_PROBE) && !defined(GEMV_PF) && !defined(GEMV_DB) && !defined(GEMV_DEEP)
 #define PAIR64 1
+#endif
+// (-DMT_PAIR64: gemv_mt's rows with the same step, so that 2-8 rows give the bits one row gets with PAIR64)
+#if defined(PAIR64) || defined(MT_PAIR64)
+#if (QT != Q4_K && QT != Q5_K) || defined(Q2F)
+#error "the 64-value step: Q4_K / Q5_K, one pass"
+#endif
 #define P6_I(x) ((size_t)(x) * M)
 #define P6_BSW ((uint)(BBP / 4))
 #define P6_WIN (4 * BBP / 4)
@@ -1764,6 +1797,32 @@ inline void p6_load(__global const uint* p, __local uint* win) {
 #endif
   sub_group_barrier(CLK_LOCAL_MEM_FENCE);
 }
+// lane half pi's code words of a superblock: q its 32 code bytes, g its fifth bits (Q5_K); low and high nibbles
+#if QT == Q4_K
+#define P6_LO(k) (q.s##k & P6_M4)
+#define P6_HI(k) ((q.s##k >> 4) & P6_M4)
+#else
+#define P6_LO(k) (bitselect((g.s##k >> (2 * pi)) << 4, q.s##k, P6_M4) & 0x1F1F1F1Fu)
+#define P6_HI(k) (bitselect((g.s##k >> (2 * pi)) << 3, q.s##k >> 4, P6_M4) & 0x1F1F1F1Fu)
+#endif
+#define P6_ALL(OP) OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7)
+// the scales and the mins of the lane's two 32-blocks (bytes x and y); a superblock's word h.x holds d and dmin
+// (as words: h the superblock's header, up and sh the lane's half and shift, constant over the loop)
+inline uint p6_scales(uint4 h, bool up, uint sh) {
+  return ((up ? bitselect(h.y >> 2, h.w, P6_M4) : h.y) & P6_M6) >> sh;
+}
+inline uint p6_mins(uint4 h, bool up, uint sh) {
+  return ((up ? bitselect(h.z >> 2, h.w >> 4, P6_M4) : h.z) & P6_M6) >> sh;
+}
+// one superblock's part of a row's sum: the only float math of the step, one row's and several rows' alike
+inline float p6_add(float acc, uint dw, uint s, uint m, float sa0, float sa1, float f0, float f1, int d0, int d1) {
+  const uchar4 sc = as_uchar4(s), mc = as_uchar4(m);
+  const float dd = f16(dw & 0xFFFFu), ddm = f16(dw >> 16);
+  const float t = mad(sa0 * (float)sc.x, (float)d0, sa1 * (float)sc.y * (float)d1);
+  const float u = mad((float)mc.x, f0, (float)mc.y * f1);
+  return mad(dd, t, mad(-ddm, u, acc));
+}
+#ifdef PAIR64
 // (nsb >= 4. A row length that is no multiple of 4 superblocks ends with one window over the row's last four, in which
 //  the lanes of superblocks already done count zero: no read past the row)
 inline void pair64(__global const uchar* raw, int N, int nsbi, int r0, __global const char* aq,
@@ -1788,34 +1847,23 @@ inline void pair64(__global const uchar* raw, int N, int nsbi, int r0, __global 
 #pragma unroll
     for (int r = 0; r < GROWS; ++r) {
       p6_load(rw + (rb[r] + sp * P6_BSW), win);
-#if QT == Q4_K
-#define P6_DOT(k) P6_DOT2(k, q.s##k & P6_M4, (q.s##k >> 4) & P6_M4)
-      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
-#else
-#define P6_DOT(k)                                                                         \
-  {                                                                                       \
-    const uint z = g.s##k >> (2 * pi);                                                    \
-    P6_DOT2(k, bitselect(z << 4, q.s##k, P6_M4) & 0x1F1F1F1Fu, bitselect(z << 3, q.s##k >> 4, P6_M4) & 0x1F1F1F1Fu) \
-  }
+#if QT == Q5_K
       const uint8 g = vload8(0, win + ol + 4), q = vload8(0, win + ol + 12 + 8 * pi);
+#else
+      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
 #endif
       const uint4 h = vload4(0, win + ol);
-#define P6_DOT2(k, WL, WH) d0 += P6_SS(a0.s##k, WL); d1 += P6_SS(a1.s##k, WH);
-      const uint s = ((up ? bitselect(h.y >> 2, h.w, P6_M4) : h.y) & P6_M6) >> sh;
-      const uint m = ((up ? bitselect(h.z >> 2, h.w >> 4, P6_M4) : h.z) & P6_M6) >> sh;
+      const uint sc = p6_scales(h, up, sh), mc = p6_mins(h, up, sh);
       int d0 = 0, d1 = 0;
-      P6_DOT(0) P6_DOT(1) P6_DOT(2) P6_DOT(3) P6_DOT(4) P6_DOT(5) P6_DOT(6) P6_DOT(7)
-      const uchar4 sc = as_uchar4(s), mc = as_uchar4(m);
-      const float dd = f16(h.x & 0xFFFFu), ddm = f16(h.x >> 16);
-      const float t = mad(sa0 * (float)sc.x, (float)d0, sa1 * (float)sc.y * (float)d1);
-      const float u = mad((float)mc.x, f0, (float)mc.y * f1);
-      acc[r] = mad(dd, t, mad(-ddm, u, acc[r]));
-#undef P6_DOT2
+#define P6_DOT(k) d0 += P6_SS(a0.s##k, P6_LO(k)); d1 += P6_SS(a1.s##k, P6_HI(k));
+      P6_ALL(P6_DOT)
 #undef P6_DOT
+      acc[r] = p6_add(acc[r], h.x, sc, mc, sa0, sa1, f0, f1, d0, d1);
     }
   }
 }
 #endif  // (PAIR64)
+#endif  // (PAIR64 || MT_PAIR64)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                    __global const float* asc, __global const ushort* absum, int M, __global float* C, int c_off,
@@ -2061,7 +2109,7 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 #endif
 #endif
 #ifdef GEMV_PF
-    // (discrete GPUs, ARC_GEMV_PF=1, zero/xe2/engine_xe2.h: every row's reads of this step issued before the first
+    // (discrete GPUs, ARC_GEMV_PF=1, zero/gemm/switches.h: every row's reads of this step issued before the first
     //  row is decoded, GROWS x WIN_CALLS loads in flight instead of WIN_CALLS; the same values, the same sums)
     uint pre[GROWS][WIN_CALLS];
 #pragma unroll
@@ -2230,9 +2278,9 @@ static inline __global float* mt_dst(__global float* C, int ldc, int c_off, int 
 // half the instructions per weight, which matters where decoding, not memory, was the limit. IQ4_XS's 16 codebook
 // values come from four local tables pre-shifted into byte 0..3, so a packed int8x4 word is four lookups ORed
 // together. Same arithmetic as gemv / gemv_mt: bit-identical results. Measured (gemv_bench, weights streaming from
-// memory): E4B IQ4_XS matrices 44-65 -> 67-70 GB/s, Q6_K output heads 66-67 -> 72 GB/s; Q4_K / Q5_K matrices were
+// memory): IQ4_XS matrices of a 4B 44-65 -> 67-70 GB/s, Q6_K output heads 66-67 -> 72 GB/s; Q4_K / Q5_K matrices were
 // as fast or faster with gemv (their decoding is cheap and every lane would reload the shared header), so they
-// stay there. Q4_0 (Google's QAT Gemma 4) in its regrouped GPU form: one 16-byte vector load per block.
+// stay there. Q4_0 in its regrouped GPU form: one 16-byte vector load per block.
 #if QT == IQ4_XS || QT == IQ4_NL || QT == MXFP4 || (QT == NVFP4 && NV16_ON)
 #define VB_TABLES 64
 #if QT == MXFP4 || QT == NVFP4  // (NVFP4: the same E2M1 values, kvalues_mxfp4)
@@ -2437,6 +2485,14 @@ inline void vblock(__global const uchar* p, int ib, __local const uint* kt, uint
     w[4 * h + 2] = kt[(lo >> 4) & 15u] | kt[16 + ((lo >> 12) & 15u)] | kt[32 + ((lo >> 20) & 15u)] | kt[48 + (lo >> 28)];
     w[4 * h + 3] = kt[(hi >> 4) & 15u] | kt[16 + ((hi >> 12) & 15u)] | kt[32 + ((hi >> 20) & 15u)] | kt[48 + (hi >> 28)];
   }
+#elif QT == Q1_0
+  const uint q = ((__global const uint*)p)[2 + ib];
+  *d = f16(((__global const ushort*)p)[ib / 4]);
+  *dmin = 0.0f;
+  *sc0 = *sc1 = 1;
+  *mn0 = *mn1 = 0;
+#pragma unroll
+  for (int k = 0; k < 8; ++k) w[k] = q1_word(q >> (4 * k));
 #elif QT == Q2_0
   const uint2 q = vload2(0, (__global const uint*)(p + 8 + 16 * (ib / 2) + 8 * (ib % 2)));
   *d = f16(((__global const ushort*)p)[ib / 2]);
@@ -3004,7 +3060,11 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
 #define MT_SCO(t) ((size_t)min((t), T - 1))
 #define MT_ABO(t) ((size_t)min((t), T - 1))
 #endif
+#ifdef MT_PAIR64
+  __local uint win_all[16][P6_WIN] __attribute__((aligned(16)));  // (the local block writes need it)
+#else
   __local uint win_all[16][WIN_CALLS * 16];
+#endif
   // (win_all holds 16 sub-groups' windows: the launches use work-groups of 256 or 64. A larger group would share
   //  windows, a silent race: it returns instead. Audit 2026-11-12 #7; uniform over the group, before any barrier)
   if (get_num_sub_groups() > 16) return;
@@ -3035,6 +3095,64 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   for (int r = 0; r < GROWS; ++r)
 #pragma unroll
     for (int t = 0; t < TB; ++t) acc[r][t] = 0.0f;
+#ifdef MT_PAIR64
+  // pair64's step for every token (ARC_GEMV_PAIR64; the plan takes it where one token's launch of these rows has it,
+  // K >= 1024): the rows' code words kept, then each token's 64 activations in two halves
+  const uint pi = lane & 3, sl = lane >> 2, ol = sl * P6_BSW, ns = (uint)nsb, sh = 16 * (pi & 1);
+  const bool up = pi >= 2;
+  __global const uint* rw = (__global const uint*)raw;
+  __global const uint* au = (__global const uint*)aq;
+  size_t rb[GROWS];
+#pragma unroll
+  for (int r = 0; r < GROWS; ++r) rb[r] = (size_t)min(sub_group_broadcast(r0, 0) + r, N - 1) * (ns * P6_BSW);
+  for (uint st = 0; st < ns; st += 4) {
+    const uint sp = min(st, ns - 4);
+    const bool has = sp + sl >= st;
+    const uint b0 = 8 * (sp + sl) + 2 * pi, b1 = b0 + 1;
+    uint dw[GROWS], sc[GROWS], mc[GROWS];
+    uint wl[GROWS][8], wh[GROWS][8];
+#pragma unroll
+    for (int r = 0; r < GROWS; ++r) {
+      p6_load(rw + (rb[r] + sp * P6_BSW), win);
+#if QT == Q5_K
+      const uint8 g = vload8(0, win + ol + 4), q = vload8(0, win + ol + 12 + 8 * pi);
+#else
+      const uint8 q = vload8(0, win + ol + 4 + 8 * pi);
+#endif
+      const uint4 h = vload4(0, win + ol);
+      dw[r] = h.x, sc[r] = p6_scales(h, up, sh), mc[r] = p6_mins(h, up, sh);
+#define P6_KEEP(k) wl[r][k] = P6_LO(k); wh[r][k] = P6_HI(k);
+      P6_ALL(P6_KEEP)
+#undef P6_KEEP
+    }
+#pragma unroll
+    for (int t = 0; t < TB; ++t) {
+      __global const uint *p0 = au + 8 * b0 + MT_APO(t), *p1 = au + 8 * b1 + MT_APO(t);
+      const size_t so = MT_SCO(t), bo = MT_ABO(t);
+      int d0[GROWS], d1[GROWS];
+      uint4 a0 = vload4(0, p0), a1 = vload4(0, p1);
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+        d0[r] = P6_SS(a0.x, wl[r][0]), d1[r] = P6_SS(a1.x, wh[r][0]);
+        d0[r] += P6_SS(a0.y, wl[r][1]), d1[r] += P6_SS(a1.y, wh[r][1]);
+        d0[r] += P6_SS(a0.z, wl[r][2]), d1[r] += P6_SS(a1.z, wh[r][2]);
+        d0[r] += P6_SS(a0.w, wl[r][3]), d1[r] += P6_SS(a1.w, wh[r][3]);
+      }
+      a0 = vload4(1, p0), a1 = vload4(1, p1);
+      const float sa0 = has ? asc[P6_I(b0) + so] : 0.0f, sa1 = has ? asc[P6_I(b1) + so] : 0.0f;
+      const float f0 = sa0 * (float)((int)(short)absum[P6_I(2 * b0) + bo] + (short)absum[P6_I(2 * b0 + 1) + bo]);
+      const float f1 = sa1 * (float)((int)(short)absum[P6_I(2 * b1) + bo] + (short)absum[P6_I(2 * b1 + 1) + bo]);
+#pragma unroll
+      for (int r = 0; r < GROWS; ++r) {
+        d0[r] += P6_SS(a0.x, wl[r][4]), d1[r] += P6_SS(a1.x, wh[r][4]);
+        d0[r] += P6_SS(a0.y, wl[r][5]), d1[r] += P6_SS(a1.y, wh[r][5]);
+        d0[r] += P6_SS(a0.z, wl[r][6]), d1[r] += P6_SS(a1.z, wh[r][6]);
+        d0[r] += P6_SS(a0.w, wl[r][7]), d1[r] += P6_SS(a1.w, wh[r][7]);
+        acc[r][t] = p6_add(acc[r][t], dw[r], sc[r], mc[r], sa0, sa1, f0, f1, d0[r], d1[r]);
+      }
+    }
+  }
+#else
   for (int sp = 0; sp < nsb; sp += 2) {
     const bool has = sp + lane / 8 < nsb;
     const int b = has ? sp * 8 + lane : sp * 8 + lane % 8;
@@ -3101,6 +3219,7 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
       }
     }
   }
+#endif  // (MT_PAIR64)
 #ifdef Q2F
 #pragma unroll
   for (int r = 0; r < GROWS; ++r)
