@@ -50,15 +50,18 @@ enum class FloatForm : int {
   Split,   // up to 8 rows: flash-decoding, the keys in splits over many sub-groups (attn_fa_g), then attn_fa_gc
   Shared,  // prompt chunks: each key row read once for the q heads of its kv head (attn_fa_gh)
   Plain,   // attn_fa_g, a sub-group for each row and group of q heads over every key
-  Xmx      // prompt chunks on XMX: 8 rows a sub-group, the products as f16 DPAS (attn_fx16.cl -DF16_WIN)
+  Xmx,     // prompt chunks on XMX: 8 rows a sub-group, the products as f16 DPAS (attn_fx16.cl -DF16_WIN)
+  XmxSets  // over two key sets: 8 heads of one row a DPAS (attn_fx16.cl -DFA_SETS; plan_float_attn_sets)
 };
 struct FloatLaunch {
   FloatForm form = FloatForm::Plain;
   std::string defs;  // (the kernel's build options)
   int splits = 0;    // (Split only)
   size_t gws[3] = {}, lws[3] = {};
-  const char* program() const { return form == FloatForm::Xmx ? "attnfx16" : "ops"; }
+  bool xmx() const { return form == FloatForm::Xmx || form == FloatForm::XmxSets; }
+  const char* program() const { return xmx() ? "attnfx16" : "ops"; }
   const char* kernel() const {
+    if (form == FloatForm::XmxSets) return "attn_fx_sets";
     return form == FloatForm::Xmx ? "attn_fx16" : form == FloatForm::Shared ? "attn_fa_gh" : "attn_fa_g";
   }
 };

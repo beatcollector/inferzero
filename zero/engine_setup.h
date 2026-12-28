@@ -511,6 +511,14 @@
     return swq_src_;
   }
   std::string swq_src_;
+  // a block of an ops part's text, from its line "// ---- <tag> begin" to "// ---- <tag> end", for another program
+  std::string ops_block(const char* kern, const std::string& tag) {
+    const std::string& o = ops_.for_kernel(kern);
+    const size_t a = o.find("// ---- " + tag + " begin"), b = o.find("// ---- " + tag + " end");
+    if (a == std::string::npos || b == std::string::npos || b < a)
+      throw std::runtime_error("the ops kernels: the " + tag + " block's begin / end lines were not found");
+    return o.substr(a, b - a) + "\n";
+  }
   // (-DMROUTE, ARC_MOE_ROUTE_EPI: moe.cl's mroute block, moe_route1's body and its epilogue, in front of the router's
   //  kernel, so the routing is moe_route1's own code)
   const std::string& mroute_src() {
@@ -640,7 +648,8 @@
     if (which == "attnfx16" && attnfx16_src_.empty()) {  // (precise QSA's prompt attention in f16 on XMX, engine_qwen.h)
       attnfx16_src_ = read_file(opt.kernel_dir + "/attn_fx16.cl");
       if (attnfx16_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/attn_fx16.cl");
-      attnfx16_src_ = tile_src() + attnfx16_src_;
+      // (attn_fx_sets: the key rows' types and the two key sets' lists, ops_attn_g.cl's own text)
+      attnfx16_src_ = tile_src() + ops_block("attn_fa_gh", "kc") + ops_block("attn_fa_gh", "fas") + attnfx16_src_;
     }
     if (which == "inkx" && inkx_src_.empty()) {  // (Inkling 2's prompt attention on XMX, gemm/strategies/ink_attn.h)
       inkx_src_ = read_file(opt.kernel_dir + "/ink_attn_x.cl");

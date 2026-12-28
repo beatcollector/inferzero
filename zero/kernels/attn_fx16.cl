@@ -90,6 +90,165 @@ inline float8 f16_sum8(float8 v) {
 }
 #endif
 
+#ifdef FA_SETS
+// ---- attn_fx_sets: attn_fa_gh -DFA_SETS (ops_attn_g.cl) on XMX, DeepSeek-V4.1's prompt chunks (ARC_FA_XMX). Every
+// query has a list of keys of its own, so the DPAS's 8 rows are 8 q heads of one query, which share the kv head's keys,
+// not 8 queries: S[8 heads][16 keys] = Q[8][16 dims] . K, O[8 heads][dims] = P[8][16 keys] . V. A work-group is one
+// query and NH heads (a multiple of 8) on OP sub-groups: each scores a block of 16 keys of the list for all of them,
+// then sums HD / OP dims over the step's blocks. The lists, the key rows (K_F16, K_I8 or f32; K and V are the same
+// rows), the sinks, the output's RoPE taken back and its layout: the shared text of ops_attn_g.cl ("fas"). q, P and
+// rows that are not f16 yet are rounded to f16: KL-checked, not attn_fa_gh's bits.
+// Local memory: q 2 NH HD bytes, the scores 128 NH OP. grid (LN * OP, nkv * HPG / NH, rows), local (LN * OP, 1, 1)
+#define FXS_NG (NH / 8)
+#if NH % 8 || VW == 1 || VW != F16_DG || F16_PD > 128
+#error "attn_fx_sets: NH a multiple of 8, VW = HD / OP / LN of 2, 4 or 8, HD / OP at most 128"
+#endif
+#define FXS_C2(a, b) a##b
+#define FXS_C(a, b) FXS_C2(a, b)
+#ifdef K_F16
+#define FXS_KEY(row, kb) as_int8(vload8(0, (__global const uint*)(row) + 8 * (kb)))
+#define FXS_V(row, e) F16_VREAD((__global const ushort*)(row) + (e))
+#else
+#define FXS_KEY(row, kb) as_int8(convert_half16_rte(FAK16(row, kb)))
+#define FXS_H(v) FXS_C(convert_uint, VW)(FXS_C(as_ushort, VW)(FXS_C(FXS_C(convert_half, VW), _rte)(v)))
+#ifdef K_I8
+#define FXS_V(row, e)                                                                                          \
+  FXS_H(FXS_C(convert_float, VW)(FXS_C(as_char, VW)(                                                           \
+            FXS_C(intel_sub_group_block_read_uc, VW)((__global const uchar*)(row) + (e)))) * FA_KSC(row, e))
+#else
+#define FXS_V(row, e) \
+  FXS_H(FXS_C(as_float, VW)(FXS_C(intel_sub_group_block_read, VW)((__global const uint*)(row) + (e))))
+#endif
+#endif
+__attribute__((intel_reqd_sub_group_size(LN)))
+__kernel void attn_fx_sets(__global const float* qf, __global const KC_T* kc, __global const KC_T* vc, int cap, int nh,
+                           int nkv, int pos0, int M_valid, __global float* out, int win FA_SET_ARGS) {
+  const int lane = get_sub_group_local_id(), part = get_sub_group_id(), m = get_group_id(2);
+  const int h0 = (int)get_group_id(1) / (HPG / NH) * HPG + (int)get_group_id(1) % (HPG / NH) * NH;
+  FA_SET_LIST(m)
+  __local f16_a qsl[FXS_NG][F16_KB][LN];
+  __local float8 ssl[2][OP][FXS_NG][16];  // (two steps' scores in turns: one barrier a step, as attn_fx16's)
+  for (int kb = part; kb < F16_KB; kb += OP)
+#pragma unroll
+    for (int n = 0; n < FXS_NG; ++n) {
+      __global const float* qr = qf + ((size_t)m * nh + h0 + 8 * n) * HD + 16 * kb + F16_SK * lane;
+      float8 x[F16_SK];
+#pragma unroll
+      for (int e = 0; e < F16_SK; ++e)
+        x[e] = (float8)(qr[e], qr[HD + e], qr[2 * HD + e], qr[3 * HD + e], qr[4 * HD + e], qr[5 * HD + e],
+                        qr[6 * HD + e], qr[7 * HD + e]);
+      qsl[n][kb][lane] = F16_A(x);
+    }
+  barrier(CLK_LOCAL_MEM_FENCE);
+
+  float8 o[FXS_NG][F16_DG], mx[FXS_NG], lp[FXS_NG];
+#pragma unroll
+  for (int n = 0; n < FXS_NG; ++n) {
+    mx[n] = vload8(0, sinks + h0 + 8 * n) * M_LOG2E_F;  // (the sink's weight: exp2(sink - mx) = 1, once)
+    lp[n] = (float8)(lane == 0 ? 1.0f : 0.0f);
+#pragma unroll
+    for (int i = 0; i < F16_DG; ++i) o[n][i] = (float8)0.0f;
+  }
+  const float qsc = rsqrt((float)HD) * M_LOG2E_F;
+  const int blast = set_hi / 16;
+  for (int bs = 0, turn = 0; bs <= blast; bs += OP, turn ^= 1) {
+    if (bs + part <= blast) {  // this sub-group's block: lane = keys, a slice of 16 dims a DPAS
+      float8 s[F16_SK][FXS_NG];
+#pragma unroll
+      for (int e = 0; e < F16_SK; ++e) {
+        const int key = 16 * (bs + part) + F16_SK * lane + e;
+        const bool ok = key <= set_hi;
+        __global const KC_T* row = FA_SET_ROW(min(key, set_hi));
+#pragma unroll
+        for (int n = 0; n < FXS_NG; ++n) s[e][n] = (float8)0.0f;
+#pragma unroll
+        for (int kb = 0; kb < F16_KB; ++kb) {
+          const int8 b = FXS_KEY(row, kb);
+#pragma unroll
+          for (int n = 0; n < FXS_NG; ++n) s[e][n] = F16_MAD(qsl[n][kb][lane], b, s[e][n]);
+        }
+#pragma unroll
+        for (int n = 0; n < FXS_NG; ++n)
+          ssl[turn][part][n][F16_SK * lane + e] = ok ? s[e][n] * qsc : (float8)(-INFINITY);
+      }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int j = 0; j < OP && bs + j <= blast; ++j) {
+      // the online softmax's step for every head (attn_fx16's: the rescale folded into the P . V update)
+      float8 corr[FXS_NG];
+      f16_a pa[FXS_NG];
+#pragma unroll
+      for (int n = 0; n < FXS_NG; ++n) {
+        float8 s[F16_SK], p[F16_SK];
+#pragma unroll
+        for (int e = 0; e < F16_SK; ++e) s[e] = ssl[turn][j][n][F16_SK * lane + e];
+#if F16_SK == 1
+        const float8 mn = fmax(mx[n], F16_MAX8(s[0]));
+#else
+        const float8 mn = fmax(mx[n], F16_MAX8(fmax(s[0], s[1])));
+#endif
+        corr[n] = exp2(mx[n] - mn);
+        lp[n] *= corr[n];
+        mx[n] = mn;
+#pragma unroll
+        for (int e = 0; e < F16_SK; ++e) {
+          p[e] = exp2(s[e] - mn);
+          lp[n] += p[e];
+        }
+        pa[n] = F16_A(p);
+      }
+      // P . V: the block's 16 key rows once for all heads, this sub-group's dims; keys past the list zero
+      union {
+        F16_VT v;
+        uint u[VW];
+      } vb[8];
+#pragma unroll
+      for (int k = 0; k < 8; ++k) {
+        const int k0 = 16 * (bs + j) + 2 * k;
+        F16_VT lo = (F16_VT)0u, hi = (F16_VT)0u;
+        if (k0 <= set_hi) {
+          __global const KC_T* row = FA_SET_ROW(k0);
+          lo = FXS_V(row, part * F16_PD);
+        }
+        if (k0 + 1 <= set_hi) {
+          __global const KC_T* row = FA_SET_ROW(k0 + 1);
+          hi = FXS_V(row, part * F16_PD);
+        }
+        vb[k].v = lo | hi << 16;
+      }
+#pragma unroll
+      for (int w = 0; w < VW; ++w) {
+        const int8 b = as_int8((uint8)(vb[0].u[w], vb[1].u[w], vb[2].u[w], vb[3].u[w], vb[4].u[w], vb[5].u[w],
+                                       vb[6].u[w], vb[7].u[w]));
+#pragma unroll
+        for (int n = 0; n < FXS_NG; ++n) o[n][w] = F16_MAD(pa[n], b, o[n][w] * corr[n]);
+      }
+    }
+  }
+  // the outputs, the last nrot dims turned back in pairs (fa_set_store's; a pair's two dims in lanes l, l ^ 1)
+  const int r0 = HD - nrot;
+#pragma unroll
+  for (int n = 0; n < FXS_NG; ++n) {
+    const float8 inv = (float8)1.0f / F16_SUM8(lp[n]);
+#pragma unroll
+    for (int i = 0; i < F16_DG; ++i) {
+      const int d = part * F16_PD + LN * i + lane, d0 = d & ~1;
+      float8 v = o[n][i] * inv;
+      const float8 y = intel_sub_group_shuffle_xor(v, 1);
+      if (d0 >= r0) {
+        const float2 cs = tab[(size_t)(m + toff) * (nrot / 2) + (d0 - r0) / 2];
+        v = (lane & 1) ? v * cs.x - y * cs.y : v * cs.x + y * cs.y;
+      }
+      const float vr[8] = {v.s0, v.s1, v.s2, v.s3, v.s4, v.s5, v.s6, v.s7};
+#pragma unroll
+      for (int r = 0; r < 8; ++r) {
+        const int h = h0 + 8 * n + r;
+        out[((size_t)(h / hpo) * Mp + m) * (hpo * HD) + (h % hpo) * HD + d] = vr[r];
+      }
+    }
+  }
+}
+#else
 __attribute__((intel_reqd_sub_group_size(LN)))
 __kernel void attn_fx16(__global const float* q, __global const half* kc, __global const half* vc, int cap, int nh,
                         int pos0, int M_valid, __global float* out,
@@ -292,3 +451,4 @@ __kernel void attn_fx16(__global const float* q, __global const half* kc, __glob
   F16_WR(0, s0) F16_WR(1, s1) F16_WR(2, s2) F16_WR(3, s3) F16_WR(4, s4) F16_WR(5, s5) F16_WR(6, s6) F16_WR(7, s7)
 #undef F16_WR
 }
+#endif  // FA_SETS

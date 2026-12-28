@@ -181,6 +181,24 @@ int main() {
         for (int i = 0; i < 3; ++i) ok = ok && l.gws[i] == g[i] && l.lws[i] == w[i];
         if (!ok && ++fails <= 10) printf("FAIL two key sets: %d heads, %d rows [%s]\n", nh, n, l.defs.c_str());
       }
+  // (its XMX form: more than 8 rows, 8 heads a DPAS, a sub-group's dims in one read, every head once)
+  for (int lanes : {16, 8})
+    for (int nh : {8, 16, 24, 64, 128}) {
+      const gemm::FloatAttn a{nh, 1, 512, 128, 128, true};
+      const gemm::AttnFx16 x = gemm::attn_fx_sets_shape(512, nh, lanes, nullptr, 65536);
+      want(x.lanes == lanes && x.op == 8 && x.vw * lanes == 64 && x.nh == (nh % 16 ? 8 : 16), "two key sets, shape");
+      for (int n : rows) {
+        const gemm::FloatLaunch l = gemm::plan_float_attn_sets(a, n, {}, {}, x);
+        want((l.form == gemm::FloatForm::XmxSets) == (n > 8), "two key sets, form");
+        if (n > 8)
+          want(l.gws[0] == l.lws[0] && l.lws[0] == (size_t)lanes * 8 && (int)l.gws[1] * x.nh == nh &&
+               l.gws[2] == (size_t)n && l.xmx(), "two key sets, grid");
+      }
+    }
+  want(!gemm::attn_fx_sets_shape(512, 12, 16).lanes && !gemm::attn_fx_sets_shape(96, 16, 16).lanes &&
+       !gemm::attn_fx_sets_shape(512, 16, 16, nullptr, 16384).lanes, "two key sets, no form");
+  want(gemm::attn_fx_sets_shape(512, 64, 16, "1,32,4").nh == 32 &&
+       gemm::attn_fx_sets_shape(512, 64, 16, "1,12,8").nh == 16, "two key sets, by hand");
   // (up to 8 rows: every key block of the longest list in a split, at most kSetSplits of them)
   for (int nh : {8, 16, 64})
     for (int n : {1, 3, 8})

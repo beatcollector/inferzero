@@ -17,6 +17,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `asr.cl` | `q3a_im2col` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `asr.cl` | `q3a_pos` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `attn_fx.cl` | `attn_fx` | Phase 2 (discrete) | attention on XMX, stays its own kernel | contributors, golden at depth | old default |
+| `attn_fx16.cl` | `attn_fx_sets` | DeepSeek-V4.1 (2026-12-28; zero/gemm/strategies/attn_float_sets.h) | `attn_fa_gh -DFA_SETS` on XMX (`-DFA_SETS`, `ARC_FA_XMX`): 8 q heads of one query a DPAS, 16 or 8 lanes, q / P in f16 | its first-use check, KL (DeepSeek test models) | off |
 | `attn_fx16.cl` | `attn_fx16` | done (zero/gemm/strategies/attn_float.h; engine_qwen.h for QSA) | f16 K / V attention of prompt chunks on XMX, 16 or 8 lanes: the float attention (`ARC_FA_XMX`) and QSA's blocks (`ARC_QSA_FX16`) | contributors, golden at depth | off |
 | `attn_fxq.cl` | `attn_fxq` | Phase 2 (discrete) | `ARC_ATTN_PLAN=qfx=1` / `0`, the default on the B-series for Qwen4: the fast mode's sparse prompt attention on XMX, stays its own kernel | contributors, KL against f32; golden Qwen4 with it off | both |
 | `decode.cl` | `amax_probe` | Phase 2 | stays: the start check of the head's argmax (engine_compact.h amax_selfcheck); the argmax itself becomes the head GEMV's epilogue | golden, runz --sample-check | old default |

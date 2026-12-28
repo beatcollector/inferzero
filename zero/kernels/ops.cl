@@ -10,6 +10,7 @@
 #ifndef SB
 #define SB 1
 #endif
+// ---- kc begin (the text up to "kc end" is also put in front of attn_fx16.cl, zero/engine_setup.h)
 // The float attention (ops_attn_g.cl): the K rows in f32 (-DK_F16: in f16, half the K bytes to read. Qwen3-ASR,
 // 72-token prompt against f32: KL < 0.00001 either way (max 0.00004); attention -10 %, one token at 2048 of context
 // 26.8 -> 27.9 tok/s)
@@ -33,6 +34,7 @@
 #define VLD8(p) vload_half8(0, p)
 #define VLD16(p) vload_half16(0, p)
 #define VST1(x, p) vstore_half(x, 0, p)
+// ---- kc end
 
 // ---- swq begin (the text up to "swq end" is also put in front of decode.cl for moe_gateup_q's -DGU_SWQ form, the
 // shared expert's swiglu_quant in the routed experts' gate / up launch: the same functions, so the same bytes;

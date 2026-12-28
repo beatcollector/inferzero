@@ -96,6 +96,7 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
 // head whose key has no value. The scores times 1 / sqrt(HD). The output: its last nrot values rotated back as
 // adjacent pairs by the row's angles (tab row t + toff: (cos, sin) of nrot / 2 frequencies), stored in groups of hpo
 // heads: out [head / hpo][Mp rows][hpo][HD]. K_I8: the rows in int8.
+// ---- fas begin (the text up to "fas end" is also put in front of attn_fx16.cl, for attn_fx_sets: zero/engine_setup.h)
 #ifdef FA_SETS
 // (K_I8: a row is HD int8 values, then HD / 128 floats, the scale of each 128 values)
 #ifdef K_I8
@@ -149,7 +150,9 @@ inline void fa_set_store(const float* o, int n, int e0, int h, int t, __global c
     d[i + 1] = b;
   }
 }
-#else
+#endif
+// ---- fas end
+#ifndef FA_SETS
 #define FA_SET_ARGS
 #define FA_LDP(n, p, e) VLD##n(p)  // (p: the value's place already)
 #define FAK16(p, c) KLD16((p) + 16 * (c))

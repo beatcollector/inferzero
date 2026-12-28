@@ -268,7 +268,8 @@ $overrides["QSA_FX16_WG"] = (
   "for the owners' sweep")
 $overrides["FA_XMX"] = (
   "opt-in (KL-checked: the float attention's prompt chunks as f16 DPAS, 16 or 8 lanes; =2 / =3 emulated at 16 / " +
-  "8, tests): the B580 and the A770 to measure, then the default where it wins")
+  "8, tests; DeepSeek-V4.1's two key sets too, attn_fx_sets): the B580 and the A770 to measure, then the default " +
+  "where it wins")
 $overrides["FA_XMX_WG"] = (
   "stays with ARC_FA_XMX: its shape (token groups of 8, q heads, sub-groups a token group, dims a V read), for " +
   "sweeps")
