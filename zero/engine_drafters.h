@@ -654,6 +654,7 @@
     if (it == dfl_tl_.end() || pos + T <= dfl_cap_lo_ || pos < dfl_cap_base_) return;
     const int v = (pos - dfl_cap_base_) / max_chunk, li = (int)(it - dfl_tl_.begin());
     if (v >= (int)dfl_acc_.size() || li >= (int)dfl_fc_.size() || dfl_fc_[li].N == 0) return;  // (another GPU's)
+    tpo_rows();
     // (a prompt in passes of 8 rows, see forward: each pass at its rows of the chunk's accumulator)
     const int r = pos - dfl_cap_base_ - v * max_chunk;
     dfl_rows_lo_ = std::min(dfl_rows_lo_, v * max_chunk + r);
@@ -959,7 +960,7 @@
                             ? k_swiglu_
                             : kernel("ops", h8f_defs_ + (dfl_gelu_ ? " -DSWI_GELU" : ""), "swiglu_quant");
         set_args(dfl_swiglu_, 0, dfl_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused);
-        run_rows_quant("dfl", F, B, 16);
+        run_rows_quant("dfl", dfl_swiglu_, F, B, 16);
       }
       dfl_linear(D.down, dfl_t_, E, 0, B);
       if (conv) dfl_conv(dfl_t_, D.mbase1, 1, dfl_h_, B);

@@ -4,7 +4,7 @@
 //    in the sliding layers, over the first rope.dimension_count dims at freq_base in the full ones;
 //  - a sliding layer's query at t sees the keys t - window + 1 .. t (create_sliding_window_causal_mask);
 //  - each head's output times the sigmoid of its one gate value, the gate read from the same normed rows;
-//  - an FFN gated through the exact gelu; plain residuals. x comes back before the output norm, as Qwen's.
+//  - an FFN gated through the exact gelu; plain residuals. x comes back after the output norm.
 // Included by tools/ref_forward.cpp after its helpers.
 #pragma once
 #include <algorithm>

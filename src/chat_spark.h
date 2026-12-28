@@ -55,7 +55,8 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
     } else if (r == "user") {
       out += bos + kUser + text(i) + eos;
     } else if (r == "assistant") {
-      const std::string think = m["reasoning_content"].is_string() ? m["reasoning_content"].as_string() : "";
+      const Json& rc = m[m.has("reasoning_content") ? "reasoning_content" : "reasoning"];
+      const std::string think = rc.is_string() ? rc.as_string() : "";
       out += bos + "<|Bot|>" + (think.empty() ? "" : "<think>" + think) + "</think>" + text(i);
       if (m["tool_calls"].is_array())
         for (const Json& tc : m["tool_calls"].items()) {

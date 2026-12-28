@@ -2673,15 +2673,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     size_t gws[2] = {(size_t)16 * (K / 256), (size_t)T}, lws[2] = {16, 1};
     run(name, k, 2, gws, lws, loc);
   }
-  // launches k_swiglu_ (arguments set) over K columns: a work-group per padded row for prompt chunks, one sub-group
-  // per superblock of the T valid rows for single-token passes (the GEMVs read only those rows)
-  void run_rows_quant(const char* name, int K, int T, int Mp) {
+  // launches k, a swiglu_quant (arguments set), over K columns: a work-group per padded row for prompt chunks, one
+  // sub-group per superblock of the T valid rows for single-token passes (the GEMVs read only those rows)
+  void run_rows_quant(const char* name, cl_kernel k, int K, int T, int Mp) {
     if (T <= 8) {
       size_t gws[2] = {(size_t)16 * (K / 256), (size_t)T}, lws[2] = {16, 1};
-      run(name, k_swiglu_, 2, gws, lws);
+      run(name, k, 2, gws, lws);
     } else {
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      run(name, k_swiglu_, 2, gws, lws);
+      run(name, k, 2, gws, lws);
     }
   }
   // the float attention's RoPE table of the current rows (pos .. pos + T - 1), computed once per pass or per chunk

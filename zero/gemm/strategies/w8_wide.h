@@ -7,8 +7,9 @@
 // on DP4a. gemm_w8x is the same product with ~5x fewer instructions and ~8x fewer loads a DPAS (ocloc 26.40,
 // dg2-g10).
 //
-// ARC_GEMM_W8X: unset, on discrete 8-lane cards for Nanbeige's products off H8 (the other models as before until a card
-// measures it), where it equals DP4a bit for bit and beats it by 3 % on a model-sized product, both seen at start; 0
+// ARC_GEMM_W8X: unset, on Alchemist and the Arc 140T / 130T for Nanbeige's products off H8 (the other models as before
+// until a card measures it), where it equals DP4a bit for bit, seen at start; a discrete card also times it there, and
+// takes it where it beats DP4a by 3 % on a model-sized product (the 140T / 130T by architecture, without the timing); 0
 // off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a
 // sub-group, not 32 x 16 (for an A B on a card). Whatever the switch, a layout that differs from DP4a stays on DP4a.
 // With ARC_XMX_TRY=2 / 3 and ARC_GEMM_W8X=1 the DPAS is emulated, right / wrong (tests on a GPU without it).
@@ -25,8 +26,7 @@ static int w8x_try() {  // (ARC_XMX_TRY=2 / 3: the DPAS emulated)
 bool w8x_wanted() const {
   if (!cl_.sg8 || w8x_env() == 0) return false;
   if (w8x_env() > 0) return cl_.xmx || w8x_try() != 0;
-  return cl_.xmx && !zrt::integrated() && hp.arch == "nanbeige" &&
-         (!h8_ || h8_parts() != gemm::H8Parts::All);
+  return cl_.xmx && hp.arch == "nanbeige" && (!h8_ || h8_parts() != gemm::H8Parts::All);
 }
 static uint32_t w8x_bit(int qtype, bool act32) {
   const int q = qtype == (int)GGML_Q8_0 ? 4 : qtype >= 100 && qtype <= 103 ? qtype - 100 : -1;
@@ -34,7 +34,7 @@ static uint32_t w8x_bit(int qtype, bool act32) {
 }
 // A chunk's product on the wide tile: its shape into t, or false (the DP4a tile then). 32 tokens x 16 columns a
 // sub-group, or 16 x 16 for a chunk that is no multiple of 32 (ARC_GEMM_W8X=16: 16 x 32 where the columns allow it);
-// two column sub-groups side by side in a work-group, which share the token rows (the split DPAS on discrete cards)
+// two column sub-groups side by side in a work-group, which share the token rows (the split DPAS)
 bool w8x_shape(int qtype, bool act32, int N, int K, int Mp, gemm::TileParams& t) const {
   if (!(w8x_ok_ & w8x_bit(qtype, act32)) || Mp % 16 || N % 32 || K % 256) return false;
   const bool wide_n = w8x_env() == 16 && N % 64 == 0;
@@ -44,8 +44,7 @@ bool w8x_shape(int qtype, bool act32, int N, int K, int Mp, gemm::TileParams& t)
 // (256 registers whatever the kind's entry says: both sums of the tile fill 128)
 cl_kernel w8x_kernel(int qtype, bool act32, int tm, int nc) {
   const std::string d = " -DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") + " -DW8X_TM=" +
-                        std::to_string(tm) + " -DW8X_NC=" + std::to_string(nc) + " -DW8X_WGX=2" +
-                        (!zrt::integrated() ? " -DW8X_DPASW" : "") +
+                        std::to_string(tm) + " -DW8X_NC=" + std::to_string(nc) + " -DW8X_WGX=2 -DW8X_DPASW" +
                         (w8x_try() ? " -DTILE_EMU" : "") + (w8x_try() == 3 ? " -DDBG_NOBCAST" : "");
   return kernel("w8x", std::string(kGrf256) + d, "gemm_w8x");
 }
@@ -120,7 +119,7 @@ void w8x_init() {
   w8x_ok_ = 0;
   if (!w8x_wanted()) return;
   const std::vector<int> layouts = w8x_layouts();
-  std::string key = cl_.device_id;
+  std::string key = cl_.device_id + (ffn_gelu_fused() ? "|gelu" : "");  // (the fused form checked with that build)
   for (int q : layouts) key += "|" + std::to_string(q);
   static std::mutex mu;
   static std::map<std::string, uint32_t> known;
@@ -157,7 +156,7 @@ void w8x_init() {
     LOG_WRN("inferzero: the wide 8-lane XMX prompt tile (ARC_GEMM_W8X):%s: DP4a for these (please report)\n",
             bad.c_str());
   w8x_ok_ = ok;
-  if (ok && w8x_env() < 0 && !w8x_faster(layouts, ok)) ok = 0;
+  if (ok && w8x_env() < 0 && !zrt::integrated() && !w8x_faster(layouts, ok)) ok = 0;
   if (ok)
     LOG_INF("inferzero: the prompt GEMMs without H8 on 8-lane XMX in wide tiles (gemm_w8x; the same results as DP4a "
             "bit for bit; ARC_GEMM_W8X=0: off)\n");

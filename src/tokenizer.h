@@ -210,11 +210,12 @@ class Tokenizer {
   }
   bool is_special(int id) const { return id >= 0 && id < (int)types.size() && (types[id] == 3 || types[id] == 4); }
 
-  // Encodes text; special tokens written literally in the text are recognized when parse_special is set.
-  std::vector<int> encode(const std::string& text, bool parse_special = true) const {
+  // Encodes text; special tokens written literally in the text are recognized when parse_special is set. goes_on: the
+  // text follows other text (add_space_prefix's space is for a text's start alone).
+  std::vector<int> encode(const std::string& text, bool parse_special = true, bool goes_on = false) const {
     std::vector<int> out;
     size_t start = 0;
-    bool prepend_space = spm_llama_ && add_space_prefix_;
+    bool prepend_space = spm_llama_ && add_space_prefix_ && !goes_on;
     if (parse_special) {
       for (size_t i = 0; i < text.size();) {
         size_t len = 0;

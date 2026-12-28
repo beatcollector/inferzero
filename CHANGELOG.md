@@ -160,9 +160,9 @@
   products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
   A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
   takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
-  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. By default it is for
-  Nanbeige's products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of
-  another shape, `0` turns it off.
+  DP4a and used only where it is equal; Alchemist cards also time it and use it only where it is faster. The Arc 140T
+  and 130T use it too. Not measured on a GPU yet. By default it is for Nanbeige's products off H8 only (its precise
+  mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only. Its DFlash2 drafter drafts up to 7 tokens a step with `--mtp`, found next to the model

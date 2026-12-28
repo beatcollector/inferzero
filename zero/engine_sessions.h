@@ -697,7 +697,10 @@
       if (n.compare(0, 4, "blk.") != 0) return pp_last();  // (the head, its norm, a tied embedding)
       const int il = atoi(n.c_str() + 4);
       if (il >= hp.n_layer) return pp_last();  // (the MTP block's layer)
-      return il >= lb && il < le;
+      // (a looped model's file layer serves several of the engine's: Nanbeige's 22 run twice)
+      for (int l = lb; l < le; ++l)
+        if (hp.file_layer(l) == il) return true;
+      return false;
     };
     // (the same tensors' CPU copy, for the RAM a byte of them costs below: int8 and a scale per 32 values, ~1.125
     //  bytes a value; with ARC_HOST_CPU_NATIVE an IQ3_S tensor's own bytes once more, zero/cpu/engine_hostcpu.h)
