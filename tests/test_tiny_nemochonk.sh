@@ -114,8 +114,12 @@ if [ -s "$r" ]; then
     run ARC_FN_Q2=1 -- "$m" --tokens "$LONG" --n 4 --kl-ref "$work/long.ref"; kl "600 tokens, sparse attention" $TWO
     run ARC_FN_Q2=1 ARC_GDN_AHEAD=1 -- "$m" --tokens "$LONG" --n 4 --kl-ref "$work/long.ref"
     kl "600 tokens, the DeltaNet's products made ahead" $TWO
-    check "the products made ahead passed their check" \
-      "$(grep -Eq 'differs from|does not build' "$work/log" || echo 1)" ""
+    if grep -q 'ARC_GDN_AHEAD needs XMX' "$work/log"; then
+      echo "[SKIP] the products made ahead: this GPU has no XMX"
+    else
+      check "the products made ahead passed their check" \
+        "$(grep -q 'made ahead (ARC_GDN_AHEAD).*checked against' "$work/log" && echo 1)" ""
+    fi
   fi
 fi
 echo "test_tiny_nemochonk: $pass passed, $fail failed"

@@ -489,14 +489,17 @@
   tok/s instead of 337, and generation at 36 instead of 31 (catduckgnaf, #283). KL against full precision is 0.003, 99 %
   the same top token, which is inside the limits of Precise too, so the model has one mode and no choice in the menus.
   `ARC_FN_Q2=1` brings the two passes back (KL 0.0004). Images keep the encoder's f16 products (`ARC_VIT_Q2=1`: int8).
-- **NemoChonk: its drafter, images, saved chats, and a place in the launchers.** Built and checked on the CPU only so
-  far; its GPU runs are still to come.
+- **NemoChonk: its drafter, images, saved chats, and a place in the launchers.** The drafter and images have run on a Pro
+  B60 and four B50s (catduckgnaf, #283).
   - Its drafter (`mtp-NemoChonk-*.gguf` next to the model, or `--mtp-model FILE`) drafts up to 3 tokens a step, also
     in splits. `ref_forward` prints the drafts an f32 computation gives (`REF_MTP=FILE`).
   - Images through its own projector (`mmproj-*.gguf`, Pixtral's encoder): up to 2,048 tokens an image, on the shared
-    encoder layers. `tools/pixtral_vit_ref` is its f32 reference. On the B-series the encoder runs on XMX by default: a
-    924 x 924 picture takes 821 ms instead of 4,622 on a Pro B60 (catduckgnaf, #283). `ARC_VIT_ATTN_XMX=0` and
-    `ARC_VIT_XMX=0` bring the old form back; other GPUs with XMX need `=1`.
+    encoder layers. `tools/pixtral_vit_ref` is its f32 reference. The encoder runs on XMX by default on the B-series, the
+    Arc 140V / 130V and the B390: a 924 x 924 picture takes 821 ms instead of 4,622 on a Pro B60 (catduckgnaf, #283).
+    On Alchemist and the Arc 140T / 130T its matrix products do, its attention with `ARC_VIT_ATTN_XMX=1`; not timed there
+    yet. `ARC_VIT_ATTN_XMX=0` and `ARC_VIT_XMX=0` bring the old form back.
+  - Keeping its drafter in step with a prompt or a plain token computes only what later drafts read, not the drafter's
+    experts too.
   - Its drafts can come from the most common tokens only, opt-in (`ARC_MTP_VOCAB=65536`), with a token list of its own.
   - The launchers download UD-IQ2_XXS with both (key `nemochonk`, 33.7 GB, ~58 GB of disk). Its licence is Mistral's
     own: [docs/models.md](docs/models.md).

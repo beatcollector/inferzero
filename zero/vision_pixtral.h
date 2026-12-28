@@ -152,11 +152,11 @@ class VisionPixtral : public ImageGridEncoder {
   }
 
  private:
-  // the GPU kind's defaults for the XMX forms, on 16-lane cards only: the B-series since 2026-12-26 (a Pro B60, a
-  // 924 x 924 picture, two-pass mode: 4,622 -> 821 ms with both, catduckgnaf, #283). On 8 lanes (the A770, the 140T)
-  // the switches ask for them until they are timed there. The products are f16, but with
-  // ARC_VIT_Q2=1 (int8() below) int8, on XMX through the shared GEMM layer
-  bool kind_xmx() const override { return e_.f16x_lanes() == 16; }
+  // the GPU kind's defaults for the XMX forms: products and attention on 16 lanes since 2026-12-26 (a Pro B60, a
+  // 924 x 924 picture, two-pass mode: 4,622 -> 821 ms with both, catduckgnaf, #283), the products alone on 8 lanes (the
+  // A770, the 140T / 130T: the kernel Qwen's encoder was timed with there, #125, #127; this encoder not yet). The
+  // products are f16, but with ARC_VIT_Q2=1 (int8() below) int8, on XMX through the shared GEMM layer
+  bool kind_xmx() const override { return true; }
   bool loaded_ = false;
   float mean_[3] = {0.5f, 0.5f, 0.5f}, std_[3] = {0.5f, 0.5f, 0.5f};
   FW patch_w_, merge_, mm1_, mm2_;

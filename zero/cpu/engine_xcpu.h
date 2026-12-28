@@ -79,46 +79,56 @@ static int xcpu_threads() {
                                                   : std::max(1, (int)std::thread::hardware_concurrency() / 2);
   return t;
 }
-// At load, where ARC_XCPU is on: the MoE layers whose expert types have no CPU kernel (cpux::kern), named once. Those
-// layers keep every expert on the GPU, and before this nothing said so: a Q3_K_M / Q4_K_M MoE file got no CPU experts
-// at all on the B-series, where the switch is on by default (#146, 2026-12-09)
 // (type t's rows have a CPU kernel; a float expert's record is Q8_0, float_experts_q8)
 uint32_t xcpu_rec_type(uint32_t t) const {
   return float_experts_q8() && ExpertStore::is_float_type(t) ? (uint32_t)GGML_Q8_0 : t;
 }
+bool xcpu_has(uint32_t t) const {
+  const uint32_t r = xcpu_rec_type(t);
+  return cpux::kern(r, false).dot && cpux::kern(r, true).dot;
+}
+// ...and is used: the types added 2026-12-25 only when asked for with ARC_XCPU=1, or on gate-less experts. A model
+// whose CPU experts are on by default keeps them on the GPU, as before, until they are measured there
 bool xcpu_kern(uint32_t t) const {
   const uint32_t r = xcpu_rec_type(t);
-  // (the types added 2026-12-25: a model whose CPU experts are on by default keeps them on the GPU, as before, until
-  //  they are measured there; asked for with ARC_XCPU=1, or on gate-less experts, every type)
   const bool added = r == GGML_IQ1_S || r == GGML_IQ1_M || r == GGML_IQ2_XXS || r == GGML_IQ2_XS || r == GGML_Q4_0 ||
                      r == GGML_Q4_1 || r == GGML_Q8_1 || r == GGML_NVFP4;
   static const bool asked = getenv("ARC_XCPU") && atoi(getenv("ARC_XCPU")) != 0;
-  if (added && hp.expert_gate() && !asked) return false;
-  return cpux::kern(r, false).dot && cpux::kern(r, true).dot;
+  return !(added && hp.expert_gate() && !asked) && xcpu_has(t);
 }
+// At load, where ARC_XCPU is on: the MoE layers whose expert types have no CPU kernel (cpux::kern), or one that is not
+// used unasked, named once. Those layers keep every expert on the GPU, and before this nothing said so: a Q3_K_M /
+// Q4_K_M MoE file got no CPU experts at all on the B-series, where the switch is on by default (#146, 2026-12-09)
 void xcpu_report() {
   if (!xcpu_on() || !hp.moe_std || hp.inkling) return;
   const char* nm[3] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
-  int moe = 0, off = 0;
-  std::vector<uint32_t> miss;
+  int moe = 0, off[2] = {0, 0};  // (no kernel; a kernel, not asked for)
+  std::vector<uint32_t> miss[2];
   for (int il = 0; il < hp.n_layer; ++il) {
     const std::string p = "blk." + std::to_string(il) + ".";
     if (!f_.find(p + nm[1])) continue;
     ++moe;
-    bool lack = false;
+    bool lack[2] = {false, false};
     for (int i = 0; i < 3; ++i) {
       const GgufTensor* t = f_.find(p + nm[i]);
       if (!t || xcpu_kern(t->type)) continue;
-      lack = true;
-      if (std::find(miss.begin(), miss.end(), t->type) == miss.end()) miss.push_back(t->type);
+      const int k = xcpu_has(t->type);
+      lack[k] = true;
+      if (std::find(miss[k].begin(), miss[k].end(), t->type) == miss[k].end()) miss[k].push_back(t->type);
     }
-    off += lack;
+    if (lack[0] || lack[1]) ++off[lack[0] ? 0 : 1];
   }
-  if (!off) return;
-  std::string names;
-  for (uint32_t t : miss) names += (names.empty() ? "" : ", ") + std::string(ggml_type_name(t));
-  LOG_INF("CPU experts (ARC_XCPU): off for %d of %d layers: no CPU kernel for %s (those layers' experts stay on the GPU)\n",
-          off, moe, names.c_str());
+  auto names = [](const std::vector<uint32_t>& v) {
+    std::string s;
+    for (uint32_t t : v) s += (s.empty() ? "" : ", ") + std::string(ggml_type_name(t));
+    return s;
+  };
+  if (off[0])
+    LOG_INF("CPU experts (ARC_XCPU): off for %d of %d layers: no CPU kernel for %s (those layers' experts stay on the "
+            "GPU)\n", off[0], moe, names(miss[0]).c_str());
+  if (off[1])
+    LOG_INF("CPU experts (ARC_XCPU): off for %d of %d layers: %s experts stay on the GPU unless ARC_XCPU=1 asks for "
+            "the CPU\n", off[1], moe, names(miss[1]).c_str());
 }
 // ARC_XCPU_GGUF=1 (a test, 2026-12-09): a miss not in the RAM tier goes to the CPU too, read from the GGUF's own rows.
 // An iGPU has no tier, so without it the CPU's experts never run there; with it the laptop checks them end to end
@@ -131,7 +141,7 @@ bool xcpu_gguf_test(const Layer& L) const {
 //  divide)
 bool xcpu_layer_ok(const Layer& L) {
   // (DeepSeek-V4.1 since 2026-11-19: its MXFP4 / Q5_1 / Q8_0 experts and its SwiGLU clamp)
-  // (Inkling 2: not yet; its situ, the gate-up scales and NVFP4's CPU dot come with I2, docs/inkling2.md)
+  // (Inkling 2: not yet; its situ and the gate-up scales are missing here, docs/inkling2.md)
   // (experts without a gate matrix, NemoChonk's and Nemotron-H's, since 2026-12-25: up, their squared ReLU, down)
   if (!xcpu_on() || !hp.moe_std || hp.inkling) return false;
   if (xcpu_l_.empty()) xcpu_l_.resize(hp.n_layer + 1);

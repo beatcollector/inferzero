@@ -81,6 +81,15 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-29, NemoChonk's drafter in step without its experts; its image products on XMX on 8 lanes** (review of
+  feat/nemochonk-features; `layer_streams`, `zero/vision_pixtral.h`). Not timed yet.
+  - The drafter's K / V are brought up to date for each prompt chunk, plain token and accepted draft. That pass also ran
+    its router, 10 experts and the shared expert, whose result nothing read. Now it ends after the attention, as
+    Qwen's. The same K / V go in, so the drafts should be the same: compared with the build before on a card, not here.
+  - Alchemist and the Arc 140T / 130T take the encoder's f16 products on XMX by default, the kernel Qwen's encoder was
+    timed with there (a 140T 5,360 -> 3,901 ms, an A770 1,427 -> 1,219 ms). Its check at first use stays. Way back:
+    `ARC_VIT_XMX=0`.
+  - A new chat zeroes the drafter's two idle streams, so a NaN in one cannot outlive the chat.
 - **2026-12-28, NemoChonk drafts further only from a probability of 0.9** (`Hparams::mtp_min_p`; 0.5 before, still the
   other models' default; `--mtp-min-p` sets it by hand). A draft that is refused costs its row in the check, and a
   pass here is long. Measured by catduckgnaf (#283) with the option, on a B60 and four B50s, UD-Q4_K_XL, a layer

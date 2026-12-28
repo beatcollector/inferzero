@@ -1206,6 +1206,7 @@
     pos = p0;
     linear("mtp_eh_proj", eh_proj_, Mp, x_, hp.hc_lin ? hp.hce() : E, 0, 0, true);
     if (hp.hc_lin) {  // (NemoChonk: its residual in the first stream, load_streams_mtp)
+      const KvOnly stop(kv_only_, mtp_kv_only(logits, hout));
       layer_streams(mtp_, n, Mp);
     } else {
       const bool kv = mtp_kv_only(logits, hout);

@@ -1247,6 +1247,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     ckpt_count_ram();
     dfl_cap_lo_ = dfl_cap_base_ = dfl_cap_end_ = 0;
     if (hlast_) fill(hlast_, mtp_hw() * 4);
+    // (NemoChonk's drafter: two streams of a row are only carried on, so a NaN there would outlive the chat)
+    if (hp.hc_lin && mtp_x_) fill(mtp_x_, mtp_x_->size);
     for (auto& L : layers_)
       if (hp.recurrent(L.il)) {
         fill(L.conv_state, conv_bytes());

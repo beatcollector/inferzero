@@ -116,7 +116,12 @@
     while (gws[0] % lws[0]) lws[0] /= 2;
     run(name, k, 2, gws, lws);
   }
+  // (kv_only_: the drafter's upkeep, whose attention writes its K / V and stops; nothing reads the rest of the layer)
   void layer_streams(Layer& L, int T, int Mp) {
+    if (kv_only_) {
+      stream_read(L.hcl_read[0], L.attn_norm, 0, T, Mp, act32_for(false), hco_);
+      return layer_attn(L, T, Mp);
+    }
     if (L.ffn == 2) stream_read(L.hcl_read[2], L.moe_norm, 0, T, Mp, -1, hcm_);  // (before the first part writes)
     stream_read(L.hcl_read[0], L.attn_norm, 0, T, Mp, act32_for(false), hco_);
     if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);

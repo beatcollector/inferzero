@@ -221,7 +221,7 @@ How each number was measured, and every change with its before and after: **[doc
 | Inkling 2 | Mini (26B looped MoE, 128 experts; every quant type, NVFP4 UD files included) | text, images (`mmproj`, one GPU) | DSpark drafter (both file layouts) |
 | Muse Glimmer | 1.5 30B, a dense 28B | text, images (`mmproj`, one GPU or several) | DFlash2 (its `.gguf` drafter) |
 | Nemotron-H | Nemotron-Labs Cascade 3 30B-A3B: Mamba-2 and MoE layers, 128 experts | text | DFlash2 |
-| NemoChonk (new) | Nano 95B-A7B (Mistral 5 Nano Preview; unsloth's UD files), 512 experts; two modes: Fast, Precise | text | |
+| NemoChonk (new) | Nano 95B-A7B (Mistral 5 Nano Preview; unsloth's UD files), 512 experts | text, images (`mmproj`) | its `mtp-*` file |
 | OCR | Xiaomi-OCR-0 | images, PDFs | |
 | Speech to text | Qwen3-ASR, Whisper large-v3 | audio, video | |
 
