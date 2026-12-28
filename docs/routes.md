@@ -88,14 +88,16 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `conv_state_update` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gated_norm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `gated_norm_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
-| `ops.cl` | `gdn_conv` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
+| `ops.cl` | `gdn_conv` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them); several chats in one launch: `-DGDN_SLOTS` | golden, `runz --bench-batch` | old default |
 | `ops.cl` | `gdn_gates` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
-| `ops.cl` | `gdn_recur` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
+| `ops.cl` | `gdn_recur` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them); several chats in one launch, as `gdn_conv`: `-DGDN_SLOTS` | golden, `runz --bench-batch` | old default |
 | `ops.cl` | `lg_compact` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
 | `ops.cl` | `lg_hist` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
 | `ops.cl` | `lg_max` | Phase 2 | stays: a sampled token's logits compacted on the GPU (`engine_compact.h`) | `runz --sample-check` | old default |
 | `ops.cl` | `outch_add` | Phase 2 | opt-in (`ARC_OUTCH=1`, accuracy only): a product's missing part, the residual's outlier channel times the weight's column; a GEMM epilogue, or deleted, after the owners' coding task tests | KL against f32 (prompt and decode); the logits bit for bit with it off | old default |
 | `ops.cl` | `post_norm_add` | Muse Glimmer (2026-12-20) | an output norm at its own eps added to the residual (`Hparams::post_norms`, `block_out`); a GEMM epilogue with the next pre-norm later ((1b) of the Glimmer row) | KL against f32 (Glimmer, prompt and decode), golden | new default for models with post_norms |
+| `ops.cl` | `post_norm_add_few` | `ARC_NORM_ONE` (2026-12-28) | `post_norm_add` for a pass of 1-8 rows where no input norm follows on the same rows (the last layer): reads sent ahead, two work-groups | golden (Glimmer), bit for bit against `ARC_NORM_ONE=0` | new default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX |
+| `ops.cl` | `post_norm_add_quant` | `ARC_NORM_ONE` (2026-12-28) | an output norm and the input norm after it in one launch, a pass of 1-8 rows (`Hparams::post_norms`); a GEMM epilogue later, as `post_norm_add` | golden (Glimmer), bit for bit against `ARC_NORM_ONE=0` | new default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX |
 | `ops.cl` | `rmsnorm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `rmsnorm_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `quant_groups` | Phase 3: DeepSeek-V4.1 | its 8 output groups' int8 rows in one launch (`swiglu_quant`'s fused form, the same bytes; before: 8 launches) | tiny DeepSeek model (make_tiny_deepseek41) | new default |

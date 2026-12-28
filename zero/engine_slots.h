@@ -797,7 +797,9 @@
       }
       if (has_mtp && hlast_ && mtp_block_ && hp.hc) {
         // (done above: hlast_ holds the row's streams)
-      } else if (has_mtp && hlast_) {  // (as head() leaves it: the normed hidden state of the row; the drafters start there)
+      } else if (has_mtp && hlast_ && pp_last()) {
+        // (as head() leaves it: the normed hidden state of the row; the drafters start there. On the last stage alone:
+        //  a layer split loads a DFlash2 drafter on every stage, the output norm on the last one only)
         out_norm_rows("rmsnorm_quant", q.row, 1, Mp, hlast_);
       }
       if (dfl_) dfl_commit(0, q.row, 1, q.pos);
