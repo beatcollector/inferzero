@@ -447,19 +447,24 @@
       //  logits)
       static const int qrt_env = getenv("ARC_QSA_RT") ? std::max(1, atoi(getenv("ARC_QSA_RT"))) : 8;
       // (its local q block, qrt x heads x 128 floats, within 32 KB: Xe-LPG has 64 KB of local memory in all)
-      const int qrt = std::min(qrt_env, std::max(1, 32768 / (H * hp.qsa_dim * 4)));
-      if (qrt > 1) {
+      int qrt = std::min(qrt_env, std::max(1, 32768 / (H * hp.qsa_dim * 4)));
+      const bool rt = qrt > 1;
+      while (rt && qrt / 2 >= R) qrt /= 2;  // (a generated token: no rows computed that nothing reads)
+      // (only the blocks this launch's last row sees: past a row's own blocks nothing reads its scores, and in a prompt
+      //  chunk the first rows see few of the blocks the chunk ends with)
+      const size_t gb = (size_t)(std::min(lds, std::max(1, (p0 + rr + R) / QR)) + 63) / 64 * 64;
+      if (rt) {
         cl_kernel k = kernel("ops", defs + " -DQRT=" + std::to_string(qrt), "qsa_score_rt");
         int RR = R;
         set_args(k, 0, qsa_qx_, L.pk, rr, p0, RR, qsa_sc_, lds);
         if (hw) set_args(k, 7, hw);
-        size_t gws[2] = {(size_t)(lds + 63) / 64 * 64, (size_t)(R + qrt - 1) / qrt}, lws[2] = {64, 1};
+        size_t gws[2] = {gb, (size_t)(R + qrt - 1) / qrt}, lws[2] = {64, 1};
         run("qsa_score", k, 2, gws, lws);
       } else {
         cl_kernel k = kernel("ops", defs, "qsa_score");
         set_args(k, 0, qsa_qx_, L.pk, rr, p0, qsa_sc_, lds);
         if (hw) set_args(k, 6, hw);
-        size_t gws[2] = {(size_t)(lds + 63) / 64 * 64, (size_t)R}, lws[2] = {64, 1};
+        size_t gws[2] = {gb, (size_t)R}, lws[2] = {64, 1};
         run("qsa_score", k, 2, gws, lws);
       }
       {

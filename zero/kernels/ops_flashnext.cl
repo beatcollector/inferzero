@@ -1144,10 +1144,16 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
     barrier(CLK_LOCAL_MEM_FENCE);
   }
 #endif
+#ifdef QSA_SCAN
+  // (the bins zeroed once here; a pass zeroes them again as it reads them, before the barrier that ends it: two
+  //  barriers a pass)
+  if (!all) {
+    hist[lid] = 0;
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+#endif
   if (!all)
     for (int shift = 24; shift >= 0; shift -= 8) {
-      hist[lid] = 0;
-      barrier(CLK_LOCAL_MEM_FENCE);
 #ifdef QSA_SCAN
       // (-DQSA_SCAN, ARC_QSA_SCAN: a thread's equal bins counted in a register and added once per run: the scores'
       //  top byte (sign and exponent) falls in one or two bins, so the first pass's 256 threads all hit one counter.
@@ -1169,13 +1175,17 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
       {
         // (thread t: bin 255 - t; the walk's bin is the first from the top whose sum with the bins above reaches k,
         //  else bin 0: the thread where the bins above stay below k and its own reaches it, or the last)
-        const uint c = hist[255 - lid], incl = work_group_scan_inclusive_add(c), excl = incl - c;
+        const uint c = hist[255 - lid];
+        hist[255 - lid] = 0;
+        const uint incl = work_group_scan_inclusive_add(c), excl = incl - c;
         if (excl < k && (incl >= k || lid == 255)) {
           sel[0] = prefix | ((uint)(255 - lid) << shift);
           sel[1] = k - excl;
         }
       }
 #else
+      hist[lid] = 0;
+      barrier(CLK_LOCAL_MEM_FENCE);
       for (int b = lid; b < nv; b += 256) {
         const uint u = QSA_SU(b);
         if ((u & pmask) == prefix) atomic_inc(&hist[(u >> shift) & 255]);
@@ -1196,7 +1206,9 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
       prefix = sel[0];
       k = sel[1];
       pmask |= 255u << shift;
+#ifndef QSA_SCAN
       barrier(CLK_LOCAL_MEM_FENCE);
+#endif
     }
   // prefix = the ntop-th largest score; k = how many of the scores equal to it are taken (the lowest blocks)
   const int nw = (nv + 31) / 32, per = (nw + 255) / 256, w0 = lid * per, w1 = min(nw, w0 + per);

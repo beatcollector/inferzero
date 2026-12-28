@@ -471,6 +471,47 @@ __kernel void ink_conv(__global const float* cur, __global const float* w, __glo
 #undef INK_X
 }
 
+// ink_conv for NC = 4, C a multiple of 128 and heads of a multiple of 4 channels, without has_save: a 16-lane sub-group
+// a token and 64 channels, 4 a lane in vector loads (8 spilled 576 bytes a thread on Alchemist); the same products and
+// sums in the same order. grid (C / 4, T), local (16 n, 1)
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void ink_conv4(__global const float* cur, __global const float* w, __global const float* dyn, int has_dyn,
+                        int nh, __global const float* state, __global float* out, int C, int T, float scale) {
+  const int t = get_global_id(1), c0 = (int)get_global_id(0) / 16 * 64 + (int)get_sub_group_local_id() * 4;
+  if (t >= T || c0 >= C) return;
+  __global const float* cp = cur + (size_t)t * C + c0;
+  float4 h[4];  // the inputs of t - 3 .. t
+  h[3] = vload4(0, cp);
+#pragma unroll
+  for (int k = 0; k < 3; ++k) {
+    if (t - 3 + k >= 0) {
+      h[k] = vload4(0, cp - (size_t)(3 - k) * C);
+    } else {  // (the slot's state: [c][3], oldest first)
+      __global const float* s = state + (size_t)c0 * 3 + t + k;
+      h[k] = (float4)(s[0], s[3], s[6], s[9]);
+    }
+  }
+  float4 acc = 0.0f;
+#define INK_TAP(e, i)                                       \
+  {                                                         \
+    const float4 wi = vload4(i, w + (size_t)c0 * 4);        \
+    acc.e += wi.x * h[0].e;                                 \
+    acc.e += wi.y * h[1].e;                                 \
+    acc.e += wi.z * h[2].e;                                 \
+    acc.e += wi.w * h[3].e;                                 \
+  }
+  INK_TAP(x, 0) INK_TAP(y, 1) INK_TAP(z, 2) INK_TAP(w, 3)
+#undef INK_TAP
+  if (has_dyn) {
+    const float4 dt = vload4((size_t)t * nh + c0 / (C / nh), dyn);
+    acc += h[3] * dt.x;
+    acc += h[2] * dt.y;
+    acc += h[1] * dt.z;
+    acc += h[0] * dt.w;
+  }
+  vstore4((h[3] + acc) * scale, 0, out + (size_t)t * C + c0);
+}
+
 // (I2 step 1, 2026-11-24) one token (generation): ink_conv and ink_conv_state in one launch, one work-item per channel:
 // the conv as ink_conv's (reading the old state), then the state moved on as ink_conv_state's. The same values
 // (ink_conv1_c, channel c's conv of its one input: kernels/ink_conv.h.cl, a part in front of this one and of decode.cl)

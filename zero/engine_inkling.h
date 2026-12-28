@@ -942,9 +942,17 @@
       ink_run1("ink_conv1", k1, C);
       return;
     }
-    int hs0 = 0;
-    set_args(kk, 0, cur, w, dyn ? dyn : ink_dummy_, has, nh, state, out, C, T, NC, sc, ink_dummy_, hs0);
-    ink_run1("ink_conv", kk, (size_t)C * T);
+    if (NC == 4 && C % 128 == 0 && C % nh == 0 && C / nh % 4 == 0) {  // (4 channels a lane: ink_conv4)
+      cl_kernel k4 = ink_k("ink_conv4");
+      set_args(k4, 0, cur, w, dyn ? dyn : ink_dummy_, has, nh, state, out, C, T, sc);
+      size_t gws[2] = {(size_t)C / 4, (size_t)T}, lws[2] = {64, 1};
+      while (gws[0] % lws[0]) lws[0] /= 2;  // (at least 16: C is a multiple of 128)
+      run("ink_conv", k4, 2, gws, lws);
+    } else {
+      int hs0 = 0;
+      set_args(kk, 0, cur, w, dyn ? dyn : ink_dummy_, has, nh, state, out, C, T, NC, sc, ink_dummy_, hs0);
+      ink_run1("ink_conv", kk, (size_t)C * T);
+    }
     cl_kernel ks = ink_k("ink_conv_state");
     set_args(ks, 0, cur, state, C, T, NC);
     ink_run1("ink_conv_state", ks, C);
