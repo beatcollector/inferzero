@@ -201,8 +201,8 @@ __kernel void ple_gate_quant(__global const float* g, __global const float* pl, 
 
 // -DPNX=K (rmsnorm_quant, rmsnorm_h8r; ARC_POST_NORM_X, zero/engine_qwen.h block_out): post_norm_add's work first in
 // the same work-group, x += rmsnorm(t) * pw at peps (below), the new row kept in local memory for the norm that reads
-// it: one launch instead of two, and x read once instead of three times. Each sum over the same values in the same order as
-// the two kernels', so the same bits. One work-group a row, row_off 0
+// it: one launch instead of two, and x read once instead of three times. Each sum over the same values in the same
+// order as the two kernels', so the same bits. One work-group a row, row_off 0
 #ifdef PNX
 #define PNX_ARG , __global float* xw, __global const float* pt, __global const float* pw, float peps
 // writes the row to xr and xn (work-item i's values i, i + 256, ..: a barrier before others read them); returns this
