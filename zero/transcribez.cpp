@@ -88,8 +88,8 @@ void usage() {
           "  --format <list>             json, fw, captions, verbose_json, srt, vtt, sbv, srv3, ass, ttml, txt, md, csv,\n"
           "                              tsv (default json,srt,txt)\n"
           "  --max-chars N --max-lines N --max-cue-s S   subtitle cues (42, 2, 7); --word-cues: one word per cue\n"
-          "  --out <folder | file>       default %%USERPROFILE%%\\.inferzero\\transcripts (one input and one --format:\n"
-          "                              a name ending in .srt, .txt, ... is the file to write)\n"
+          "  --out <folder | file>       default %%USERPROFILE%%\\.inferzero\\transcripts (one input and\n"
+          "                              one --format: a name ending in .srt, .txt, ... is the file to write)\n"
           "  --progress                  progress and segments as JSON lines on stdout (default: a bar on stderr)\n"
           "  --dump-encoder <f> --dump-logits <f>   the first window's encoder output / greedy logits (checks)\n");
 }
@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
         auto low = [](std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; };
         // outputs: --out a folder (or nothing: the transcripts folder) -> <stem><ext>; a file name (one input, one format)
         fs::path dir = out.empty() ? fs::path(app_dir()) / "transcripts" : fs::path(out);
-        // (a file name ends in a transcript format's extension; "meeting.12-28" is a folder, and so is one that is there)
+        // (a file name ends in a transcript format's extension; "meeting.12-28" is a folder, as is one that exists)
         auto ext_of = [&](const std::string& fm) {
           return std::find_if(formats().begin(), formats().end(), [&](const Format& x) { return fm == x.name; })->ext;
         };
