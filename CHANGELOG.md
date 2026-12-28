@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **MoE models: a part of the expert cache that lands in system memory is given back at load** (discrete cards). On a
+  nearly full card the driver can place a piece of the cache in the PC's memory without saying so: 1.00 of 16.85 GiB on a
+  Pro B60 with NemoChonk (#283). Its experts were then read over PCIe at every use, and the load only warned. Where the
+  cache's size is automatic, the load now frees such pieces and goes on with the smaller cache, and says so. A size
+  given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
 - **Fixed: a lost GPU with a DFlash2 drafter on a layer split and two or more chats.** The first step for several chats
   read the output norm on every card, but only the last card holds it, so an earlier card read address 0 and the driver
   reset it (`device lost`), often in the server's warm-up. Only the last card does that step now. One GPU, a tensor split
@@ -160,9 +165,9 @@
   products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
   A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
   takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
-  DP4a and used only where it is equal; Alchemist cards also time it and use it only where it is faster. The Arc 140T
-  and 130T use it too. Not measured on a GPU yet. By default it is for Nanbeige's products off H8 only (its precise
-  mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
+  DP4a and used only where it is equal; Alchemist cards also time it, each layout apart, and use it only
+  where it is faster. The Arc 140T and 130T use it too. Not measured on a GPU yet. By default it is for Nanbeige's
+  products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only. Its DFlash2 drafter drafts up to 7 tokens a step with `--mtp`, found next to the model
