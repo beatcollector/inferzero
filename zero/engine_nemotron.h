@@ -227,17 +227,8 @@
     const int a_out = act32_for(true);
     float eps = hp.mamba_eps;
     set_args(k_mb_norm_, 0, o_, big_, P, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);
-    // (a group of more than 128 values: a work-group of its own, for a few tokens on the valid rows alone, wide_rows)
-    const bool few = wide_rows(T);
-    if (const int gv = Di / G; gv > 128) {
-      size_t gws[2] = {(size_t)Di / 16, (size_t)(few ? T : Mp)}, lws[2] = {(size_t)gv / 16, 1};
-      run("mamba_norm_quant", k_mb_norm_, 2, gws, lws);
-    } else if (few) {
-      run_rows_wide("mamba_norm_quant", k_mb_norm_, Di, T);
-    } else {
-      size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      run("mamba_norm_quant", k_mb_norm_, 2, gws, lws);
-    }
+    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    run("mamba_norm_quant", k_mb_norm_, 2, gws, lws);
     h8_last_K_ = -1;
     tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
   }

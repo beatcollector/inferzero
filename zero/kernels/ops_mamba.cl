@@ -119,20 +119,14 @@ __kernel void mamba_recur(__global const float* raw, int P, int dto, __global co
 #define MB_GV 512  // (values a group of the norm: 128, or a multiple of 256)
 #endif
 // y * silu(z), RMS-normed over each group of MB_GV values with the weights w, quantized (z: ssm_in's rows, its first
-// K columns). MB_GV = 128: superblocks over every sub-group of the grid, (256, M) by (256, 1) or, for a few rows,
-// (K / 16, T) by (16, 1). MB_GV a multiple of 256: a work-group per row and group, one sub-group a superblock, each
-// lane's squares added over the sub-groups in local memory. grid (K / 16, M), local (MB_GV / 16, 1)
+// K columns). Each sub-group sums the squares of its superblock's whole group itself. grid (256, M), local (256, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void mamba_norm_quant(__global const float* y, __global const float* z, int P, __global const float* w, int K,
                                int M, int T, float eps, __global char* aq, __global float* asc, __global ushort* absum,
                                int act32) {
   const int m = get_group_id(1), lane = get_sub_group_local_id();
   __global const float *yr = y + (size_t)m * K, *zr = z + (size_t)m * P;
-#if MB_GV > 128
-  __local float sq[MB_GV / 16];
-#endif
-  for (int s = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); s < K / 256;
-       s += get_num_groups(0) * get_num_sub_groups()) {
+  for (int s = get_sub_group_id(); s < K / 256; s += get_num_sub_groups()) {
     float v[16];
     const int base = s * 256 + 16 * lane;
 #pragma unroll
@@ -146,13 +140,13 @@ __kernel void mamba_norm_quant(__global const float* y, __global const float* z,
       ss += intel_sub_group_shuffle_xor(ss, 2);
       ss += intel_sub_group_shuffle_xor(ss, 4);
 #else
-      // (a lane's sum over the superblocks first, then the lanes': the order each sub-group had when it read the whole
-      //  group itself)
-      sq[get_sub_group_id() * 16 + lane] =
-          dot(o.lo.lo, o.lo.lo) + dot(o.lo.hi, o.lo.hi) + dot(o.hi.lo, o.hi.lo) + dot(o.hi.hi, o.hi.hi);
-      barrier(CLK_LOCAL_MEM_FENCE);
+      const int g0 = s / (MB_GV / 256) * MB_GV;
 #pragma unroll
-      for (int q = 0; q < MB_GV / 256; ++q) ss += sq[q * 16 + lane];
+      for (int q = 0; q < MB_GV / 256; ++q) {
+        const int b = g0 + q * 256 + 16 * lane;
+        const float16 gq = vload16(0, zr + b), e = vload16(0, yr + b) * (gq / (1.0f + exp(-gq)));
+        ss += dot(e.lo.lo, e.lo.lo) + dot(e.lo.hi, e.lo.hi) + dot(e.hi.lo, e.hi.lo) + dot(e.hi.hi, e.hi.hi);
+      }
       ss = sub_group_reduce_add(ss);
 #endif
       vstore16(o * rsqrt(ss / (float)MB_GV + eps) * vload16(0, w + base), 0, v);
