@@ -50,10 +50,12 @@
   given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
 - **Several conversations at once answer faster with a drafter loaded** (`--slots`). The server measures whether they
   write more by drafting in turns or by sharing one plain pass, and takes the faster; it did only the first before.
-  Four chats together, Qwen3.5 4B with MTP on a Core Ultra 5 125H: code 39 -> 55 tokens/s, prose 29 -> 55. Each answer
-  is the same as when its conversation runs alone.
+  Qwen3.6 35B with MTP, tokens/s of all chats together: four prose chats 103 -> 157 on a B580 and 94 -> 144 on an
+  A770, three 105 -> 148 and 96 -> 125; code is as fast as before within 2 %, four chats on the B580 5 % faster.
+  Qwen3.5 4B with MTP on a Core Ultra 5 125H, four chats: code 39 -> 55, prose 29 -> 55. Each answer is the same as when
+  its conversation runs alone.
   Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
-  pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
+  pass too. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
   (PR #268), led here.
 - **Fixed: a lost GPU with a DFlash2 drafter on a layer split and two or more chats.** The first step for several chats
   read the output norm on every card, but only the last card holds it, so an earlier card read address 0 and the driver

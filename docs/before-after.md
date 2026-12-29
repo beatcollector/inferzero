@@ -80,6 +80,40 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-29, several chats with a drafter loaded: drafts or one plain pass for all, by measurement**
+  (`src/chats_pace.h`; `Engine::forward_batch` with a drafter loaded, on Qwen4 and Flash Next too, with the float
+  attention, and with weights the CPU computes; after catduckgnaf's PRs #324 and #268). Before, chats that draft shared
+  passes of two (8 rows) or took turns. Which form writes more depends on the card, the model and the text. With
+  experts, two and three chats start with drafts, and while these write 3 or more tokens a step the first try of plain
+  steps waits 16 windows of 16 tokens a chat.
+  - Qwen3.6 35B-A3B UD-IQ4_XS `--mtp`, serverz `--slots 4 --ctx 16384`, 200 tokens a chat, temperature 0, no thinking,
+    Linux (Core Ultra 5 245K), main bbba9e09 / new / new / main, a server start each, two rounds a start; tokens/s of
+    all chats together, lowest-highest of four and the change of the means:
+
+    | Text | Chats | B580, main | B580, new | | A770, main | A770, new | |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | Code | 1 | 113.1-113.5 | 113.3-113.7 | +0.1 % | 117.6-125.1 | 118.0-120.7 | -1.5 % |
+    | | 2 | 112.5-112.6 | 112.6-112.7 | +0.1 % | 132.1-133.2 | 131.7-132.5 | -0.5 % |
+    | | 3 | 110.0-110.8 | 109.7-110.6 | -0.3 % | 122.2-123.0 | 121.5-122.1 | -0.6 % |
+    | | 4 | 104.4-105.6 | 109.9-110.4 | +4.9 % | 115.8-117.3 | 111.7-116.0 | -1.6 % |
+    | Prose | 1 | 104.7-105.4 | 104.6-105.3 | 0.0 % | 96.2-101.0 | 95.3-101.2 | +0.5 % |
+    | | 2 | 106.6-106.8 | 123.4-123.9 | +16.0 % | 94.9-96.5 | 104.6-108.5 | +11.0 % |
+    | | 3 | 105.0-105.3 | 147.7-148.2 | +40.6 % | 95.6-96.7 | 123.6-126.1 | +30.0 % |
+    | | 4 | 102.4-104.0 | 156.2-157.1 | +52.0 % | 93.1-93.9 | 142.9-144.6 | +53.4 % |
+
+  - Every answer equals the same start's answer alone, also for three chats that join one in the middle of its drafts.
+    `runz --bench-batch 4`: logits bit-identical to each slot alone, plain, with `--mtp`, `--attn-f32`, 1 GiB of
+    weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs.
+  - Three earlier forms, not taken: at most two chats draft (three code chats on the A770 97-99 against 120-123); the
+    plain figure kept from code (one of two starts on the B580 left prose at 105 in place of ~150); both forms tried at
+    once whenever a chat joins (two code chats -2.6 % on the B580, -3.9 % on the A770).
+  - The dense models, with the first of these forms (at most two draft; the form measured now is not timed on them yet),
+    main -> new: Qwen3.5 4B `--mtp` on the B580, code, 3 / 4 chats 195 / 189 -> 227 / 249, prose 142 / 142 -> 227 / 247;
+    Qwen3.5 9B with MTP and DFlash2, B580, code 117-122 / 116 -> 130 / 147, prose 79 / 79 -> 130 / 146, A770, code
+    108 / 105 -> 119 / 139, prose 75 / 75 -> 120 / 139. One and two chats equal within the runs' spread.
+  - Core Ultra 5 125H, Windows, Qwen3.5 4B `--mtp`, `--ctx 4096`, 192 tokens a chat (2026-12-27, the same first form),
+    1 / 2 / 4 chats: code 38.5 / 42.1 / 39.4 -> 39.6 / 43.4 / 55.3, prose 26.9 / 28.7 / 28.8 -> 27.5 / 29.3 / 55.3.
+  - Not timed yet: Qwen4 with a drafter, the 245K's iGPU.
 - **2026-12-29, layers kept in RAM: several rows on the CPU too, 27B with a drafter +53 %, two chats +87 %.** The CPU has
   a copy of each matrix kept in host memory (`ARC_HOST_CPU`) and computes one token's product from it. The fused
   kernels take some matrices as one stacked buffer (Q and Z, the output and the gate + up); one token used the CPU's
@@ -194,28 +228,6 @@ That property is what every speed change is held to:
     none taken for slow (`ARC_XCHECK=1`) and with 5 GiB by hand; two simulated GPUs, and a layer split over both cards.
     With a piece taken for slow, both checks gave one back, 2 GiB in all. Where every expert was cached (Qwen4
     UD-IQ2_XXS, 9.38 GiB), the layers wait for their experts again after it: 680 waits in 16 tokens, before none.
-- **2026-12-27, three or more chats with a drafter loaded: one plain pass for all** (`kDraftChats`, tools/server.cpp;
-  `Engine::forward_batch` with a drafter loaded, on Qwen4 and Flash Next too, with the float attention, and with weights
-  the CPU computes; after catduckgnaf's PRs #324 and #268). Before, chats that draft shared passes of two (8 rows) or
-  took turns. Core Ultra 5 125H, Windows, Qwen3.5 4B UD-Q4_K_XL `--mtp`, serverz `--slots 4 --ctx 4096`, 192 tokens a
-  chat, temperature 0, no thinking, two rounds a start; tokens/s of all chats together:
-
-  | Text (drafts accepted alone) | Chats | Main | Only a lone chat drafts | Up to two draft (taken) |
-  |---|---:|---:|---:|---:|
-  | Code (75-92 %) | 1 | 38.3-38.6 | 37.8-38.6 | 39.6 |
-  | | 2 | 42.0-42.1 | 34.2-34.4 | 43.3-43.4 |
-  | | 4 | 39.2-39.5 | 54.5-55.3 | 55.3 |
-  | Prose (48-60 %) | 1 | 26.8-26.9 | 26.8 | 27.4-27.5 |
-  | | 2 | 28.5-28.8 | 33.6 | 29.3 |
-  | | 4 | 28.6-28.9 | 54.2 | 55.2-55.3 |
-
-  - The first start of each. The second starts, in reverse order, ran about 10 % slower as a whole, main too: two code
-    chats 38.5-38.9 on main and 31.1-31.2 with only a lone chat drafting; four 36.6 and 50.3.
-  - Every answer equals the same start's answer alone, also for three chats that join one in the middle of its drafts.
-    `runz --bench-batch 4` on the same GPU: logits bit-identical to each slot alone, plain, with `--mtp`,
-    `--attn-f32`, 1 GiB of weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs; the drafts before and
-    after the shared passes the same.
-  - Not measured yet: the discrete cards, the 245K, and Qwen4 with a drafter.
 - **2026-12-28, one token's q, k, v and gate products of Muse Glimmer and Nemotron in one launch group, bit for bit**
   (`zero/engine_qwen.h` layer_attn). The group was there for models whose gate is part of q; a gate matrix of its own
   (Glimmer) or none (Nemotron) kept the launches one after the other. Groups work where `ARC_ZE_UNORDERED` is on: by
