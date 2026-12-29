@@ -329,6 +329,10 @@ That property is what every speed change is held to:
     of real text, all experts on the cards, off / on / on / off, the two warm runs of each: 2,909-2,928 tok/s off,
     4,246-4,256 on (+45 %); generation the same (58.2-59.2). In the server, prompts of 13.5K / 26.9K / 44.6K / 58.6K
     tokens: 2,581 / 2,678 / 2,528 / 2,397 off, 3,682 / 4,243 / 3,932 / 3,888 on, the answers right.
+  - A Pro B60 with a Pro B50 (catduckgnaf, #341, 2026-12-29; `main` at fabefabb): Qwen4 UD-IQ4_XS in Fast, 24 and 16
+    layers, 16,384 tokens of real text, all experts on the cards, off / on / on / off, two runs each: 2,353-2,364 tok/s
+    off, 3,661-3,668 on (+55 %); generation the same (61.3-61.4), the greedy ids equal. A stopped 24K prompt on the
+    server: the next one-token request took 0.39-0.50 s off and 1.30-1.42 s on (0.15 s on an idle server).
 - **2026-12-28, one token's Q8_0 and IQ4_NL products with their weights read straight into registers, bit for bit**
   (`ARC_GV_REGS`, `GpuDefaults::gv_regs`; the default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX;
   `zero/gemm/strategies/gemv.h`). They ran `gemv`, which copies each step's weights into local memory between two
