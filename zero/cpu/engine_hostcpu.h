@@ -32,6 +32,40 @@ struct HostRaw {
   size_t nsb = 0;
 };
 std::unordered_map<cl_mem, HostRaw> host_raw_;
+// (rows of a stacked matrix used as a matrix of their own (the DeltaNet's qkv, z and gates; a MoE layer's router and
+//  shared gate / up): the stack and the first row. One token takes the whole stack, 2-8 rows its parts: without this
+//  the parts went to the GPU, with the file's weights in place of the CPU's int8 copy)
+std::unordered_map<cl_mem, std::pair<cl_mem, int>> host_views_;
+void host_view_note(cl_mem view, cl_mem stack, int row0) {
+  if (view && (host_mat_.count(stack) || host_raw_.count(stack))) host_views_[view] = {stack, row0};
+}
+// (the CPU's rows of a weight: its int8 copy or its own blocks, from row `row0` on; both null: the GPU's)
+struct HostPart {
+  const HostMat* mat = nullptr;
+  const HostRaw* raw = nullptr;
+  int row0 = 0;
+};
+HostPart host_part(const GpuWeight& w) const {
+  HostPart p;
+  cl_mem m = w.raw;
+  const auto v = host_views_.find(m);
+  if (v != host_views_.end()) m = v->second.first, p.row0 = v->second.second;
+  const auto it = host_mat_.find(m);
+  const auto itr = it == host_mat_.end() ? host_raw_.find(m) : host_raw_.end();
+  if (it != host_mat_.end()) p.mat = &it->second;
+  if (itr != host_raw_.end()) p.raw = &itr->second;
+  // (a matrix of its own: exactly its rows; a stack's part: inside the stack)
+  const size_t end = (size_t)(p.row0 + w.N) * w.K;
+  const size_t have = p.mat ? p.mat->q.size() : p.raw ? p.raw->nsb * 256 : 0;
+  if (v == host_views_.end() ? have != end : have < end) return {};
+  return p;
+}
+void host_forget(cl_mem m) {  // (free_buf: a later buffer at the same address must not find the copy)
+  host_mat_.erase(m);
+  host_raw_.erase(m);
+  for (auto v = host_views_.begin(); v != host_views_.end();)
+    v = v->first == m || v->second.first == m ? host_views_.erase(v) : std::next(v);
+}
 static bool host_native_on() {
   static const bool e = getenv("ARC_HOST_CPU_NATIVE") && atoi(getenv("ARC_HOST_CPU_NATIVE")) != 0;
   return e;
@@ -208,16 +242,9 @@ static float host_dot_iq3s(const uint8_t* row, int ns, const int8_t* a, const fl
 bool host_cpu_takes(const GpuWeight& w, int acc) const {
   if (!host_cpu_on() || acc > 1 || q2mm_ || mt_split_.s1 > 0) return false;  // (a stacked launch's outputs: the GPU's)
   if (&w == &lm_head_ && hp.softcap > 0.0f) return false;  // (host_cpu_head_off: on the GPU)
-  const auto it = host_mat_.find(w.raw);
-  const auto itr = it == host_mat_.end() ? host_raw_.find(w.raw) : host_raw_.end();
-  if (it == host_mat_.end() && itr == host_raw_.end()) return false;
-  const HostMat* hm = it != host_mat_.end() ? &it->second : nullptr;
-  const HostRaw* hr = hm ? nullptr : &itr->second;
-  const int N = w.N, K = w.K;
-  if (N <= 0 || K % 32) return false;
-  if (hm && hm->q.size() != (size_t)N * K) return false;
-  if (hr && (K % 256 || hr->nsb != (size_t)N * (K / 256))) return false;
-  return true;
+  if (w.N <= 0 || w.K % 32) return false;
+  const HostPart p = host_part(w);
+  return p.mat || (p.raw && w.K % 256 == 0);
 }
 // (matmul1, T = cur_T_ rows, 1-8: C[t * ldc + c_off + n] (+)= sum_k W[n][k] * a[t][k]. Several rows (chats in one
 //  step, a verification pass) read each weight row from RAM once, and each equals the same row computed alone bit for
@@ -228,10 +255,9 @@ void host_cpu_gemv(const GpuWeight& w, int M, cl_mem C, int ldc, int c_off, int 
   //  PCIe, a path the plain run does not take (skipzx-lab's A770 at 92K, #45: the GEMVs 2-4x slower in the profile).
   //  Its time is the profile's row "<matrix> (CPU)", matmul1)
   if (!host_cpu_takes(w, acc)) throw std::logic_error("host_cpu_gemv: not a matrix of the CPU's");
-  const auto it = host_mat_.find(w.raw);
-  const auto itr = it == host_mat_.end() ? host_raw_.find(w.raw) : host_raw_.end();
-  const HostMat* hm = it != host_mat_.end() ? &it->second : nullptr;
-  const HostRaw* hr = hm ? nullptr : &itr->second;
+  const HostPart part = host_part(w);
+  const HostMat* hm = part.mat;
+  const HostRaw* hr = part.raw;
   const int N = w.N, K = w.K, nb = K / 32, T = cur_T_;
   hcpu_y_.resize((size_t)T * N);
   // (the activations: int8 values, then one scale per 32 values at stride M (quant_store16, act32); the blocking
@@ -270,11 +296,12 @@ void host_cpu_gemv(const GpuWeight& w, int M, cl_mem C, int ldc, int c_off, int 
                                                          : plat::physical_cores();
   const int nsr = K / 256;
   auto row = [&](int n) {
+    const size_t wn = (size_t)part.row0 + n;  // (its row in the CPU's copy)
     for (int t = 0; t < T; ++t) {
       const int8_t* at = a + (size_t)t * K;
       const float* adt = ad.data() + (size_t)t * nb;
-      const float s = hm ? host_dot(hm->q.data() + (size_t)n * K, hm->d.data() + (size_t)n * nb, at, adt, nb)
-                         : host_dot_iq3s(hr->b.data() + (size_t)n * nsr * 110, nsr, at, adt);
+      const float s = hm ? host_dot(hm->q.data() + wn * K, hm->d.data() + wn * nb, at, adt, nb)
+                         : host_dot_iq3s(hr->b.data() + wn * nsr * 110, nsr, at, adt);
       y[(size_t)t * N + n] = acc ? hcpu_c_[(size_t)t * ldc + n] + s : s;
     }
   };

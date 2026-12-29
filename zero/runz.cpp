@@ -2448,7 +2448,9 @@ static int run_main(int argc, char** argv) {
           if (ms > 0.2 || a[n] > 0.2) printf("    %-20s alone %7.2f  batched %7.2f  (%.2fx)\n", n.c_str(), a[n], ms, a[n] > 0 ? ms / a[n] : 0.0);
       }
     }
-    if (eng.has_mtp)  // with drafts (as many as B slots' rows fit one pass; none accepted, the same work every step)
+    // with drafts (as many as B slots' rows fit one pass; none accepted, the same work every step), where the model
+    // takes several slots' drafts in one pass (Qwen4 and Flash Next do not)
+    if (eng.batch_verify_ok())
       for (int B = 2; B <= NS && 2 * B <= eng.batch_verify_rows(); ++B) {
         const int nd = std::min(eng.opt.mtp_drafts, eng.batch_verify_rows() / B - 1);
         double alt = 1e30, bat = 1e30;
