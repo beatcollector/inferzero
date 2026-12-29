@@ -284,8 +284,8 @@
   time. When several are generating, their next tokens run in one engine pass that reads the weights once (Qwen dense
   and MoE, Qwen4 and Flash Next; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). With a
   drafter loaded, the server measures whether several conversations write more together by drafting or by plain steps
-  and takes the faster (`src/chats_pace.h`; `ARC_MTP_AUTO=0`: at most two draft). A
-  step waits up to `ARC_BATCH_WAIT_MS` (20 by default, at least 1) for the other conversations' steps. Each
+  and takes the faster (`src/chats_pace.h`; `ARC_MTP_AUTO=0`: at most two draft). A step waits up to
+  `ARC_BATCH_WAIT_MS` (20 by default, at least 1) for the other conversations' steps. Each
   slot gets the context that fits N of them (streamed MoE models: 128K in all, at least 32K per slot). A step that
   fails ends its requests and starts their conversations over.
   Use and speeds:
