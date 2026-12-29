@@ -382,6 +382,106 @@ inline bool call_param(const std::string& block, const CallTags& g, size_t p, st
   return true;
 }
 
+// A call quoted inside a parameter's value (a file about tool calls, a test's text): "<function=NAME>", white space
+// (or a string's \n, \r, \t escapes), "<parameter=". Its own tags are the value's text, up to "</function>" and the
+// "</tool_call>" behind it. Before 2026-12-29 the first "</parameter>" in it ended the value, so such a file was cut.
+// The tags are the format's (g). One without a tag before the name (g.func "", Spark-X) has no sign that tells a quoted
+// call from the value's text: there the first closing tag ends the value.
+// Whether s holds the start of one at p, a g.func
+inline bool quotes_call(const std::string& s, size_t p, const CallTags& g) {
+  if (!*g.func) return false;
+  size_t i = p + strlen(g.func);
+  const size_t n0 = i;
+  while (i < s.size() && (isalnum((unsigned char)s[i]) || strchr("_-.:", s[i])) && s[i]) ++i;
+  if (i == n0 || i >= s.size() || s[i] != g.name_end) return false;
+  for (i += g.eat_name_end; i < s.size();) {
+    if (s[i] == '\n' || s[i] == '\r' || s[i] == '\t' || s[i] == ' ') ++i;
+    else if (s[i] == '\\' && i + 1 < s.size() && strchr("nrt", s[i + 1]) && s[i + 1]) i += 2;
+    else break;
+  }
+  return s.compare(i, strlen(g.param), g.param) == 0;
+}
+// Where the parameter value that starts at vs ends: at the first of its closing tags outside the calls it quotes.
+struct ValueEnd {
+  enum Tag { OPEN, CLOSED, NEXT, CALL } tag = OPEN;  // none yet, </parameter>, <parameter= (no close), </tool_call>
+  size_t at = std::string::npos;    // (that tag)
+  size_t from = 0;                  // (the last quoted call's end: tags count from here; npos: inside one still open)
+};
+inline ValueEnd value_end(const std::string& s, size_t vs, const CallTags& g = kQwenTags) {
+  ValueEnd e;
+  e.from = vs;
+  for (size_t i = vs; (i = s.find('<', i)) != std::string::npos; ++i) {
+    const auto is = [&](const char* t) { return s.compare(i, strlen(t), t) == 0; };
+    if (*g.func && is(g.func) && quotes_call(s, i, g)) {
+      const size_t f = s.find(g.func_end, i);
+      if (f == std::string::npos) {
+        e.from = std::string::npos;
+        return e;
+      }
+      size_t k = f + strlen(g.func_end), w = k;
+      while (w < s.size() && (s[w] == '\n' || s[w] == ' ' || s[w] == '\r')) ++w;
+      while (w + 1 < s.size() && s[w] == '\\' && s[w + 1] == 'n') w += 2;
+      if (s.compare(w, 12, "</tool_call>") == 0) k = w + 12;
+      e.from = k;
+      i = k - 1;
+      continue;
+    }
+    if (is(g.value_end)) e.tag = ValueEnd::CLOSED;
+    else if (is(g.param)) e.tag = ValueEnd::NEXT;
+    else if (is("</tool_call>")) e.tag = ValueEnd::CALL;
+    else continue;
+    e.at = i;
+    return e;
+  }
+  return e;
+}
+// A quoted call that is never closed takes the real call's closing tags for its own, and the value stays open. What
+// tells them apart is that the response ends there. Where the closing tags at the very end of s start: "</parameter>",
+// "</function>" and (`call`) "</tool_call>", white space between and after them; npos: none from vs on. `begun`: also
+// tags of which only the start is there yet, so that streaming holds them back
+inline size_t closing_tail(const std::string& s, size_t vs, bool call, bool begun = false,
+                           const CallTags& g = kQwenTags) {
+  if (!*g.func) return std::string::npos;  // (no quoted calls in this format)
+  const size_t p = s.rfind(g.value_end);
+  if (p == std::string::npos || p < vs) return std::string::npos;
+  size_t i = p + strlen(g.value_end);
+  for (const char* t : {g.func_end, call ? "</tool_call>" : ""}) {
+    while (i < s.size() && isspace((unsigned char)s[i])) ++i;
+    const size_t n = strlen(t), left = s.size() - i;
+    if (left < n) return begun && s.compare(i, left, t, left) == 0 ? p : std::string::npos;
+    if (s.compare(i, n, t) != 0) return std::string::npos;
+    i += n;
+  }
+  while (i < s.size() && isspace((unsigned char)s[i])) ++i;
+  return i == s.size() ? p : std::string::npos;
+}
+// Where a value still open (v = value_end(block, vs)) ends in a call's whole text, without its "</tool_call>"
+inline size_t open_value_end(const std::string& block, size_t vs, const ValueEnd& v, const CallTags& g = kQwenTags) {
+  size_t ve = v.from != std::string::npos ? block.find(g.func_end, v.from) : std::string::npos;
+  if (ve == std::string::npos) ve = closing_tail(block, vs, false, false, g);
+  return ve == std::string::npos ? block.size() : ve;
+}
+// The "</tool_call>" that ends the call whose text starts at pos (its values' quoted calls passed over); npos: none
+// yet. `final`: s will not grow, so closing tags at its very end are the call's (closing_tail)
+inline size_t call_end(const std::string& s, size_t pos, bool final, const CallTags& g = kQwenTags) {
+  if (!*g.func) return s.find("</tool_call>", pos);  // (no quoted calls in this format)
+  size_t p = pos;
+  for (;;) {
+    const size_t end = s.find("</tool_call>", p), q = s.find(g.param, p);
+    if (q == std::string::npos || end < q) return end;
+    const size_t ke = s.find(g.param_end, q);
+    if (ke == std::string::npos || end < ke) return end;
+    const size_t vs = ke + strlen(g.param_end);
+    const ValueEnd v = value_end(s, vs, g);
+    if (v.tag == ValueEnd::OPEN) {
+      const size_t t = final ? closing_tail(s, vs, true, false, g) : std::string::npos;
+      return t == std::string::npos ? t : s.find("</tool_call>", t);
+    }
+    if (v.tag == ValueEnd::CALL) return v.at;
+    p = v.at;
+  }
+}
+
 // Parses "<tool_call>\n<function=NAME>\n<parameter=K>\nV\n</parameter>...</function>\n</tool_call>" blocks (or the
 // same with a model's other tags, g).
 inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Json& tools,
@@ -389,7 +489,7 @@ inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Jso
   std::vector<ToolCall> calls;
   size_t pos = 0;
   while ((pos = text.find("<tool_call>", pos)) != std::string::npos) {
-    const size_t end = text.find("</tool_call>", pos);
+    const size_t end = call_end(text, pos, true, g);
     const std::string block = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
     pos = end == std::string::npos ? text.size() : end + 12;
     ToolCall tc;
@@ -399,11 +499,8 @@ inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Jso
     while ((p = block.find(g.param, p)) != std::string::npos) {
       if (!call_param(block, g, p, key, vs)) break;
       if (g.newlines && vs < block.size() && block[vs] == '\n') ++vs;
-      size_t ve = block.find(g.value_end, vs);
-      const size_t next = block.find(g.param, vs);
-      if (ve == std::string::npos || (next != std::string::npos && next < ve))
-        ve = next != std::string::npos ? next : block.find(g.func_end, vs);
-      if (ve == std::string::npos) ve = block.size();
+      const ValueEnd v = value_end(block, vs, g);
+      const size_t ve = v.tag == ValueEnd::OPEN ? open_value_end(block, vs, v, g) : v.at;
       std::string val = block.substr(vs, ve - vs);
       if (g.newlines && !val.empty() && val.back() == '\n') val.pop_back();
       const std::string ty = param_type(tools, tc.name, key);
@@ -601,7 +698,7 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
   std::vector<PartialToolCall> calls;
   size_t pos = 0;
   while ((pos = text.find("<tool_call>", pos)) != std::string::npos) {
-    const size_t end = text.find("</tool_call>", pos);
+    const size_t end = call_end(text, pos, final, g);
     const bool done = final || end != std::string::npos;
     std::string block = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
     pos = end == std::string::npos ? text.size() : end + 12;
@@ -616,17 +713,22 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
       if (!call_param(block, g, p, key, vs)) break;
       if (!done && vs >= block.size()) break;  // whether a newline follows is not known yet
       if (g.newlines && vs < block.size() && block[vs] == '\n') ++vs;
-      size_t ve = block.find(g.value_end, vs);
-      const size_t next = block.find(g.param, vs);
+      const ValueEnd v = value_end(block, vs, g);
       const std::string ty = param_type(tools, tc.name, key);
       const bool structured = ty == "array" || ty == "object";
       const std::string sep = tc.args.size() > 1 ? "," : "";
-      if (!done && ve == std::string::npos && next == std::string::npos) {
+      if (!done && v.tag == ValueEnd::OPEN) {
         // value still open: it ends at the first of these tags at the earliest, and its last newline may be the one
         // parse_tool_calls drops
         if (ty == "string" || structured) {
-          size_t lim = std::min(block.find(g.func_end, vs),
-                                hold_tags(block, vs, block.size(), {g.value_end, g.param, g.func_end}));
+          // (inside a call the value quotes every tag is text; the "</tool_call>" behind it is held until whole)
+          size_t lim = block.size();
+          if (v.from != std::string::npos)
+            lim = std::min(block.find(g.func_end, v.from),
+                           hold_tags(block, v.from, block.size(), {g.value_end, g.param, g.func_end}));
+          // (closing tags at the end: the quoted call's, or the real ones if nothing follows)
+          lim = std::min({lim, closing_tail(block, vs, true, true, g),
+                          hold_tags(block, vs, block.size(), {g.value_end})});
           if (g.newlines && lim > vs && block[lim - 1] == '\n') --lim;
           lim = utf8_end(block, vs, lim);
           if (ty == "string") tc.args += sep + Json(key).dump() + ":\"" + json_str_body(block.substr(vs, lim - vs));
@@ -634,9 +736,7 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
         }
         break;
       }
-      if (ve == std::string::npos || (next != std::string::npos && next < ve))
-        ve = next != std::string::npos ? next : block.find(g.func_end, vs);
-      if (ve == std::string::npos) ve = block.size();
+      const size_t ve = v.tag == ValueEnd::OPEN ? open_value_end(block, vs, v, g) : v.at;
       std::string val = block.substr(vs, ve - vs);
       if (g.newlines && !val.empty() && val.back() == '\n') val.pop_back();
       Json parsed;
@@ -691,7 +791,7 @@ inline size_t calls_at_end(const std::string& text, const Json& tools, bool fina
       // (held back only while it can become a tool's name: reasoning that mentions "<tool_call>" goes on streaming)
       if (ne == std::string::npos) return !final && starts_tool(tools, trim(text.substr(name)));
       if (!offers_tool(tools, trim(text.substr(name, ne - name)))) return false;
-      const size_t end = text.find(close, ne);
+      const size_t end = call_end(text, ne, final, g);
       if (end == std::string::npos) return !final;
       p = blanks(end + close.size());
       if (p == text.size() || may_become(p, open) || may_become(p, think)) return true;

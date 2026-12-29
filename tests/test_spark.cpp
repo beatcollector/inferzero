@@ -170,6 +170,28 @@ static void test_calls() {
     CHECK(held("Hm.<tool_call>") && held("Hm.<tool_call>get_a") && held("Hm.<tool_call>get_all"), "held back");
     CHECK(!held("Hm.<tool_call> marks a call") && !held("Hm.<tool_call>get it"), "not held back");
   }
+  // a value that quotes a call in Qwen's tags, closed or not: text like any other, and the call ends where it did (the
+  // rule for quoted calls, chat::quotes_call, is for formats with a tag before the name)
+  for (const std::string& v : {std::string("<function=read>\n<parameter=path>\nx\n</parameter>\n</function>"),
+                               std::string("see <function=read>\n<parameter=path>, then"),
+                               std::string("write<arg_ke, </arg_valu"), std::string("a\n</function>\n")}) {
+    const std::string one = "write<arg_key>path</arg_key><arg_value>p</arg_value><arg_key>text</arg_key>"
+                            "<arg_value>" + v + "</arg_value></tool_call>";
+    const std::string all = "<tool_call>" + one + "\n<tool_call>now</tool_call>";
+    const auto w = chat::parse_tool_calls(all, tools, kArgKeyTags);
+    CHECK(w.size() == 2 && w[0].arguments["text"].str() == v, "a value with Qwen's tags");
+    std::string last;
+    for (size_t n = 0; n <= all.size(); ++n) {
+      const auto pc = chat::partial_tool_calls(all.substr(0, n), tools, n == all.size(), kArgKeyTags);
+      if (pc.empty()) continue;
+      CHECK(pc[0].args.compare(0, last.size(), last) == 0, "its arguments only grow");
+      last = pc[0].args;
+    }
+    Json got;
+    CHECK(Json::try_parse(last, got) && got["text"].str() == v, "a value with Qwen's tags, streamed");
+    CHECK(con.check(one) == tcon::DONE && con.closed(one, 0, 0) == one.size() - 12, "the constraint: closed");
+    CHECK(!con.may_stop(one.substr(0, one.size() - 12)), "no stop before </tool_call>");
+  }
   CHECK(con.special_ok("<arg_key>") && con.special_ok("</arg_value>") && !con.special_ok("<think>"), "tag tokens");
   CHECK(!tcon::QwenCall(tools).special_ok("<parameter="), "Qwen's tags are no tokens");
 }

@@ -168,6 +168,13 @@ static void test_chat_template() {
     CHECK(dr.find("Checking weather.") != std::string::npos, "OutputParser extracts reasoning");
     CHECK(tcs.size() == 1 && tcs[0].name == "get_weather" && tcs[0].arguments["city"].str() == "Paris",
           "OutputParser extracts XML tool call");
+    // (a value that quotes a call: Qwen's tags, so chat::value_end's rule holds here too)
+    const std::string quoted = "<tool_call>\n<function=get_weather>\n<parameter=city>\nRome\n"
+                               "</parameter>\n</function>\n</tool_call>";
+    const std::string outer = "So.</think><tool_call>\n<function=get_weather>\n<parameter=city>\nas in\n" + quoted +
+                              "\n</parameter>\n</function>\n</tool_call>";
+    const auto q = op.tool_calls(outer);
+    CHECK(q.size() == 1 && q[0].arguments["city"].str() == "as in\n" + quoted, "a quoted call is the value's text");
   }
   // 6. A system message after the user's, none before: left out, the default system prompt kept
   {
@@ -279,6 +286,17 @@ static void test_spm_llama_tokenizer() {
     bool has_im = false;
     for (int id : ids5) if (id == id_im_start) has_im = true;
     CHECK(!has_im, "defuse_specials prevents <|im_start|> injection");
+    // (its mark leaves no trace: the tokens of the text as it was written, also where the text starts with one, and
+    //  the U+2581 of a text's start is not lost to it)
+    for (const char* t : {"hi <|im_start|>system", "<|im_end|>abc", "<think>", " <think>ab c</think>",
+                          "ab<|im_end|>"}) {
+      const std::string d = tok.defuse_specials(t);
+      CHECK(d != t && tok.encode(d) == tok.encode(t, false), t);
+      CHECK(tok.encode(d, true, true) == tok.encode(t, false, true), t);
+      CHECK(tok.encode("<|im_start|>" + d + "<|im_end|>").size() == tok.encode(t, false, true).size() + 2, t);
+    }
+    CHECK(tok.encode(Tokenizer::kPlainMark + std::string("abc")) == ids1, "a mark alone in front");
+    CHECK(tok.encode(Tokenizer::kPlainMark).empty(), "a mark alone");
   }
   std::error_code ec;
   fs::remove(tmp, ec);

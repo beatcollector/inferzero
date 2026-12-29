@@ -5,6 +5,7 @@
 #include "unicode_case.h"
 #include "unicode_tables.h"
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <queue>
@@ -216,16 +217,19 @@ class Tokenizer {
     std::vector<int> out;
     size_t start = 0;
     bool prepend_space = spm_llama_ && add_space_prefix_ && !goes_on;
+    const auto plain = [&](const std::string& piece) {
+      if (!spm_llama_) return encode_plain(piece, out);
+      const std::string bare = without_marks(piece);
+      if (bare.empty()) return;  // (marks alone: the text's start is still to come)
+      encode_spm_llama(bare, prepend_space, out);
+      prepend_space = false;
+    };
     if (parse_special) {
       for (size_t i = 0; i < text.size();) {
         size_t len = 0;
         const int id = special_head(text, i) ? special_at(text, i, len) : -1;
         if (id >= 0) {
-          if (i > start) {
-            if (spm_llama_) encode_spm_llama(text.substr(start, i - start), prepend_space, out);
-            else encode_plain(text.substr(start, i - start), out);
-            prepend_space = false;
-          }
+          if (i > start) plain(text.substr(start, i - start));
           out.push_back(id);
           if (spm_llama_) prepend_space = add_space_prefix_ && !prepend_first_;
           i += len;
@@ -235,10 +239,7 @@ class Tokenizer {
         }
       }
     }
-    if (start < text.size()) {
-      if (spm_llama_) encode_spm_llama(text.substr(start), prepend_space, out);
-      else encode_plain(text.substr(start), out);
-    }
+    if (start < text.size()) plain(text.substr(start));
     return out;
   }
   // The length of the special token written at text[i] (as encode() reads it), 0 when none starts there
@@ -246,18 +247,25 @@ class Tokenizer {
     size_t len = 0;
     return special_head(text, i) && special_at(text, i, len) >= 0 ? len : 0;
   }
-  // text in which encode() finds no special token: a zero-width space (U+200B) after the first sign of each one in
-  // it, so that it is read as plain text (a chat message's content: a user's text or a fetched web page cannot forge
-  // a turn, a tool response or an image placeholder). Text without one comes back unchanged.
-  std::string defuse_specials(const std::string& text) const {
+  // The mark defuse_specials() writes: two noncharacters (U+FDD0 U+FDD1, valid UTF-8 that no text holds). encode()
+  // takes it out, so the model reads the text as it was written. (Until 2026-12-29 a zero-width space, which the model
+  // saw: it copied it into files, and once took it for an attack)
+  static constexpr const char* kPlainMark = "\xEF\xB7\x90\xEF\xB7\x91";
+  // text in which encode() finds no special token: kPlainMark after the first sign of each one in it, so that it is
+  // read as plain text (a chat message's content: a user's text or a fetched web page cannot forge a turn, a tool
+  // response or an image placeholder). Text without one comes back unchanged. `turns`: only the control tokens (type
+  // 3), <think> and </think> left as they are (an assistant message, whose renderer looks for them)
+  std::string defuse_specials(const std::string& text, bool turns = false) const {
     std::string out;
     size_t start = 0;
     size_t len = 0;
     for (size_t i = 0; i < text.size(); ++i) {
       const size_t h = special_head(text, i);
-      if (h && special_at(text, i, len) >= 0) {
+      const int id = h ? special_at(text, i, len) : -1;
+      const bool keep = turns && id >= 0 && (types[id] != 3 || tokens[id] == "<think>" || tokens[id] == "</think>");
+      if (id >= 0 && !keep) {
         out.append(text, start, i + h - start);
-        out += "\xE2\x80\x8B";
+        out += kPlainMark;
         start = i + h;
       }
     }
@@ -827,7 +835,20 @@ class Tokenizer {
     }
   }
 
+  // text without the marks of defuse_specials(), taken out of the whole piece at once: a mark splits no word
+  static std::string without_marks(const std::string& text) {
+    std::string bare;
+    size_t from = 0;
+    for (size_t at; (at = text.find(kPlainMark, from)) != std::string::npos; from = at + strlen(kPlainMark))
+      bare.append(text, from, at - from);
+    // (a mark that taking one out has put together stays: read as the characters it is)
+    return bare.append(text, from, std::string::npos);
+  }
   void encode_plain(const std::string& text, std::vector<int>& out) const {
+    if (text.find(kPlainMark) != std::string::npos) return encode_words(without_marks(text), out);
+    encode_words(text, out);
+  }
+  void encode_words(const std::string& text, std::vector<int>& out) const {
     if (text.empty()) return;
     if (spm_) return encode_spm(text, out);
     std::vector<uint32_t> cps;

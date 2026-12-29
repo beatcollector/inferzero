@@ -1147,7 +1147,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  allows with 128K tokens of context (32K until 18 Oct), or at least 3/4 of it. The context took the memory
     //  before (35B: 254K tokens and a 60 % cache: generation 33 / 19 instead of 43 / 23 tok/s, with pauses for the
     //  SSD); Flash Next, whose experts are 3x the GPU share, was left at the minimum context of 4096. Context sweep
-    //  18 Oct (docs/speed-progress.md): 35B UD-IQ4_XS at 131K keeps 81 % of the experts and answers as fast as at
+    //  18 Oct: 35B UD-IQ4_XS at 131K keeps 81 % of the experts and answers as fast as at
     //  64K; Flash Next loses 2-6 % from 32K to 131K.)
     if (stream_ && opt.dry) {
       // (ARC_TP_SIM: every shard or stage on this one GPU. =0 is off, as everywhere: until 2026-12-11 it counted here)
@@ -1413,10 +1413,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       x_rows_ = T;
       if (!pp_end()) {  // (an earlier stage: its rows to the next one, no head)
         pp_save(c0, T, x_);
+        if (c0 + T < n && std::binary_search(ck_want_.begin(), ck_want_.end(), pos)) ckpt_take_local();
         if (profile) collect_profile();
         continue;
       }
       if (mtp_block_) mtp_prefill(tokens + c0, T, Mp, pos - T);
+      if (c0 + T < n && std::binary_search(ck_want_.begin(), ck_want_.end(), pos)) ckpt_take_local();
       if (!pp_no_head_ && c0 + T >= n) head(T);
       if (profile) collect_profile();
     }
@@ -1739,7 +1741,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                               opt.dflash + (opt.mtp_block ? "" : "|nomtp") + "|" +
                               std::to_string(opt.mtp_drafts) + "|" + std::to_string(max_chunk) + "|" +
                               cl_.device_id + cl_.compiler_id + cl_.compiler_env +
-                              "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
+                              "|w5" + (kernel_trim() ? "t" : "") + (server ? "p" : "") + (server && qsa ? "q" : "") +
                               (copy_on() && !has_mtp ? "|copy" : "") +
                               (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string());
       char hex[17];

@@ -29,7 +29,7 @@ namespace gemm {
 //    125 / 128 / 161, GQ 2 0; dg1 GQ 2 71 / 78 / 124, GQ 1 0 (tof06's 140T, #127: 2,592 / 2,432 bytes at GQ 4)
 //    fa_gq_linux: on Linux, where set (> 0), in place of fa_gq: 8 on the B-series (2026-12-07; Qwen4's precise mode at
 //    32K, the logits unchanged: B580 +3.4 % twice, attention -22 %; B60s +6.7 / +7.4 %; B70 attention -14 / -17 %).
-//    Windows keeps 4: a Windows B580 measured attention +34 % at gq 8 (docs/xe2-tuning.md)
+//    Windows keeps 4: a Windows B580 measured attention +34 % at gq 8 (docs/tuning.md)
 //  - fx_sgs / fx_nh: attn_fx's sub-groups a work-group at most and its q heads a sub-group where they divide the GQA
 //    ratio (32 x 2 heads: a B70's 27B 16K prompt, attention 707 ms against 965 at 4 x 6); fx_grf128: its default
 //    register file (a Max since 2026-11-24, hibagus #48: the 262K prompt 428 -> 529 tok/s); fx_pfd: the L1 prefetch's
@@ -447,6 +447,10 @@ struct GpuDefaults {
   // Xe-LPG since 2026-12-27: a Core Ultra 5 125H, Qwen3.5 4B, pp4096 992 -> 1,039 tok/s (the sums alone 1,004);
   // one sum a token, not two, since 2026-12-28: 1,031 -> 1,098
   bool h8_sums = false;  // (set in defaults_for)
+  // A kernel compiled without the other kernels of its files (src/kernel_trim.h), as ARC_KERNEL_TRIM: a quicker first
+  // start, the same calculation. The compiler may give a kernel other registers then. On for every kind since
+  // 2026-12-29: a B580, an A770 and a 245K gave the same bits, spills and launches (docs/before-after.md)
+  bool kernel_trim = true;
   // Qwen4's fast mode: the mixers' down projection of prompt chunks in one int8 pass with scales per 32 values
   // (ARC_HC_W8_ONE, engine_flashnext.h; KL-checked): on Alchemist since 2026-12-25, every XeHPG card with DPAS
   // since 2026-12-26, Xe-LPG without XMX since 2026-12-27 (set in defaults_for)

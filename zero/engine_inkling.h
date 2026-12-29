@@ -1222,6 +1222,9 @@
     cl_mem parts = ink_apart_;
     if (ink_apart_h_[0]) parts = ink_apart_h_[ink_apart_turn_], ink_apart_turn_ ^= 1;  // (ARC_INK_ATTN_DEC_PP=1)
     set_args(kk, 0, ink_q_, ink_r_, ink_s_, S.kc, S.vc, L.rel_bias, EX, NR, HH, HK, P0, W, CP, CK, NCH, parts);
+    int tn = std::max(1, std::min(ck, ext));  // (the bias table: a chunk's keys have at most this many distances)
+    CL_CHECK(clSetKernelArg(kk, 16, (size_t)G * tn * sizeof(float), nullptr));
+    set_args(kk, 17, tn);
     // (an explicit local size: the kernel's sub-groups are laid out per query head, AGENTS.md's rule)
     size_t g[2] = {(size_t)sg * G * nch, (size_t)T * HKV}, l[2] = {(size_t)sg * G, 1};
     {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
