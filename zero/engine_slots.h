@@ -816,10 +816,10 @@
     }
   }
   int batch_rows() const { return batch_rows_; }
-  // the rows of a batched verification (verify_batch), every slot's token and drafts together: at most 8, the many-row
-  // GEMV's, so each slot's rows equal its verify() alone bit for bit. Past 8 the products take the prompt tile and
-  // the answers changed with the number of conversations (two DFlash2 slots, 16 rows, until 2026-12-21; the user's
-  // rule via the Researcher: batched equals alone). Plain batched steps (forward_batch) keep batch_rows()
+  // the rows of a batched verification (verify_batch), both slots' tokens and drafts together: at most 8, the
+  // many-row GEMV's, so each slot's rows equal its verify() alone bit for bit. Past 8 the products take the prompt
+  // tile and the answers changed with the number of conversations (two DFlash2 slots, 16 rows, until 2026-12-21).
+  // Plain batched steps (forward_batch) keep batch_rows()
   int batch_verify_rows() const { return std::min(batch_rows_, 8); }
   // (tests of the error paths: the fail_after-th verification or batched pass from now throws after its layers have
   //  written their state; 0 = never. The server sets it from ARC_FAIL_PASS)
@@ -862,8 +862,8 @@
     }
   };
  public:
-  // verify() for several slots in one pass: rows[b] = {token, drafts...} of slot slots[b] (drafts from mtp_draft in
-  // that slot). Returns the logits rows of every slot one after the other; then each slot settles its own with
+  // verify() for two slots in one pass: rows[b] = {token, drafts...} of slot slots[b] (drafts from mtp_draft in that
+  // slot). Three or more chats take plain batched steps (forward_batch) instead: tools/server.cpp kDraftChats. Returns the logits rows of one slot after the other's; then each slot settles its own with
   // verify_done() (bound to it, in any order, other slots' passes may run in between). At most batch_verify_rows()
   // rows (8 or fewer keep the single-token kernels: the rows bit-identical to verify() of each slot alone).
   const std::vector<float>& verify_batch(const std::vector<int>& slots, const std::vector<std::vector<int>>& rows) {
@@ -873,7 +873,7 @@
     // (a tensor split: every shard's pass at once, as verify(); the other shards hold no MTP block, so only shard 0
     //  asks batch_verify_ok)
     TP_MIRROR_ROWS(verify_batch(slots, rows), TpMirror::kBatch, R);
-    if ((opt.tp_rank > 0 ? !batch_ok() : !batch_verify_ok()) || B < 1 || B != (int)rows.size() ||
+    if ((opt.tp_rank > 0 ? !batch_ok() : !batch_verify_ok()) || B != 2 || B != (int)rows.size() ||
         R > batch_verify_rows() || (dfl_ && R > dfl_vrows_rows_))
       throw std::runtime_error("verify_batch: not for this model or too many rows");
     std::vector<int> n(B);

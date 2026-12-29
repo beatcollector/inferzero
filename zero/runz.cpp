@@ -2448,44 +2448,43 @@ static int run_main(int argc, char** argv) {
           if (ms > 0.2 || a[n] > 0.2) printf("    %-20s alone %7.2f  batched %7.2f  (%.2fx)\n", n.c_str(), a[n], ms, a[n] > 0 ? ms / a[n] : 0.0);
       }
     }
-    // with drafts (as many as B slots' rows fit one pass; none accepted, the same work every step), where the model
-    // takes several slots' drafts in one pass (Qwen4 and Flash Next do not)
-    if (eng.batch_verify_ok())
-      for (int B = 2; B <= NS && 2 * B <= eng.batch_verify_rows(); ++B) {
-        const int nd = std::min(eng.opt.mtp_drafts, eng.batch_verify_rows() / B - 1);
-        double alt = 1e30, bat = 1e30;
-        for (int round = 0; round < 3; ++round) {
-          auto t0 = std::chrono::steady_clock::now();
-          for (int r = 0; r < reps / 2; ++r)
-            for (int b = 0; b < B; ++b) {  // each slot alone, in turn
-              eng.bind(b);
-              eng.verify(toks[b], eng.mtp_draft(toks[b], nd));
-              eng.verify_done(0);
-            }
-          alt = std::min(alt, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
-          t0 = std::chrono::steady_clock::now();
-          for (int r = 0; r < reps / 2; ++r) {  // the drafts of every slot, one verification pass, each settled
-            std::vector<int> sl;
-            std::vector<std::vector<int>> rows;
-            for (int b = 0; b < B; ++b) {
-              eng.bind(b);
-              std::vector<int> row{toks[b]};
-              for (int d : eng.mtp_draft(toks[b], nd)) row.push_back(d);
-              sl.push_back(b);
-              rows.push_back(row);
-            }
-            eng.verify_batch(sl, rows);
-            for (int b = 0; b < B; ++b) {
-              eng.bind(b);
-              eng.verify_done(0);
-            }
+    // two slots with drafts (as many as fit one pass; none accepted, the same work every step), where the model takes
+    // two slots' drafts in one pass (Qwen4 and Flash Next do not)
+    if (const int B = 2; eng.batch_verify_ok() && NS >= B && 2 * B <= eng.batch_verify_rows()) {
+      const int nd = std::min(eng.opt.mtp_drafts, eng.batch_verify_rows() / B - 1);
+      double alt = 1e30, bat = 1e30;
+      for (int round = 0; round < 3; ++round) {
+        auto t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < reps / 2; ++r)
+          for (int b = 0; b < B; ++b) {  // each slot alone, in turn
+            eng.bind(b);
+            eng.verify(toks[b], eng.mtp_draft(toks[b], nd));
+            eng.verify_done(0);
           }
-          bat = std::min(bat, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
+        alt = std::min(alt, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
+        t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < reps / 2; ++r) {  // the drafts of every slot, one verification pass, each settled
+          std::vector<int> sl;
+          std::vector<std::vector<int>> rows;
+          for (int b = 0; b < B; ++b) {
+            eng.bind(b);
+            std::vector<int> row{toks[b]};
+            for (int d : eng.mtp_draft(toks[b], nd)) row.push_back(d);
+            sl.push_back(b);
+            rows.push_back(row);
+          }
+          eng.verify_batch(sl, rows);
+          for (int b = 0; b < B; ++b) {
+            eng.bind(b);
+            eng.verify_done(0);
+          }
         }
-        eng.bind(0);
-        printf("B %d with %d drafts each: %.1f ms per step of every slot in turn, %.1f ms batched: %.2fx\n", B, nd, alt, bat,
-               alt / bat);
+        bat = std::min(bat, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
       }
+      eng.bind(0);
+      printf("B %d with %d drafts each: %.1f ms per step of every slot in turn, %.1f ms batched: %.2fx\n", B, nd, alt, bat,
+             alt / bat);
+    }
     return tops_same ? 0 : 1;  // (another token than the slot alone: a failure; rounding in the logits is only said)
   }
   if (sample_check) {

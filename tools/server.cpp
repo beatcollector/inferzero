@@ -897,9 +897,10 @@ class Server {
   }
   // ---- batched generation steps (--slots, Qwen models on inferzero: QUEUE 20.4). A request at a generation step
   // (its next token, with drafts or without) while other requests are generating waits for one of them to reach its
-  // own step: that one runs both in one engine pass (Engine::forward_batch / verify_batch: every slot drafts in its
-  // own state, one pass verifies all rows) and hands back the rows; each request then samples and settles its drafts
-  // as before. The weights are read once for both: 27B two slots 1.45x (drafts) / 1.8x (none) the tokens per second.
+  // own step: that one runs them all in one engine pass (Engine::forward_batch; two slots that draft, verify_batch:
+  // each drafts in its own state, one pass verifies both) and hands back the rows; each request then samples and
+  // settles its drafts as before. The weights are read once for both: 27B two slots 1.45x (drafts) / 1.8x (none) the
+  // tokens per second.
   // (The 1.45x was two DFlash2 slots in one 16-row pass; since 2026-12-21 a drafted pass holds at most 8 rows,
   //  batch_verify_rows, so they verify in turn and each equals its answer alone)
   struct GenStep {
@@ -1003,8 +1004,8 @@ class Server {
     }
     std::vector<int> sl;
     for (GenStep* g : st) sl.push_back(g->slot);
-    if (st[0]->max_drafts > 0) {
-      const int nd = eng_.batch_verify_rows() / (int)st.size() - 1;  // (the rows of every slot within one pass)
+    if (st[0]->max_drafts > 0) {  // (two slots)
+      const int nd = eng_.batch_verify_rows() / 2 - 1;  // (the rows of both within one pass)
       std::vector<std::vector<int>> rows;
       for (GenStep* g : st) {
         eng_.bind(g->slot);
@@ -1050,11 +1051,10 @@ class Server {
       gen_cv_.notify_all();
     }
     // (every generating request in one pass: a step that finds others waiting leads only when all of them are there, or
-    //  as many as answer as they would alone, 8 rows. It waits for the rest up to ARC_BATCH_WAIT_MS, 0 = not at all:
-    //  then each pass took the first two only, and six conversations ran no faster than two)
+    //  as many as answer as they would alone, 8 rows. It waits for the rest up to ARC_BATCH_WAIT_MS, at least 1)
     // (drafted steps do not wait: a pass of two, 8 rows, writes no more than two passes in turn on a B580 or an A770,
     //  and with the wait an A770 wrote up to a quarter less, 2026-12-27)
-    static const int plain_ms = getenv("ARC_BATCH_WAIT_MS") ? std::max(0, atoi(getenv("ARC_BATCH_WAIT_MS"))) : 20;
+    static const int plain_ms = getenv("ARC_BATCH_WAIT_MS") ? std::max(1, atoi(getenv("ARC_BATCH_WAIT_MS"))) : 20;
     const int wait_ms = me.max_drafts > 0 ? 0 : plain_ms;
     const size_t full = (size_t)std::clamp(eng_.batch_rows(), 1, 8);
     bool late = wait_ms == 0;
@@ -1064,19 +1064,15 @@ class Server {
       if (!gen_wait_.empty() && (late || missing <= 0 || gen_wait_.size() + 1 >= full)) {
         // lead: this step and the waiting ones of the same kind that fit one pass
         std::vector<GenStep*> st{&me};
-        // (drafted steps: only slots whose token and drafts all fit batch_verify_rows() together, each keeping its own
-        //  drafts; the others run alone. Two DFlash2 slots (1 + 7 rows each) verify in turn since 2026-12-21, MTP
-        //  slots of 1 + 3 still two to a pass)
-        const size_t most = me.max_drafts > 0 ? (size_t)eng_.batch_verify_rows() / 2 : (size_t)eng_.batch_rows();
-        int vrows = 1 + me.max_drafts;
+        // (a drafted step takes one partner, kDraftChats, and only when both slots' tokens and drafts fit
+        //  batch_verify_rows() together, each keeping its own drafts: two MTP slots of 1 + 3 rows do, two DFlash2
+        //  slots of 1 + 7 verify in turn)
+        const bool drafts = me.max_drafts > 0;
+        const size_t most = drafts ? (size_t)kDraftChats : (size_t)eng_.batch_rows();
         for (GenStep* g : gen_wait_) {
-          const bool fits = me.max_drafts == 0 || vrows + 1 + g->max_drafts <= eng_.batch_verify_rows();
-          if ((g->max_drafts > 0) == (me.max_drafts > 0) && st.size() < most && fits) {
-            st.push_back(g);
-            if (me.max_drafts > 0) vrows += 1 + g->max_drafts;
-          } else {
-            g->alone = true;
-          }
+          const bool fits = !drafts || 2 + me.max_drafts + g->max_drafts <= eng_.batch_verify_rows();
+          if ((g->max_drafts > 0) == drafts && st.size() < most && fits) st.push_back(g);
+          else g->alone = true;
         }
         gen_wait_.clear();
         run_steps(st);
