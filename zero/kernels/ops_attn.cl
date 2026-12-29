@@ -1627,6 +1627,7 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
       for (int t0 = r0; t0 < r1; t0 += 16) {
         const int key = t0 + lane;
         const bool valid = key < r1 && QSA_KEEP(qrow, pos, key);
+        if (sub_group_all(!valid)) continue;  // (no key of the tile selected: not read; lact-lab's form, #317)
         const size_t row0 = ((size_t)g * ring + t0 % ring) * HD;
         float s[HS];
 #pragma unroll
