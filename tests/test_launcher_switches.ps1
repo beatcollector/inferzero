@@ -18,7 +18,9 @@ foreach ($l in $lines[1..($lines.Count - 1)]) {
   if ($f.Count -ne 7) { $bad.Add("case '$l': $($f.Count) fields, not 7"); continue }
   $ch = @{}
   foreach ($c in (Split-Dash $f[4])) { $p = $c -split '=', 2; $ch[$p[0]] = $p[1] }
-  $st = @{ words = @(Split-Dash $f[0]); pc = @(Split-Dash $f[1]); gpus = [int]$f[2]; drafting = $f[3] -eq "1"; choice = $ch }
+  $md = "$($ch['mode'])"; $ch.Remove("mode")  # (mode=fast among the choices: the start's mode)
+  $st = @{ mode = $md; words = @(Split-Dash $f[0]); pc = @(Split-Dash $f[1]); gpus = [int]$f[2]
+    drafting = $f[3] -eq "1"; choice = $ch }
   $o = Get-SwRow $cat $f[5]
   if (-not $o) { $bad.Add("case '$l': no option $($f[5])"); continue }
   $got = Get-SwReason $cat $o $st
@@ -55,7 +57,8 @@ foreach ($c in @(
     @("B60 + B70 + 27B", @{ pc = @("b-series", "multi-gpu"); os = "windows"; short = "27b"; discrete = 2; notfit = $false }, ""),
     @("B60 + A770 + 27B", @{ pc = @("alchemist", "b-series", "multi-gpu"); os = "windows"; short = "27b"; discrete = 2; notfit = $false }, ""),
     @("B580 + 27B not fitting", @{ pc = @("b-series"); os = "windows"; short = "27b"; discrete = 1; notfit = $true }, "notfit-nomtp"),
-    @("2 x B60 + Gemma 12B", @{ pc = @("b-series", "multi-gpu", "multi-same"); os = "windows"; short = "g12"; discrete = 2; notfit = $false }, ""))) {
+    @("2 x B60 + Glimmer", @{ pc = @("b-series", "multi-gpu", "multi-same"); os = "windows"
+        short = "glimmer"; discrete = 2; notfit = $false }, ""))) {
   $got = (@(Get-BestSetups $best $c[1]) | ForEach-Object { $_.id }) -join ","
   if ($got -ne $c[2]) { $bad.Add("best-setups for $($c[0]): '$got', expected '$($c[2])'") }
 }

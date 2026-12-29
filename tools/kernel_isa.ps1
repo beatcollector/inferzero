@@ -6,7 +6,7 @@
 # The PowerShell port of the former kernel_isa.py (2026-11-21, the user: no Python in the repository); the same
 # summary. Windows PowerShell 5.1 or 7.
 #   powershell -File tools\kernel_isa.ps1 FILE.cl KERNEL -Options "BUILD OPTIONS" [-Device mtl] [-OutDir out_dir] [-Loops]
-# (-Loops: each loop's body counted too, the biggest first, with its instructions a DPAS / DP4a: docs/xe2-tuning.md 16)
+# (-Loops: each loop's body counted too, the biggest first, with its instructions a DPAS / DP4a: docs/tuning.md 9)
 # (-Options named: build options start with a dash, which PowerShell would otherwise take for a parameter)
 # The .asm is kept in out_dir (default: a new folder in %TEMP%) for reading. $env:OCLOC: ocloc's path if not the one
 # below. ocloc carries its own compiler version, which can differ slightly from the one in the graphics driver.
@@ -76,7 +76,27 @@ foreach ($n in $notes) { "  ocloc: " + $n.Trim() }
 # (scratch: the older families' "scratch block" messages, and Xe2's (bmg, lnl, ptl): an LSC load / store through the
 #  scratch surface, "load.ugm.d32x32t.a32.ss[a0.2][A-0x10000]", which never says "scratch". Before 2026-12-04 only the
 #  first was counted, so every Xe2 spill read 0: attn_fx with the Windows driver's compiler, 130 loads and 28 stores)
+# (the split DPAS, dpasw, needs its fused EU pair: with require_disable_eufusion in the kernel's .ze_info each sub-group
+#  gets its own four activation rows twice, wrong results; tools/kernel_isa.sh says when the compiler sets it)
+$dpasw = Count-Of '\bdpasw'
+$noPair = $false
+$info = Get-ChildItem -LiteralPath $dis -Force | Where-Object { $_.Name -like "*ze_info*" } | Select-Object -First 1
+if ($info) {
+  $in = $false
+  foreach ($l in [IO.File]::ReadAllLines($info.FullName, (New-Object Text.UTF8Encoding $false))) {
+    if ($l -match '- name:\s+(\S+)') { $in = $matches[1] -eq $Kernel }
+    if ($in -and $l -match 'require_disable_eufusion:\s*true') { $noPair = $true }
+  }
+}
+if ($dpasw) {
+  $pair = if (-not $info) { "not read" } elseif ($noPair) { "off" } else { "on" }
+  "  dpasw {0} | EU fusion {1}" -f $dpasw, $pair
+}
 "  asm: $asm"
+if ($dpasw -and $noPair) {
+  "  ERROR: a split DPAS with EU fusion off (require_disable_eufusion): wrong results"
+  exit 1
+}
 if ($Loops) {
   # each loop (a branch back to an earlier label) with its body's counts, the biggest first: what one iteration costs
   $all = [IO.File]::ReadAllLines($asm, (New-Object Text.UTF8Encoding $false))

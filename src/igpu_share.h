@@ -54,6 +54,14 @@ inline uint64_t cache_room(uint64_t ram_total, uint64_t avail_load, uint64_t ava
   return avail_now > need ? avail_now - need : 1;
 }
 
+// The bytes an expert cache may still take of what Windows lets this process keep on the GPU (budget, the WDDM budget
+// read now): the budget less what the engine holds (held: its own count or Windows', the larger), what is still to come
+// beside the cache and the driver's part (beside). Negative: that much is held past it. An iGPU's budget is no fixed
+// number: it falls as the RAM fills, so it is read again once the cache is filled (Engine::cache_to_budget).
+inline int64_t budget_room(uint64_t budget, uint64_t held, uint64_t beside) {
+  return (int64_t)budget - (int64_t)held - (int64_t)beside;
+}
+
 // What an integrated GPU's share v counts as: at most the total-based cap, and with use_avail (Linux, where the
 // driver offers nearly all the RAM and other programs' use is not counted) at most the available-based cap too.
 // Windows' share is about half the RAM and pageable, so it stays out of what else is open (use_avail false).

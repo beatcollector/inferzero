@@ -15,7 +15,7 @@
 #                              bit for bit, two sources and the weight forms, bench/hc_up1_check.cpp;
 #                              make_tiny_nemochonk: a small random NemoChonk of any weight types, for its checks;
 #                              make_tiny_nemotron: the same for Nemotron-H MoE;
-#                              make_tiny_gemma4: a small random Gemma 4, tools/make_tiny_gemma4.cpp;
+#                              make_tiny_deepseek41: a small random DeepSeek-V4.1, tools/make_tiny_deepseek41.cpp;
 #                              make_tiny_flashnext: a small random Flash Next, tools/make_tiny_flashnext.cpp;
 #                              asr_testz, transcribez: Qwen3-ASR and Whisper on a recording, zero/;
 #                              ref_whisper: Whisper on the CPU in f32, what the engine is compared with)
@@ -33,10 +33,11 @@ declare -A SRC=([runz]=zero/runz.cpp [serverz]=zero/serverz.cpp [mgpu_probe]=zer
                 [gguf_dump]=tools/gguf_dump.cpp [replay_probe]=bench/replay_probe.cpp [gemm_check]=tools/gemm_check.cpp
                 [membw_probe]=bench/membw_probe.cpp [clinfo]=tools/clinfo.cpp [gemv_grid]=bench/gemv_grid.cpp
                 [task_gen]=bench/task_gen.cpp [task_run]=bench/task_run.cpp [order_probe]=bench/order_probe.cpp
-                [pp_kit]=bench/pp_kit.cpp [vision_testz]=zero/vision_testz.cpp [hc_up1_check]=bench/hc_up1_check.cpp
+                [pp_kit]=bench/pp_kit.cpp [gemv_bench]=bench/gemv_bench.cpp [vision_testz]=zero/vision_testz.cpp
+                 [hc_up1_check]=bench/hc_up1_check.cpp
                 [make_tiny_nemochonk]=tools/make_tiny_nemochonk.cpp
                 [make_tiny_nemotron]=tools/make_tiny_nemotron.cpp
-                [make_tiny_gemma4]=tools/make_tiny_gemma4.cpp
+                [make_tiny_deepseek41]=tools/make_tiny_deepseek41.cpp
                 [make_tiny_flashnext]=tools/make_tiny_flashnext.cpp [coop_probe]=bench/coop_probe.cpp
                 [asr_testz]=zero/asr_testz.cpp [transcribez]=zero/transcribez.cpp
                 [ref_whisper]=tools/ref_whisper.cpp
@@ -68,6 +69,12 @@ elif [ -r /proc/cpuinfo ] && ! { grep -qw avx2 /proc/cpuinfo && grep -qw fma /pr
   echo "build.sh: this CPU has no AVX2 / FMA: built for it alone (-march=native), not for other machines"
 fi
 FLAGS=(-std=c++20 -O2 "${ARCH[@]}" -fopenmp -rdynamic -include src/cpu_check.h -include src/log.h -I third_party -pthread)
+# (the sum of the kernel files these programs belong to: their start warns where it reads others, src/kernels_sum.h)
+if [ -f scripts/kernels-sum.sh ]; then
+  . scripts/kernels-sum.sh
+  sum=$(kernels_sum zero/kernels)
+  [ -z "$sum" ] || FLAGS+=("-DINFERZERO_KERNELS=k$sum")
+fi
 # (-ldl: dlopen lives in libdl before glibc 2.34, e.g. Debian 11 / RHEL 8; harmless on newer systems)
 LIBS=(-ldl)
 # (a package's bin/PREBUILT.txt names its release; a build here is no longer that release)

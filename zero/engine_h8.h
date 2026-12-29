@@ -1,11 +1,11 @@
 // H8 prompt GEMMs (QUEUE 31.12; zero/kernels/h8.cl, gemm.cl QTYPE 110): a part of class Engine (zero/engine.h),
-// included inside the class body like zero/xe2/engine_xe2.h, not a header of its own.
+// included inside the class body like zero/gemm/switches.h, not a header of its own.
 //
 // The text model's prompt GEMMs with weights and activations rotated by a Walsh-Hadamard transform in blocks of up to
 // 1024 values along K, both rounded to int8 with one scale per 256-superblock: the GEMM is then pure int8 dot
 // products, one float multiply-add per superblock (DP4a on the iGPU, int8 DPAS with -DXMX on Xe2 cards; the same
 // kernel and launch as the W8 GEMM). Accuracy simulated against f32 (tools/ref_forward REF_HAD, per-row scales, so
-// coarser than these per-256 ones): Qwen3.8 27B KL 0.00057 (the engine's own level), Gemma 4 E4B 0.00198.
+// coarser than these per-256 ones): Qwen3.8 27B KL 0.00057 (the engine's own level).
 //
 // The weights come from the W8 / Q8_0 forms the engine already makes (decode_w8 just in time, or resident), converted
 // in place once per decode (h8_weights); their H8 superblock scales go to a header buffer of their own (a resident
@@ -18,10 +18,11 @@
 // (h8_col_, N floats) and each token's scale in the rotation's one pass (h8_asc_[token]), the rotations in registers,
 // and a GEMM's dot products over the whole of K are one integer sum. See h8_float for the activations' source.
 //
-// Off unless ARC_H8=1 until it is measured; never with ARC_NPU (shared weight buffers); never with a two-pass model (q2mm_: Gemma 4 26B / 12B, Qwen3 ASR's text
-// model), never for a mixture of experts' expert GEMMs (their own kernels) or the vision / audio encoders (only the
-// text model's named matrix roles). On a split model each shard rotates in blocks dividing its own K: the rotation is
-// per matrix input, so the shards' parts still sum to the product. ARC_H8_HB=256 / 512: smaller blocks (tests).
+// Off unless ARC_H8=1 until it is measured; never with ARC_NPU (shared weight buffers); never with a two-pass model
+// (q2mm_: Qwen3 ASR's text model), never for a mixture of experts' expert GEMMs (their own kernels) or the vision /
+// audio encoders (only the text model's named matrix roles). On a split model each shard rotates in blocks dividing its
+// own K: the rotation is per matrix input, so the shards' parts still sum to the product. ARC_H8_HB=256 / 512: smaller
+// blocks (tests).
 
   bool h8_ = false;
   // (mxw8: zero/kernels/moe_xw8.cl, ARC_MOE_XW8; one: moe_one.cl, ARC_MOE_ONE; f32x: f32_x.cl, ARC_F32_XMX)
@@ -29,7 +30,7 @@
   cl_mem h8_aq_ = nullptr, h8_asc_ = nullptr;   // (one GEMM input rotated: int8 [M][K], per-256 scales [K / 256][M])
   cl_mem stage_hh_[kRoles] = {};                // (the H8 scales of the weight staged per role)
   bool stage_h8_[kRoles] = {};                  // (the staged weight is in its rotated H8 form, not W8: the 140T preset mixes both)
-  int stage_packed_[kRoles] = {};               // (that H8 form in gemm_xw8's packed order, ARC_GEMM_XW_PACK: engine_xw.h; 1, or
+  int stage_packed_[kRoles] = {};               // (that H8 form in gemm_xw8's packed order, ARC_GEMM_XW_PACK; 1, or
                                                 //  ARC_GEMM_XW_WGL's block of groups G > 1)
   size_t stage_hh_bytes_[kRoles] = {};
   std::map<const GpuWeight*, cl_mem> h8_res_;   // (a resident weight converted in place: its H8 scales)
@@ -56,11 +57,11 @@
   cl_mem h8_aq2_ = nullptr, h8_asc2_ = nullptr;  // (ARC_H8_Q2: the residual plane, as h8_aq_ / h8_asc_)
   size_t h8_aq_bytes_ = 0;
   cl_mem h8_aq_un_ = nullptr;  // (ARC_GEMM_XW_WGL: an input in the block order copied back to the packed one, for a GEMM
-                               //  the big tile does not take; made the first time one needs it, engine_xw.h xw_unwgl)
+                               //  the big tile does not take; made the first time one needs it, h8_wide.h xw_unwgl)
   // ARC_H8_W2=1 (opt-in, with ARC_H8_DENSE=1 in the precise mode): the weights in two int8 planes too. The rotated
   // weight's rounding, 8 bits a value at one scale a column, is most of that mode's KL; its residual is a second plane
   // made in the same decode, and a third GEMM adds activations x residual (residual x residual is left out)
-  // ARC_H8_W2=2: the same three products in one launch on XMX (engine_xw.h xw_w2_matmul)
+  // ARC_H8_W2=2: the same three products in one launch on XMX (h8_wide.h xw_w2_matmul)
   // Unset: =2 in Qwen4's precise mode where the kind has it (GpuDefaults::precise_one)
   int h8_w2_env() const {
     static const int v = getenv("ARC_H8_W2") ? std::max(0, atoi(getenv("ARC_H8_W2"))) : -1;
@@ -103,19 +104,38 @@
   // H8R rotates a Qwen model's activations as they are before their first rounding: quant_store16 keeps a float copy
   // after the int8 rows of aq_, in the four kernels of build_kernels (rmsnorm_quant, swiglu_quant, gated_norm_quant,
   // attn_gate_quant; not the encoders', whose aq is a buffer of their own). Their int8 rows stay for the GEMMs H8 does
-  // not cover and the generation path. Gemma and Flash Next have quantization kernels of their own and rotate the
+  // not cover and the generation path. Flash Next has quantization kernels of its own and rotates the
   // int8 form. ARC_H8_INT=1: the int8 form here too.
   std::string h8f_defs_;
   size_t h8f_off_ = 0;
+  // ARC_H8_ROWS=1 / 0, else the kind's (gemm::GpuDefaults::h8_rows): 0 writes only the rows a product reads. A pass of
+  // at most 8 rows quantizes without the float copy (h8_takes: H8 starts at 9 rows), and in a prompt chunk the fused
+  // norms (rmsnorm_h8r, gated_norm_h8r, attn_gate_h8r) leave the unrotated int8 rows, their scales and sums unwritten
+  // where every product that reads the input takes the rotated ones (-DH8N_NOROWS)
+  bool h8_rows_env() const {
+    static const int e = getenv("ARC_H8_ROWS") ? atoi(getenv("ARC_H8_ROWS")) : -1;
+    return e >= 0 ? e != 0 : gemm_defaults().h8_rows;
+  }
+  std::string h8f_few_defs() const { return h8_rows_env() ? h8f_defs_ : std::string(); }
+  // ARC_NORM_ONE=1 / 0, else the kind's (gemm::GpuDefaults::norm_one): the norms of a pass of 1-8 rows send all their
+  // reads before the first is used (rmsnorm_quant -DNQ_K), and an output norm (Hparams::post_norms) runs in one launch
+  // with the input norm after it (post_norm_add_quant), or over two work-groups where none follows (post_norm_add_few).
+  // The same sums in the same order: bit for bit
+  bool norm_one() const {
+    static const int e = getenv("ARC_NORM_ONE") ? atoi(getenv("ARC_NORM_ONE")) : -1;
+    return (e >= 0 ? e != 0 : gemm_defaults().norm_one) && outch_ < 0 && hp.n_embd % 256 == 0;
+  }
+  // the kernel for a pass's rows: few's where it runs wide (wide_rows)
+  cl_kernel few_rows(cl_kernel few, cl_kernel chunk, int T) const { return wide_rows(T) ? few : chunk; }
   bool h8_float() const {
     static const bool i8 = getenv("ARC_H8_INT") && atoi(getenv("ARC_H8_INT")) != 0;
-    return h8_row() && !i8 && !hp.hc && !hp.gemma && !h8p_;  // (h8p_: from the int8 rows, Inkling's too)
+    return h8_row() && !i8 && !hp.hc && !h8p_;  // (h8p_: from the int8 rows, Inkling's too)
   }
   // (q2_init has run: q2mm_ known)
   void h8_init() {
     // (never with the NPU: its shares copy a weight (N.gate = L.gate) over the same buffers, so the in-place conversion
     //  ran twice on the shared rows, and the NPU read its own rows as W8 after they had become H8; kernel audit 2026-11-03)
-    // (p140_: the Arc 140T preset; h8_auto_: the default on discrete cards for Qwen dense models; zero/xe2/engine_xe2.h)
+    // (p140_: the Arc 140T preset; h8_auto_: the default on discrete cards for Qwen dense models; zero/gemm/switches.h)
     h8_ = (h8_env() || p140_ || h8_auto_ || h8_dp4a_ || h8p_) && (!q2mm_ || h8p_) && h8_model_ok() && !npu_wanted();
     if (h8_ && h8_float()) {
       h8f_off_ = (size_t)max_chunk * aq_max_k();
@@ -123,7 +143,7 @@
     }
     if (h8_env() && (q2mm_ || !h8_model_ok()) && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is not for %s: its prompt GEMMs stay as they are\n",
-                    q2mm_ ? "a two-pass model" : "Gemma 4 or Qwen3 dense");
+                    q2mm_ ? "a two-pass model" : "Qwen3 dense");
     if (h8_env() && !q2mm_ && h8_model_ok() && npu_wanted() && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is off with ARC_NPU (both convert the same weights)\n");
     // (H8 is this GPU's default, and the NPU turns it off: a B390's 27B 4K prompt 628 tok/s alone, 194-330 with the
@@ -131,8 +151,7 @@
     if (!h8_env() && (p140_ || h8_auto_) && !q2mm_ && npu_wanted() && !opt.dry && first_for_device("h8_npu"))
       zlog::eprintf("inferzero: the NPU turns off H8, this GPU's prompt path: the GPU alone is likely faster "
                     "(an Arc B390's 27B 4K prompt 628 tok/s alone, at most 330 with the NPU)\n");
-    // (once per kind of GPU: a split model's shards each init, one kind; a layer split of unlike cards says it for each.
-    //  bench/gemm_sweep.ps1 reads this line)
+    // (once per kind of GPU: a split model's shards each init, one kind; a layer split of unlike cards each)
     if (h8_ && !h8p_ && !opt.dry && first_for_device("h8_on"))  // (h8p_: h8p_init's line)
       zlog::eprintf("inferzero: H8 on for the prompt GEMMs (Hadamard-rotated int8, one scale per %s)\n",
                     h8_row() ? "column and token" : "256 values");
@@ -283,7 +302,7 @@
   // ARC_H8_REUSE=0 rotates before each GEMM as before.
   int h8_share_ = 0, h8_last_M_ = -1, h8_last_K_ = -1, h8_last_a32_ = -1;
   cl_mem h8_last_aq_ = nullptr;  // (the input it was rotated from: a two-pass model swaps aq_)
-  // (a Data Center GPU Max: off by default, see xehpc_on in zero/xe2/engine_xe2.h)
+  // (a Data Center GPU Max: off by default, see xehpc_on in zero/gemm/switches.h)
   bool h8_reuse_env() const {
     static const char* e = getenv("ARC_H8_REUSE");
     return e ? atoi(e) != 0 : !xehpc_on();
@@ -319,7 +338,7 @@
   // f32 on 480 tokens 0.00117 (max 0.029, top token 470 / 480) with H8, 0.00057 (473 / 480) without: both far inside
   // 0.015, and generation never runs H8. (The first threshold, 1,024, came from cold one-shot runs and made 256-1,023
   // tokens 1.4-1.8x slower: release .05.) Discrete cards and ARC_H8=1 as before; iGPUs without XMX (the 125H): every
-  // chunk for the Qwen3.5 4B / 9B-type models since 2026-11-26 (h8_dp4a_, zero/xe2/engine_xe2.h), else never.
+  // chunk for the Qwen3.5 4B / 9B-type models since 2026-11-26 (h8_dp4a_, zero/gemm/switches.h), else never.
   // (Weights resident in W8 always take H8 (h8_takes): h8_prepare rotates a resident copy in place the first time, so
   //  the plain GEMM would then read rotated weights with unrotated activations, wrong logits on a short chunk after a
   //  long one. Self audit 2026-11-20, A1; the 140T preset's resident form keeps its copy unrotated instead, p140_res_)
@@ -358,7 +377,7 @@
   //  2,890 -> 2,972 tok/s, h8_act 88.4 -> 60.3 ms and the norm 69.7 -> 60.0, hashes equal (joshdev-de, issue #27,
   //  7368768); the B60's no gain of 11-14 was before the 128-register default. Other iGPUs off, Xe-LPG as
   //  below; =0 off, =1 on)
-  // (Xe-LPG with H8 (h8_dp4a_, zero/xe2/engine_xe2.h), 2026-11-26: on for rotation blocks of up to 512 (hb, from the
+  // (Xe-LPG with H8 (h8_dp4a_, zero/gemm/switches.h), 2026-11-26: on for rotation blocks of up to 512 (hb, from the
   //  norm's row length), the form that does not spill there. The laptop's 4B (2,560-wide rows: HB 512), 4K prompt,
   //  two alternated rounds: h8_act + the norm 297-305 -> 244-249 ms, tok/s within noise (883-914 -> 887-919), logits
   //  bit-identical. ocloc 26.40 mtl: HB 512 0 scratch messages, HB 1024 (the 9B's 4,096-wide rows) 42: that form
@@ -371,7 +390,7 @@
   //  H8N_FORM; the same words and scales bit for bit. For the drivers' spill counts on Alchemist and the 140T, where
   //  the default form spills 1.3-1.5 KB under Linux (#117) and the laptop cannot tell: their spill scans pick one.
   //  =0: form 0 everywhere, Xe-LPG's blocks of 1,024 included)
-  // (since 2026-12-04 the default per GPU kind: zero/xe2/engine_xe2.h xe2_h8n_form2, form 2 on the kinds with 8-lane
+  // (since 2026-12-04 the default per GPU kind: zero/gemm/switches.h xe2_h8n_form2, form 2 on the kinds with 8-lane
   //  sub-groups, where form 0 spills)
   std::string h8n_form_defs(int hb) const {
     static const int f = getenv("ARC_H8N_FORM") ? atoi(getenv("ARC_H8N_FORM")) : -1;
@@ -385,7 +404,9 @@
   }
   // rmsnorm_quant for the input of `next` (the first GEMM of the open H8Share scope that reads it); rmsnorm_quant as
   // before where the fused form does not apply
+  // (all_h8: next and every other product that reads these rows take H8, ARC_H8_ROWS)
   void rmsnorm_h8(cl_mem x, int row_off, cl_mem w, int K, int Mp, int T, int act32, const GpuWeight& next,
+                  bool all_h8 = false,
                   const std::source_location plan_loc = std::source_location::current()) {
     const PlanFrom plan_from(this, plan_loc);  // (ARC_GEMM_PLAN=1: the model file's line, zero/gemm_plan.h)
     XwRole xr(this, next.role);  // (the input in the order of the GEMM that reads it)
@@ -401,7 +422,8 @@
     //  GEMMs read the packed order, can take the fused norm; before, ARC_H8_NORM fell back to rmsnorm_quant there)
     cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" +
                                     std::to_string(hb) + " -DH8N_K=" + std::to_string(K) +
-                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) + h8n_form_defs(hb),
+                                    (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) +
+                                    h8n_form_defs(hb) + (all_h8 && !h8_rows_env() ? " -DH8N_NOROWS" : ""),
                          "rmsnorm_h8r");
     float eps = hp.eps;
     int wh = 0, KK = K, MM = Mp, TT = T, a32 = act32;
@@ -418,10 +440,11 @@
   // Where it applies: H8R with the f32 copy, one GEMM taking it, a whole row in a work-group (the same limits as
   // rmsnorm_h8); the caller holds an H8Share around the kernel and the GEMM
   // (on by default on discrete 8-lane cards, Alchemist, since 2026-11-23: skipzx-lab's A770, #45, h8_act 101 -> 75 ms, the 27B
-  //  4K +0.7 %; =0 off, =1 on elsewhere)
+  //  4K +0.7 %; on the B-series since 2026-12-25: a B580, the 27B 4K 2,145 -> 2,198 tok/s; on the iGPUs with XMX
+  //  by architecture since 2026-12-26; =0 off, =1 on elsewhere)
   bool h8_out_env() const {
     static const int e = getenv("ARC_H8_OUT") ? atoi(getenv("ARC_H8_OUT")) : -1;
-    return e > 0 || (e < 0 && cl_.sg8 && !zrt::integrated());
+    return e > 0 || (e < 0 && gemm_defaults().h8_out);
   }
   bool h8_out_ok(const GpuWeight& next, int K, int Mp, int T) const {
     const int hb = h8_block(K);
@@ -435,10 +458,13 @@
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     return kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" + std::to_string(h8_block(K)) +
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
-                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) + extra, name);
+                             xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) +
+                             (h8_rows_env() ? "" : " -DH8N_NOROWS") + extra, name);
   }
+  // (a sub-group a rotation block, h8n_rotate: with 16 whatever the row, those past its blocks rotated the last again)
   void h8_out_run(const char* name, cl_kernel k, int K, int Mp) {
-    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    const size_t wg = (size_t)16 * (K / h8_block(K));
+    size_t gws[2] = {wg, (size_t)Mp}, lws[2] = {wg, 1};
     run(name, k, 2, gws, lws);
     h8_pre_live_ = true, h8_pre_M_ = Mp, h8_pre_K_ = K;
   }
@@ -458,7 +484,9 @@
   void h8_e2e_check() {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     static const bool off = getenv("ARC_H8_E2E") && atoi(getenv("ARC_H8_E2E")) == 0;
-    if (off || !h8_ || opt.dry || opt.no_weights || layers_.empty() || hp.moe || hp.hc || hp.gemma || hp.ds41 || hp.inkling || !hp.n_embd) return;
+    if (off || !h8_ || opt.dry || opt.no_weights || layers_.empty() || hp.moe || hp.hc ||
+        hp.ds41 || hp.inkling || !hp.n_embd)
+      return;
     Layer& L = layers_[0];
     const GpuWeight* w = L.qkv.N ? &L.qkv : L.wq.N ? &L.wq : nullptr;
     const int Mp = std::min(max_chunk, 256) / 32 * 32, E = hp.n_embd;
@@ -543,7 +571,7 @@
     const int hb = h8_block(K);
     int a32 = act32 ? 1 : 0, M = Mp, KK = K;
     if (h8_row()) {
-      // (gemm_xw8's packed order where it will read them, ARC_GEMM_XW_PACK: engine_xw.h xw_pack_a)
+      // (gemm_xw8's packed order where it will read them, ARC_GEMM_XW_PACK: h8_wide.h xw_pack_a)
       cl_kernel k = h8r_kernel(hb, 0, "h8r_act", (h8_fsrc_ ? std::string(" -DH8F=0") : h8f_defs_) +
                                                      (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) +
                                                      (h8_q2() ? h8_w2_fix() ? " -DQ2 -DQ2_FIX" : " -DQ2" : "") +
@@ -627,7 +655,7 @@
   }
   // the split-K pieces of an H8 GEMM: 17 or 34 superblocks each for rows longer than 8192 (ARC_GEMM_SPLIT), one with the
   // fused SwiGLU (silu(gate) * (u1 + u2) is not silu(gate) * u1 + u2). Each piece is rounded on its own before it is
-  // added to C, so the pieces decide the result's bits: gemm_xw (zero/xe2/engine_xw.h) takes them from here too.
+  // added to C, so the pieces decide the result's bits: gemm_xw (h8_wide.h) takes them from here too.
   // Discrete cards: 34 superblocks since 2026-11-15 (2 pieces of the 27B's FFN down, K = 17,408, not 4): a Pro B70's
   // 4K prompt +3.1-3.2 % in three interleaved rounds (2,244 -> 2,315 tok/s, gemm_down 253 -> 214 ms), KL against the
   // plain path 0.00145 -> 0.00152 (max 0.039 -> 0.052), top token 97.55 -> 98.14 % (joshdev-de, issue #27). iGPUs: 17 as
@@ -672,7 +700,7 @@
   }
   void h8_matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int a, bool act32) {
     const uint64_t act0 = h8_act_calls_;  // (h8_input_check below)
-    XwRole xr(this, w.role);  // (the big tile's work-groups and input order by role, ARC_GEMM_XW_SLM_WG_GU: engine_xw.h)
+    XwRole xr(this, w.role);  // (the big tile's work-groups and input order by role, ARC_GEMM_XW_SLM_WG_GU: h8_wide.h)
     // (H8R: a split's whole dot product is one int32 sum, |sum| <= 127 * 127 * K: past 133,000 values per split it
     //  could overflow. The models' K is 17-22K today and split-K cuts it further; a refusal, not a wrong answer)
     if (h8_row()) {
@@ -682,7 +710,7 @@
                                  " pieces: over 133,000 values a piece, an int32 sum could overflow (ARC_GEMM_SPLIT: more pieces)");
     }
     cl_mem wq = nullptr, hh = nullptr;
-    // (gemm_xw8's packed operand order where it takes this GEMM, ARC_GEMM_XW_PACK: engine_xw.h)
+    // (gemm_xw8's packed operand order where it takes this GEMM, ARC_GEMM_XW_PACK: h8_wide.h)
     const bool pw = xw_pack_w(w, Mp);
     // (ARC_GEMM_XW_WGL: the weight in the big tile's block order where it takes the GEMM, pack bit 8; the input in
     //  it, bit 4, is the same for every GEMM of this M and K, so a GEMM the big tile does not take gets a copy in the
@@ -694,14 +722,15 @@
       wq = stage_r_[w.role], hh = from(stage_r_[w.role], (size_t)w.N * w.K);
     }
     int pack = (xw_pack_a(Mp, w.K) ? 1 : 0) | (pw ? 2 : 0) | (order > 1 ? 8 : 0);
-    if ((pack & 8) && xw_bg_on()) pack |= 16;  // (ARC_GEMM_XW_BG: B from global memory, engine_xw.h)
+    if ((pack & 8) && xw_bg_on()) pack |= 16;  // (ARC_GEMM_XW_BG: B from global memory, h8_wide.h)
     h8_act(Mp, w.K, act32);
     h8_input_check(act0, name);
     XwUnwgl un(this, xw_wgl_a(Mp, w.K) > 1 && wb <= 1 ? Mp : 0, w.K);
     if (xw_wgl_a(Mp, w.K) > 1 && wb > 1) pack |= 4;
     // (the 140T preset: 32 tokens, 2 column groups, 128 registers on XMX for H8R, p140_g128)
     const bool pt = p140_take(w, Mp) && !h8_env();
-    // (xw_: wider XMX tiles, the same results, by default in the 140T preset and with h8_auto_ (discrete cards), elsewhere ARC_GEMM_XW=1; zero/xe2/engine_xw.h. On 8-lane GPUs the 140T preset's
+    // (xw_: wider XMX tiles, the same results, by default in the 140T preset and with h8_auto_ (discrete cards),
+    //  elsewhere ARC_GEMM_XW=1; h8_wide.h. On 8-lane GPUs the 140T preset's
     //  chunks (pt) too: gemm_xw8 instead of gemm_x8. A shape it does not take: below)
     if (xw_ && (cl_.sg8 || !pt) && xw_matmul(name, wq, hh, Mp, w.N, w.K, C, ldc, c_off, a, pack)) return;
     if (pack) throw std::logic_error(std::string("gemm ") + name + ": packed operands for a shape gemm_xw8 did not take");

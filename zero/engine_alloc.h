@@ -10,8 +10,8 @@
     const int big_w = std::max({hp.conv_dim(), 2 * ff_a, ldq,
                                 hp.mamba2 ? mamba_p() : 0, hp.one_mixer ? hp.n_ff_shexp : 0});
     x_ = buf(M * hp.hce() * 4);
-    aq_ = buf(M * maxK * (q2mm_ ? 2 : 1) + h8f_off_ * 4);  // (h8f_off_: ARC_H8_FLOAT's float copy, zero/engine_h8.h)
-    x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/xe2/engine_xe2.h)
+    aq_ = buf(M * maxK * (q2mm_ ? 2 : 1) + h8f_off_ * 4);  // (h8f_off_: H8R's float copy, zero/engine_h8.h)
+    x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/gemm/switches.h)
     h8_reserve(M, maxK);   // (the H8 GEMM's rotated activations and staged scales, ARC_H8=1: zero/engine_h8.h)
     if (hp.hc_lin) hco_ = buf(M * hp.n_embd * 4);
     if ((hp.hc_lin || hp.one_mixer) && hp.moe) {
@@ -45,6 +45,7 @@
       if (hp.qsa_ln) qsa_hw_ = buf(M * (size_t)hp.qsa_heads * 4);
       qsa_sc_ = buf((size_t)256 * qsa_blocks(ctx) * 4 + 64);
       qsa_mask_ = buf(M * (size_t)qsa_mask_words(ctx) * 4 + 64);
+      if (qsa_par_from() > 0) qsa_ph_ = buf((size_t)8 * 5 * 256 * 4);
       if (attn_plan().qsl) qsa_tl_ = buf((size_t)8 * qsa_tls(ctx) * 4);
       // (verification tails backup, see qsa_spec_save: QSA 27B, and a Flash Next / Qwen4 stage without its PLE
       //  layer when drafting, whose tails hc_bak_ does not hold because the PLE layer sits on another stage)
@@ -118,11 +119,7 @@
     if (frows_) qf_ = buf(M * nh_a * hp.head_dim * 4);  // (the f32 queries of attn_fa_g)
     qsc_ = buf(M * nh_a * (hp.head_dim / 64) * 4);  // q scales per 64-dim block
     if (hp.streams() && !opt.attn_int8) fa_part_ = buf((size_t)8 * nh_a * 64 * (hp.head_dim + 2) * 4);
-    if (hp.swa_rings) {  // (RoPE tables per layer type: sliding / global)
-      rope_tab_[0] = buf(M * (hp.hd_swa / 2) * 8);
-      rope_tab_[1] = buf(M * (hp.hd_full / 2) * 8);
-    }
-    if (hp.qwen3) rope_tab_[1] = buf(M * (hp.head_dim / 2) * 8);  // (Qwen3 dense: attn_prep_g with the table)
+    if (hp.qwen3) rope_tab_ = buf(M * (hp.head_dim / 2) * 8);  // (Qwen3 dense: attn_prep_g with the table)
     // decode key-split partials: up to 4 rows x splits (small splits only while splits * sub-groups < 512)
     apart_ = hp.ds41 ? buf(64) : buf((size_t)4 * std::max(ctx / 256 + 1, 512) * nh_a * (hp.head_dim + 2) * 4);
     // rows of a speculative verification pass or a batched pass over the slots
@@ -177,11 +174,6 @@
       msh_ = buf(hp.inkling || hp.n_embd_exp > 0 ? 64 : M * hp.n_embd * 4);  // (and latent experts': into lat_)
       // (whole rows of n_embd: a tensor split sums it as such, tp_moe_combine_latent)
       if (hp.n_embd_exp > 0) lat_ = buf((M * hp.n_embd_exp + hp.n_embd - 1) / hp.n_embd * hp.n_embd * 4);
-      if (hp.gemma) {  // (Gemma 4 experts: msh_ stays zero; the dense FFN's normed output; the experts' sum)
-        fill(msh_, M * hp.n_embd * 4);
-        gmlp_ = buf(M * hp.n_embd * 4);
-        gmoe_ = buf(M * hp.n_embd * 4);
-      }
       mtstart_ = buf((NE + 1) * 4);
       // (moe_rg's XMX form in tiles of 32 / 64 slots, ARC_MOE_RG_TM: their own tile list from moe_scan -DTM2; only then,
       //  (1 + 3 x (S / 32 + NE)) x 4 bytes: ~6 KiB at 16K slots)
@@ -218,19 +210,6 @@
         const std::string line = moe_per_tile_line();
         if (!line.empty() && first_for_device(("moe_per_tile " + line).c_str())) zlog::eprintf("%s", line.c_str());
       }
-    }
-    if (hp.n_ple) {
-      const size_t np = (size_t)hp.n_ple * hp.n_layer;
-      ple_ = buf(M * np * 4);
-      ple_tok_ = buf(M * np * 4);
-      ple_g_ = buf(M * hp.n_ple * 4);
-      ple_host_.resize(M * np);
-    }
-    if (gemma_mtp_) {
-      d_x_ = buf((size_t)16 * d_E_ * 4);
-      d_cat_ = buf((size_t)2 * hp.n_embd * 4);
-      d_h_ = buf((size_t)hp.n_embd * 4);
-      fill(d_x_, (size_t)16 * d_E_ * 4);
     }
     if (dfl_) dfl_buffers();
     if (has_mtp) {
@@ -292,7 +271,7 @@
   // it either way): the logits stay the same bit for bit. MoE splits (their combine sums) and Flash Next's PLE stay
   // as they were.
   bool lm_resident_tp() const {
-    if (opt.tp_size <= 1 || !w8_resident || stream_ || hp.moe || hp.n_ple || hp.ds41) return false;
+    if (opt.tp_size <= 1 || !w8_resident || stream_ || hp.moe || hp.ds41) return false;
     static const bool on = (getenv("ARC_TP_OVERLAP") && atoi(getenv("ARC_TP_OVERLAP")) != 0) ||
                            (getenv("ARC_TP_LM") && atoi(getenv("ARC_TP_LM")) != 0);
     return on;

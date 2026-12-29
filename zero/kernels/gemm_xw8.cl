@@ -1,11 +1,11 @@
 // The H8R prompt GEMM on 8-lane XMX (Arrow Lake H's Arc 140T, Alchemist-kind DPAS) with a wider tile and coalesced
-// loads (QUEUE 33.4b; zero/xe2/engine_xw.h, ARC_GEMM_XW=1 on a GPU with 8-lane sub-groups): C[M][ldc] (+)= A * W^T at
+// loads (QUEUE 33.4b; h8_wide.h, ARC_GEMM_XW=1 on a GPU with 8-lane sub-groups): C[M][ldc] (+)= A * W^T at
 // column offset c_off, for gemm.cl's H8R layout (QTYPE 111: int8 weights with one scale per column, int8
 // activations with one scale per token, a split's dot product one integer sum).
 //
 // gemm_x8.cl (the 140T's XMX GEMM) reads gemm.cl's 16-lane weight layout with 8 lanes one word a lane at a time: 16
 // reads of 32 bytes per column half and 64 values, and each activation row in two 32-byte reads; ocloc arl-h counts
-// ~110 instructions and ~13 sends per DPAS (docs/xe2-tuning.md section 12). Here:
+// ~110 instructions and ~13 sends per DPAS (docs/tuning.md section 9). Here:
 //   - a 16-column group's 64 values of a chunk in 4 block reads of 8 words: lane l gets word w of column l (half 0)
 //     in component 2k and of column 8 + l (half 1) in 2k + 1, as the layout interleaves them every 16 words;
 //   - an activation row's 64 bytes of a chunk in one 2-word block read (values 0..31, 32..63);
@@ -14,7 +14,7 @@
 // The same values reach the same DPAS operands as in gemm_x8 (A: component r = row r's word, lane l = values 4l..4l+3
 // of the 32; B: lane n = column n, component w = its values 4w..4w+3), the integer sums are exact, and the epilogue is
 // gemm_x8's (token scale * column scale) * (float)sum with the same accumulate modes: bit for bit gemm.cl's DP4a
-// results (checked at start, engine_xw.h xw_check). -DXW_EMU: DPAS as the DP4a dot products the extension's text
+// results (checked at start, h8_wide.h xw_check). -DXW_EMU: DPAS as the DP4a dot products the extension's text
 // gives (tests on a GPU without XMX).
 // Grid: (8 * (N / (16 * XW_NC)) * rows, WGY), local (8 * WGX, WGY), rows = M / (XW_TM * WGY); the row-group sweep of
 // gemm.cl.
@@ -82,7 +82,7 @@
 // a layer of the 27B at 4K) are neither stored nor read back. Only with XW_SLM, XW_PTR and XW_EPI2 (the Alchemist big
 // tile): its local-memory copy takes each column group from the gate's or the up's rows; the DPAS are the plain
 // tile's; the epilogue computes the gate value as the gate GEMM stores it and then the up GEMM's fused SwiGLU: bit for
-// bit the two launches (checked at start, engine_xw.h xw_gu_check8)
+// bit the two launches (checked at start, h8_wide.h xw_gu_check8)
 #ifdef XW_GU
 #if !defined(XW_SLM) || !defined(XW_PTR) || !defined(XW_EPI2) || (XW_NC != 2 && XW_NC != 4)
 #error "XW_GU on 8 lanes: with XW_SLM, XW_PTR and XW_EPI2, XW_NC 2 or 4"
@@ -112,7 +112,11 @@
 #error "XS_DPASW: the big tile (XW_SLM), an even XW_WGX"
 #endif
 #ifndef XW_EMU
+#ifdef cl_intel_subgroup_split_matrix_multiply_accumulate
 #pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#else  // (the Arc 140T: the driver does not list it, ocloc 26.40 builds it for arl-h once declared, 2026-12-26)
+int8 __attribute__((overloadable)) intel_sub_group_i8_i8_split_matrix_mad_k32(int4 a, int8 b, int8 acc);
+#endif
 #endif
 #endif
 #ifdef XW_EMU
@@ -137,7 +141,7 @@ inline int8 xw8_mad(int8 a, int8 b, int8 c) {
 #endif
 
 #ifdef XW_W2
-// -DXW_W2 (ARC_H8_W2=2 on 8 lanes, zero/xe2/engine_xw.h xw_w2_run8): the three products of the two-plane H8 GEMM in one
+// -DXW_W2 (ARC_H8_W2=2 on 8 lanes, h8_wide.h xw_w2_run8): the three products of the two-plane H8 GEMM in one
 // launch, as gemm_xw.cl's XW_W2 on 16 lanes: the activations (aq, asc) x the weights (wq, wh), the activations'
 // residual (aq2) x the weights, and the activations x the weights' residual (wq2). Both residuals are in 1/254 of
 // their value's step (h8.cl -DQ2_FIX, rot_pack_res), so their two products have one scale and share one sum: two sets
@@ -357,7 +361,7 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
 // memory reads a DPAS halve (64 B instead of 128) and the rest goes through the load path. ocloc dg2-g10: the K loop
 // 184 -> 169 instructions for its 33 DPAS, 37 -> 19 local-memory messages, no spill. The same words: bit for bit.
 // With the work-group order of B (XS_WGLB); with XW_GU the gate's and the up's rows each from their own matrix.
-// The engine: ARC_GEMM_XW_BG=1 (engine_xw.h)
+// The engine: ARC_GEMM_XW_BG=1 (h8_wide.h)
 #if !defined(XS_WGLB) && !defined(XS_WGL)
 #error "XS_BG: with XS_WGLB"
 #endif
@@ -440,22 +444,10 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
       XS_WR(xs[b][v / XS_U] + (v % XS_U) * 64, st[i]);                                        \
     }                                                                                         \
   }
-#ifdef XS_SCALAR  // (the local reads and writes a word a lane: for a driver without cl_intel_subgroup_local_block_io)
-#define XS_RD(p) as_int8((uint8)((p)[lane], (p)[8 + lane], (p)[16 + lane], (p)[24 + lane], (p)[32 + lane], \
-                                 (p)[40 + lane], (p)[48 + lane], (p)[56 + lane]))
-#define XS_WR(p, x)                                                                                         \
-  {                                                                                                         \
-    __local uint* d_ = (p) + lane;                                                                          \
-    const uint8 v_ = as_uint8(x);                                                                           \
-    d_[0] = v_.s0, d_[8] = v_.s1, d_[16] = v_.s2, d_[24] = v_.s3, d_[32] = v_.s4, d_[40] = v_.s5;           \
-    d_[48] = v_.s6, d_[56] = v_.s7;                                                                         \
-  }
-#else  // (one block message each: component w of lane l = word 8 w + l, as the global block reads)
 #define XS_RD(p) as_int8(intel_sub_group_block_read8((__local const uint*)(p)))
 #define XS_WR(p, x) intel_sub_group_block_write8((__local uint*)(p), as_uint8(x))
-#endif
 #ifdef XW_PTR
-  // -DXW_PTR (ARC_GEMM_XW_PTR, 2026-11-21, opt-in; the kernel-loop audit, docs/xe2-tuning.md 16): the copy's
+  // -DXW_PTR (ARC_GEMM_XW_PTR, 2026-11-21, opt-in; the kernel-loop audit, docs/tuning.md 9): the copy's
   // addresses set once. ocloc dg2-g10 counted the big tile's loop at 410 instructions for 33 DPAS, most of them
   // XS_SRC's 64-bit address rebuilt from the chunk index for every unit, and the units' `v < XS_U * XS_CPS` tests in
   // branches. Here each of this sub-group's units gets its source at the first stage, its step a stage (A's chunks 128
@@ -544,9 +536,7 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
   for (int ch = ch0; ch < ch1; ch += XS_CPS) {  // (a stage of XS_CPS chunks)
     const int cur = ((ch - ch0) / XS_CPS) & 1;
     const bool more = ch + XS_CPS < ch1;
-#ifndef XS_LATE
     if (more) { XS_LOAD(ch + XS_CPS) }
-#endif
     XS_WAITB();  // (XS_SPLIT: this stage's stores, and the other buffer's reads, done)
 #pragma unroll
     for (int j = 0; j < XS_CPS; ++j) {  // (the stage's chunks in order: the same sums as one chunk a stage)
@@ -605,11 +595,6 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
 #endif
       }
     }
-#ifdef XS_LATE
-    // (-DXS_LATE, 2026-11-22: the next stage read after this one's DPAS, not before them, so its staging registers
-    //  are not held through them: the 32 x 48 tile's sums take 192. The same words to the same places)
-    if (more) { XS_LOAD(ch + XS_CPS) }
-#endif
     if (more) { XS_STORE(cur ^ 1) }
     XS_STAGE_END();
   }
@@ -927,17 +912,11 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
   }
   // (store and add share one loop with the add under its per-value condition, as in the plain epilogue: a loop for
   //  the add alone let -cl-mad-enable fuse the product into it, and split-K sums differed by an ulp (the 125H's
-  //  xw_peak --emu, 23,285 of 65,536 values; FP_CONTRACT OFF does not stop it). XW_EPI2_FMA: that fused form, to
-  //  compare)
+  //  xw_peak --emu, 23,285 of 65,536 values; FP_CONTRACT OFF does not stop it))
 #define EPI_GEN_LOAD \
   if (accumulate == 1) o = EPI_RD(cp);
-#ifdef XW_EPI2_FMA
-#define EPI_GEN_OP \
-  if (accumulate == 1) v = fma(as * dc[h], (float)is[r], as_float(ow[h]));
-#else
 #define EPI_GEN_OP \
   if (accumulate == 1) v += as_float(ow[h]);
-#endif
   if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
     EPI_ROWS(EPI_SWI)
   } else {

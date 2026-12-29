@@ -223,7 +223,7 @@ struct XCache {
   // (the context of the GPU it was made for, the stage's own on a layer split over two drivers: Dev::zctx in
   //  zero/clrt.h; what it allocates there, it frees there)
   ze_context_handle_t zc = zrt::C();
-  zrt::Dev* dev_ = &zrt::D();  // (that GPU, for a call from another thread: zero_failed_reads)
+  zrt::Dev* dev_ = &zrt::D();  // (that GPU, for a call from another thread: tier_idle_step, zero_failed_reads)
   ExpertStore st;
   int NE = 0, NL = 0;
   // the experts this cache holds: [lo_, hi_) (multi-GPU MoE: a shard's own, zero/mgpu/engine_tp_shard.h; all
@@ -453,23 +453,78 @@ struct XCache {
     hits += used;
   }
   bool in_shrink_ = false;  // (shrink's own copies out of memory: imm() -> flush -> the hook -> not again)
-  bool shrink() {
-    const zrt::WhyDefault why_("expert cache: shrink");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
-    if (in_shrink_) return false;
-    struct Guard { bool& b; explicit Guard(bool& x) : b(x) { b = true; } ~Guard() { b = false; } } guard(in_shrink_);
+  struct ShrinkGuard {
+    bool& b;
+    explicit ShrinkGuard(bool& x) : b(x) { b = true; }
+    ~ShrinkGuard() { b = false; }
+  };
+  // nothing of the cache's own still runs or waits (before a piece is freed: shrink, drop_piece)
+  void settle_all() {
     // (called from a kernel launch that ran out of memory: a failed prefetch's experts are dropped by join(), its
     // error is not thrown from here; the layer's ensure() reads them again and reports a lasting read error itself)
     all_in_ok = false;
     try { join(); } catch (const std::exception&) {}
     // (self audit 2026-11-20 A3: background fills finished and committed first: one still copying into the piece
-    //  freed below wrote freed memory, and its commit later set a slot past the shortened arrays)
+    //  freed after this wrote freed memory, and its commit later set a slot past the shortened arrays)
     fill_drain();
     wait_ens(0);
     wait_ens(1);
     zrt::sync();
     // (keep xh_held_ pinned across shrink(): oom_hook retries the active layer's kernel, which still reads host-RAM
     //  records from xaddr; shrink() only frees a VRAM pool chunk outside those addresses until ensure() / comp_reset())
-    settle_imm();  // (complement mode: the demotions out of the slots given back below have run; nothing waits now)
+    settle_imm();  // (complement mode: the demotions out of the slots given back have run; nothing waits now)
+  }
+  // frees a piece already out of its pool (bytes: with its 64 KB past the slots), and points the table entries into it
+  // at a valid slot, as set_cache leaves them
+  void free_piece(char* base, uint64_t bytes) {
+    zrt::mem_free(zc, base);
+    zrt::D().device_bytes -= bytes;
+    cache_bytes -= bytes - 65536;
+    shrunk_bytes += bytes;
+    const Pool* big = &pools[0];
+    for (auto& Q : pools) if (Q.rec > big->rec) big = &Q;
+    xaddr_def_ = (uint64_t)big->addr[0];
+    const uint64_t lo = (uint64_t)base, hi = lo + bytes;
+    for (size_t i = 0; i < (size_t)(NL + 1) * NE; ++i)
+      if (xaddr[i] >= lo && xaddr[i] < hi) xaddr[i] = xaddr_def_;
+  }
+  // Gives piece c of pool p back, wherever it lies in the pool (shrink takes the last one): the experts in it leave
+  // the cache, the slots after it move down by its slots and keep their addresses and their order of use. Only between
+  // passes (the load's placement check, engine_stream.h). False: the pool would be left with less than one layer's
+  // experts, nothing freed.
+  bool drop_piece(size_t p, size_t c) {
+    Pool& P = pools[p];
+    const int per = (int)std::max<uint64_t>(1, (1ull << 30) / P.rec);
+    const int s0 = (int)c * per;
+    if (in_shrink_ || c >= P.chunks.size() || s0 >= P.n) return false;
+    const int k = std::min(per, P.n - s0);
+    if (P.n - k < std::max(1, nloc())) return false;
+    ShrinkGuard guard(in_shrink_);
+    settle_all();
+    std::vector<int> ord;  // (the list from its head, by the new slot numbers, without the piece's)
+    for (int t = P.head; t >= 0; t = P.next[t])
+      if (t < s0 || t >= s0 + k) ord.push_back(t < s0 ? t : t - k);
+    for (int s = s0; s < P.n; ++s)
+      if (P.key[s] >= 0) where[P.key[s]] = s < s0 + k ? -1 : s - k;
+    P.addr.erase(P.addr.begin() + s0, P.addr.begin() + s0 + k);
+    P.key.erase(P.key.begin() + s0, P.key.begin() + s0 + k);
+    P.used -= std::min(std::max(P.used - s0, 0), k);
+    P.n -= k;
+    P.prev.assign(P.n, -1);
+    P.next.assign(P.n, -1);
+    P.head = P.tail = -1;
+    for (int t : ord) push_back(P, t);
+    char* base = (char*)P.chunks[c];
+    P.chunks.erase(P.chunks.begin() + c);
+    free_piece(base, (uint64_t)k * P.rec + 65536);
+    return true;
+  }
+  // (budget: called to keep within what Windows allows, not by a launch that failed: the caller says so itself)
+  bool shrink(bool budget = false) {
+    const zrt::WhyDefault why_("expert cache: shrink");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
+    if (in_shrink_) return false;
+    ShrinkGuard guard(in_shrink_);
+    settle_all();
     Pool* P = nullptr;
     for (auto& Q : pools) {
       const int per = (int)std::max<uint64_t>(1, (1ull << 30) / Q.rec);
@@ -521,18 +576,10 @@ struct XCache {
     P->prev.resize(s0);
     P->next.resize(s0);
     P->chunks.pop_back();
-    zrt::mem_free(zc, base);
-    zrt::D().device_bytes -= bytes;
-    cache_bytes -= bytes - 65536;
-    shrunk_bytes += bytes;
-    // table entries into the freed piece: to a valid slot (as set_cache leaves them)
-    const Pool* big = &pools[0];
-    for (auto& Q : pools) if (Q.rec > big->rec) big = &Q;
-    const uint64_t lo = (uint64_t)base, hi = lo + bytes;
-    for (size_t i = 0; i < (size_t)(NL + 1) * NE; ++i)
-      if (xaddr[i] >= lo && xaddr[i] < hi) xaddr[i] = (uint64_t)big->addr[0];
-    LOG_ERR("inferzero: the GPU ran out of memory (other programs use the shared GPU memory too): expert "
-                    "cache reduced by %.2f GiB to %.2f GiB\n", bytes / 1073741824.0, cache_bytes / 1073741824.0);
+    free_piece(base, bytes);
+    if (!budget)
+      LOG_ERR("inferzero: the GPU ran out of memory (other programs use the shared GPU memory too): expert "
+              "cache reduced by %.2f GiB to %.2f GiB\n", bytes / 1073741824.0, cache_bytes / 1073741824.0);
     return true;
   }
 
@@ -982,6 +1029,64 @@ struct XCache {
     return on;
   }
   uint64_t tier_floor = 4ull << 30;
+  // A RAM tier that holds every expert (not complement mode): the cache's fill at load puts only its own experts there,
+  // and the first prompt read the others from the SSD (2026-12-25, an A770, Qwen4: 2.4 of the 5.4 s to its first
+  // token). The server reads them while no request runs (Server::fill_tier_idle), one call here a step of ~32 MiB:
+  // false when there is nothing left to do. A failed read leaves its experts to the normal path. ARC_XTIER_FILL=0: off
+  struct IdleFill {
+    std::vector<int> keys;  // (by layer, then expert: the file's order)
+    size_t at = 0, n = 0;
+    double bytes = 0, longest = 0;  // (longest: ms of one step, the most a request waits for it)
+    bool listed = false, done = false;
+  } idle_fill;
+  bool tier_idle_step() {
+    IdleFill& f = idle_fill;
+    if (f.done) return false;
+    if (!f.listed) {
+      f.listed = true;
+      const uint64_t share = NE > 0 ? (uint64_t)((double)st.file_bytes * nloc() / NE) : st.file_bytes;
+      if (tier_fill_on() && !comp() && st.ram_capacity() > 0 && st.ram_capacity() >= share)
+        for (int l = 0; l < NL; ++l)
+          for (int e = lo_; pool_of[l] >= 0 && e < hi_; ++e)
+            if (where[(size_t)l * NE + e] < 0 && !st.ram_src(l, e)) f.keys.push_back(l * NE + e);
+    }
+    const char* why = nullptr;
+    std::vector<std::pair<int, int>> part;
+    uint64_t b = 0;
+    for (; f.at < f.keys.size() && b < (32ull << 20); ++f.at) {
+      const int l = f.keys[f.at] / NE, e = f.keys[f.at] % NE;
+      if (st.ram_src(l, e)) continue;  // (a request read it meanwhile)
+      part.push_back({l, e}), b += st.layers[l].rec;
+    }
+    // (a step may start a new piece of 1 GiB: the RAM left free first, as warm_tier)
+    if (!part.empty() && plat::ram_available_gpu() < tier_floor + (1ull << 30)) {
+      why = "; stopped to leave the system's RAM free";
+    } else if (!part.empty()) {
+      zrt::Dev* const was = std::exchange(zrt::cur, dev_);  // (the tier's guard reads this GPU's budget)
+      size_t got = 0;
+      const auto t0 = std::chrono::steady_clock::now();
+      try {
+        got = st.tier_add(part);
+      } catch (const std::exception& ex) {
+        LOG_WRN("filling the RAM tier: %s; the experts left are read when a request needs them\n", ex.what());
+        why = "; stopped at a failed read";
+      }
+      zrt::cur = was;
+      f.longest = std::max(
+          f.longest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+      for (size_t i = 0; i < got; ++i) f.bytes += (double)st.layers[part[i].first].rec;
+      f.n += got;
+      if (!why && got < part.size()) why = "; stopped because no more pinned memory could be allocated";
+    }
+    if (!why && f.at < f.keys.size()) return true;
+    f.done = true;
+    if (!f.keys.empty())
+      zlog::eprintf("inferzero: RAM tier filled from the SSD while idle: %.2f GB, %zu of the %zu experts the GPU's "
+                    "cache did not hold, the longest step %.0f ms%s (ARC_XTIER_FILL=0: off)\n",
+                    f.bytes / 1e9, f.n, f.keys.size(), f.longest, why ? why : "");
+    std::vector<int>().swap(f.keys);
+    return false;
+  }
   void warm_tier(const std::vector<std::vector<int>>& want) {
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<uint8_t> have((size_t)NL * NE, 0);

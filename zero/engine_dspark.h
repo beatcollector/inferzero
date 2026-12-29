@@ -507,7 +507,7 @@
   // y[N] = W x[K], W f32 (ink_mm_f32_sg: one sub-group an output)
   void dsp_mv(const char* name, cl_mem W, cl_mem x, cl_mem y, int N, int K) {
     linear_f32(name, [&] {
-      cl_kernel k = ink_k("ink_mm_f32_sg");
+      cl_kernel k = ink_k("ink_mm_f32_sg", ink_f32_defs());
       int NN = N, KK = K, T = 1;
       set_args(k, 0, W, x, y, NN, KK, T);
       size_t g = ((size_t)N * 16 + 63) / 64 * 64, l = 64;
@@ -562,8 +562,8 @@
       linear("dsp_gate", L.gate, 16, dsp_gu_, 2 * F, 0, 0, true);
       linear("dsp_up", L.up, 16, dsp_gu_, 2 * F, F, 0, true);
       {
-        int FF = F, MM = 16, TT = B, a32 = 1, fused = 0, gelu = 0;
-        set_args(k_swiglu_, 0, dsp_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused, gelu);
+        int FF = F, MM = 16, TT = B, a32 = 1, fused = 0;
+        set_args(k_swiglu_, 0, dsp_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused);
         run_rows_quant("dsp_swiglu", F, B, 16);
       }
       linear("dsp_down", L.down, 16, dsp_t_, E, 0, 0, true);

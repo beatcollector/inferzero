@@ -136,7 +136,12 @@
 #define TP 8
 #endif
 #elif defined(W8)
+#if defined(FOUR_SEQ)  // (ARC_MOE_FOUR_SEQ, the DP4a expert tile of four scales a 64: one part of 16 values after the
+                       //  other, so a token has one live sum, not 4, and 16 tokens fit without spills)
+#define TP 16
+#else
 #define TP (SC32 && TM >= 16 ? 16 : 8)  // 27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills)
+#endif
 #else
 #define TP 1  // native types: Q8_0 is already scheduled well, the K types spill with TP > 1
 #endif
@@ -226,7 +231,7 @@ inline uint sub32_bytes(uint q) { return ((q | 0x80808080u) - 0x20202020u) ^ 0x8
 #define WRD4(p) vload4(0, p)
 #define WRD8(p) vload8(0, p)
 #define WS 1
-#elif defined(cl_intel_subgroup_local_block_io) && !defined(W8I_SCALAR)
+#elif defined(cl_intel_subgroup_local_block_io)
 #define WRD(p) intel_sub_group_block_read(p)
 #define WRD2(p) intel_sub_group_block_read2(p)
 #define WRD4(p) intel_sub_group_block_read4(p)
@@ -303,8 +308,9 @@ inline float gemm_situ(float g, float u) {
 #error "TILE_2D / TILE_FSC: the XMX expert tile of layouts 100 / 101"
 #endif
 // (-DTILE_RD64 also for the native Q8_0 form (QTYPE 8, Inkling's per-32 experts), whose load is the same; 2026-12-18)
-#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) && (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0))
-#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8"
+#if defined(TILE_RD64) && !(defined(MOE_TILES) && defined(XMX) &&                                               \
+                            (QTYPE == 100 || QTYPE == 101 || QTYPE == Q8_0 || QTYPE == Q8_16))
+#error "TILE_RD64: the XMX expert tile of layouts 100 / 101 / 8 / 9"
 #endif
 // (-DTILE_AHEAD, 2026-12-19, ARC_MOE_TILE_AHEAD: with TILE_RD64, the next step's 8 activation rows read before this
 //  step's DPAS and its scales, across the chunks j and the slot halves mg and into the next superblock (its first
@@ -496,6 +502,11 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
   for (int v = 0; v < TM / 8; ++v) xacc[v] = (int8)(0);
 #elif defined(H8R)
+  // (-DH8R_RUN: every DP4a adds to the token's one sum, over the whole of K: no zeroing and no add a 64-value chunk.
+  //  The same int32 total: no partial sum passes 127 * 127 * K, 364 million at K = 22,528 (the models' longest rows are
+  //  17-22K) of int32's 2,147 million, and the host refuses a piece over 133,000 values, engine_h8.h
+  //  h8_matmul1. One sum, not one for each 32-value half, since 2026-12-28: half the sums' registers, no spill on
+  //  Xe-LPG, and still 13-19 instructions between two DP4a of one sum, as the 16 tokens take turns)
   int isum[TM];
 #pragma unroll
   for (int m = 0; m < TM; ++m) isum[m] = 0;
@@ -616,6 +627,9 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
 
+#if defined(H8R) && defined(H8R_RD2)
+    uint2 aw2[TM];
+#endif
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
 #ifdef W8I_TG
@@ -626,13 +640,9 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       // ---- decode this 64-element chunk into 16 int8x4 words: lo = elements 0..31, hi = 32..63
       uint lo[8], hi[8];
 #if defined(W8) || F32S
-#ifdef DBG_NOWLOAD
-      const uint8 r0 = (uint8)(s * 7 + j) ^ (uint8)(get_sub_group_local_id()), r1 = r0 * 3u;
-#else
       const uint8 r0 = WRD8(dp), r1 = WRD8(dp + 8 * WS);
-#endif
 #if defined(WPF) && defined(XMX)
-      // (ARC_GEMM_WPF=n, zero/xe2/engine_xe2.h: the weights n 64-value chunks ahead into the cache, within this column
+      // (ARC_GEMM_WPF=n, zero/gemm/switches.h: the weights n 64-value chunks ahead into the cache, within this column
       //  group's own superblocks [.., s_end); the loads above unchanged, so the results too)
       if (s * 4 + j + WPF < s_end * 4) {
         intel_sub_group_block_prefetch_ui8(dp + WPF * DPJ * SG);
@@ -827,18 +837,35 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       }
 #else
       uint aw[TP];
+#if defined(H8R) && defined(H8R_RD2)
+      // (-DH8R_RD2: a token's activations of two 64-value chunks in one read, kept for the second one)
+#pragma unroll
+      for (int p = 0; p < TP; ++p) {
+        if (!(j & 1))
+          aw2[mg + p] =
+              intel_sub_group_block_read2((__global const uint*)(ap + (size_t)(mg + p) * K + s * 256 + j * 64));
+        aw[p] = j & 1 ? aw2[mg + p].s1 : aw2[mg + p].s0;
+      }
+#else
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
-#ifdef DBG_NOALOAD
-        aw[p] = (uint)(m * 0x01010101 + s + j) ^ get_sub_group_local_id();
-#elif defined(MOE_TILES)
+#if defined(MOE_TILES)
         aw[p] = intel_sub_group_block_read((__global const uint*)(aq + (size_t)BCAST(tokl, m) * K + s * 256 + j * 64));
 #else
         aw[p] = intel_sub_group_block_read((__global const uint*)(ap + (size_t)m * K + s * 256 + j * 64));
 #endif
       }
-#if SC32
+#endif
+#if defined(H8R) && defined(H8R_RUN)
+#pragma unroll
+      for (int w = 0; w < 8; ++w)
+#pragma unroll
+        for (int p = 0; p < TP; ++p) {
+          isum[mg + p] += DOT(BCASTA(aw[p], w), lo[w]);
+          isum[mg + p] += DOT(BCASTA(aw[p], w + 8), hi[w]);
+        }
+#elif SC32
       int c0[TP], c1[TP];
 #pragma unroll
       for (int p = 0; p < TP; ++p) c0[p] = c1[p] = 0;
@@ -849,6 +876,22 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
           c0[p] += DOT(BCASTA(aw[p], w), lo[w]);
           c1[p] += DOT(BCASTA(aw[p], w + 8), hi[w]);
         }
+#elif defined(FOUR_SEQ)
+      // (each part's sums are finished and scaled before the next part's start: the same integers, 16 tokens at a time)
+      int plq[TP], phq[TP];
+#define FOUR_PART(A0, wd, W0, STORE)                                                                   \
+  {                                                                                                    \
+    int cq[TP];                                                                                        \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] = DOT(BCAST(aw[p], A0), wd[W0]);              \
+    _Pragma("unroll") for (int w = 1; w < 4; ++w)                                                      \
+      _Pragma("unroll") for (int p = 0; p < TP; ++p) cq[p] += DOT(BCAST(aw[p], (A0) + w), wd[(W0) + w]); \
+    _Pragma("unroll") for (int p = 0; p < TP; ++p) STORE;                                              \
+  }
+      FOUR_PART(0, lo, 0, plq[p] = MULS(cq[p], sc0))
+      FOUR_PART(4, lo, 4, plq[p] += MULS(cq[p], sc1))
+      FOUR_PART(8, hi, 0, phq[p] = MULS(cq[p], sc2))
+      FOUR_PART(12, hi, 4, phq[p] += MULS(cq[p], sc3))
+#undef FOUR_PART
 #else
       int c0[TP], c1[TP], c2[TP], c3[TP];
 #pragma unroll
@@ -864,7 +907,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         }
 #endif
 #endif  // XMX
-#if !(defined(H8R) && defined(XMX))
+#if !(defined(H8R) && (defined(XMX) || defined(H8R_RUN)))
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
@@ -897,6 +940,9 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         res[m] = fma(al * dq0, (float)c0[p], fma(al * dq1, (float)c1[p],
                  fma(ah * dq2, (float)c2[p], fma(ah * dq3, (float)c3[p], res[m]))));
 #else
+#if defined(FOUR_SEQ)
+        const int plo = plq[p], phi = phq[p];
+#else
         const int acc0 = c0[p], acc1 = c1[p], acc2 = c2[p], acc3 = c3[p];
 #ifdef TILE_FSC
         const float plo = fma((float)acc1, (float)sc1, (float)acc0 * (float)sc0);
@@ -904,11 +950,10 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #else
         const int plo = MULS(acc0, sc0) + MULS(acc1, sc1), phi = MULS(acc2, sc2) + MULS(acc3, sc3);
 #endif
+#endif  // FOUR_SEQ
 #endif
 #if !F32S
-#if defined(DBG_NOPOST)
-        tq[m] += as_float(plo + phi);
-#elif defined(TILE_TWO)
+#if defined(TILE_TWO)
         if (pl) tq1[m] = fma(BCAST(avl[0], m), plo, fma(BCAST(avh[0], m), phi, tq1[m]));
         else tq[m] = fma(BCAST(avl[0], m), plo, fma(BCAST(avh[0], m), phi, tq[m]));
 #elif defined(ACT32)
@@ -923,7 +968,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
       }
-#endif  // !(H8R && XMX)
+#endif  // !(H8R && (XMX || H8R_RUN))
       }
 #ifdef TILE_TWO
       }  // (pl)

@@ -14,6 +14,7 @@ enum class ModeKind : int {
   FlashNext,  // Qwen3.8 Flash Next
   NemoChonk,  // residual streams with small matrices
   NemotronH,  // one mixer a layer
+  Qwen35Moe,  // Qwen3.6 35B-A3B and the other files of its architecture
   Other,      // one form for every mode so far
 };
 struct ModeModel {
@@ -21,17 +22,20 @@ struct ModeModel {
   bool qwen4 = false;      // ... at Qwen4's shapes
   bool hc_lin = false;     // NemoChonk
   bool one_mixer = false;  // Nemotron-H
+  bool qwen35moe = false;  // the GGUF architecture of Qwen3.6 35B-A3B
 };
 inline ModeKind mode_kind(const ModeModel& m) {
   return m.one_mixer ? ModeKind::NemotronH
          : m.hc      ? (m.qwen4 ? ModeKind::Qwen4 : ModeKind::FlashNext)
-         : m.hc_lin  ? ModeKind::NemoChonk
-                     : ModeKind::Other;
+         : m.hc_lin    ? ModeKind::NemoChonk
+         : m.qwen35moe ? ModeKind::Qwen35Moe
+                       : ModeKind::Other;
 }
 
 enum class KvForm : int {
-  Own,         // the model's own rows: int8 with one scale a row, Gemma 4's rings, or a float attention's
-  Int8Blocks,  // int8, four scale blocks a row, and the last 128 tokens in f16 as well
+  Own,         // the model's own rows: int8 with one scale a row, or a float attention's
+  Int8Blocks,  // int8, four scale blocks a row (one where the rows are rotated, Engine::kv8r), and the last 128
+               // tokens in f16 as well
   F16,         // f16 rows and float scores
 };
 struct ModeForm {
@@ -39,6 +43,7 @@ struct ModeForm {
   KvForm kv;
   bool two_pass;   // every product twice, the second on what int8 rounded off; the small rows as the file has them
   bool one_scale;  // the prompt's experts with one weight scale a column, where the GPU kind's defaults have it
+  bool h8_dense = false;  // a one-pass prompt's larger dense products in H8 (h8_dense.h), likewise
 };
 
 inline ModeForm mode_form(ModeKind k, int mode) {
@@ -51,6 +56,11 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
+  // (H8 dense, UD-IQ4_XS on an A770, 2,048 tokens of code / prose: KL 0.0108 / 0.0099 and 97.6 / 97.4 % the same top
+  //  token, inside mode 2's limits. Not mode 1's 98 %; its form of today reads 97.2 / 97.3 %, short of it too)
+  constexpr ModeForm kQwen35Moe[3] = {{2, KvForm::Own, false, false, true},
+                                      {1, KvForm::Own, false, false, false},
+                                      {2, KvForm::Own, false, false, true}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
   switch (k) {
@@ -58,13 +68,19 @@ inline ModeForm mode_form(ModeKind k, int mode) {
     case ModeKind::FlashNext: return kFlashNext[i];
     case ModeKind::NemoChonk: return kNemoChonk[i];
     case ModeKind::NemotronH: return kNemotronH;
+    case ModeKind::Qwen35Moe: return kQwen35Moe[i];
     default: return kOther;
   }
 }
-// The mode a model runs when none is asked for: 2, but on Flash Next, whose int8 cache's KL has not been measured on
-// the real model: 1, and 2 with ARC_FN_QWEN4=1 (qwen4_forms)
-inline int mode_default(ModeKind k, bool qwen4_forms) {
-  return k == ModeKind::FlashNext && !qwen4_forms ? 1 : 2;
+// The mode every model runs when none is asked for (Flash Next too since 2026-12-27, its int8 cache's KL measured on
+// prose and code, #308)
+constexpr int kModeDefault = 2;
+
+// The end of the folder name of a mode's saved states (the server's system prompts and conversations): a chat never
+// goes on from another mode's state. The default and the fast modes keep the names they had. F16 rows are not saved.
+inline const char* mode_states(ModeKind k, int mode) {
+  const ModeForm f = mode_form(k, mode);
+  return f.kv == KvForm::Int8Blocks ? "-kv8" : f.runs == 1 ? "-precise" : "";
 }
 
 }  // namespace gemm

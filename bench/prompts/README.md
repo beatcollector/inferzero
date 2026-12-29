@@ -8,7 +8,7 @@ Comma-separated token ids, fed with `bin\runz.exe <model> --tokens-file <file>`.
 | `gemma-code-11k.ids.txt`, `gemma-code-34k.ids.txt` | 13,921 / 35,957 | the same texts with the Gemma 4 tokenizer |
 | `gemma-code160.ids.txt` | 160 | Gemma 4 accuracy: the first 160 tokens of `gemma-code-11k` |
 | `gemma-raw120.ids.txt` | 120 | Gemma 4 accuracy: 120 tokens of raw text (llama.cpp documentation) |
-| `qwen-prose-3584.ids.txt` | 3,584 | long-prompt accuracy, Qwen tokenizer: the start of docs/lessons-intel-arc-igpu.md (prose; tokenized by llama-tokenize b12292). For Flash Next, past QSA's dense range: `REF_ALL_FROM=3328` / `ARC_KL_FROM=3328` |
+| `qwen-prose-3584.ids.txt` | 3,584 | long-prompt accuracy, Qwen tokenizer: the start of the former docs/lessons-intel-arc-igpu.md (prose; tokenized by llama-tokenize b12292). For Flash Next, past QSA's dense range: `REF_ALL_FROM=3328` / `ARC_KL_FROM=3328` |
 
 Accuracy against the f32 CPU reference (the reference dumps are 120–170 MB, so they are not kept here; make them
 once with `tools\ref_forward`):
@@ -24,11 +24,19 @@ $env:REF_ALL = "1"; .\bin\ref_forward.exe $g $ids ref_g12_code160.bin; $env:REF_
 Results on 10 October 2026 (the one-pass mode of then): prompt path 0.018, generation path 0.013 (code); generation
 path 0.029 (raw text). Since 2026-10-22 Gemma 4 12B runs two int8 passes: KL 0.0002 on the code prompt.
 Long code prompts are a poor KL test: Flash Next on the first 3,584 tokens of `qwen-code-11k` measures 0.18, almost
-all of it four positions in a run of digits and identifiers where the engine, ref_forward and llama.cpp b12292 each
+all of it four positions where the engine, ref_forward and llama.cpp b12292 each
 predict a different token; `qwen-prose-3584` measures 0.0105 (default) / 0.0060 (precise) on the same model
-(2026-11-14). `ARC_KL_SHOW=x` (runz) lists the positions above x with both sides' probability of the text's next token.
+(2026-11-14). `ARC_KL_SHOW=x` (runz) lists the positions above x with both sides' probability of the text's next token
+(with `--kl-decode` or `--gpus N` the reference's top-2 margin instead; `--gpus N` names the path of each).
 For a long prompt, `REF_ALL_FROM=N` (ref_forward) writes the reference only from position N on and `ARC_KL_FROM=N`
 (runz) compares from there, so the reference of a 3.5K-token prompt does not need every position.
+
+What these prompts are matters more than their code: the text lies inside a user's turn. There the experts a MoE's
+router picks turn on very small differences. Qwen4 UD-IQ4_XS on an A770, 256 positions of
+`qwen-code-11k` against f32 (2026-12-26): precise 0.257, balanced 0.385; against the same reference made to take the
+engine's experts (`REF_ROUTES_IN`) 0.00009 and 0.0052, the same top token at every position without a near-tie. The
+model's own answer after such a prompt (512 tokens of Python): 0.0005-0.0008 in all three modes. So measure the KL on a
+text as such, or on a generated answer.
 
 ## Compact f32 references (`refs/`, 2026-11-19)
 

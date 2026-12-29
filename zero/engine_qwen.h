@@ -47,6 +47,44 @@
     a.C = out ? out : gb_, a.ldc = a.N, a.T = cur_T_, a.Mp = Mp, a.tiles_from = INT_MAX;
     linear_f32("gemm_ab", a);
   }
+  // ARC_GDN_SLOTS=1 / 0, else the kind's (gemm::GpuDefaults::gdn_slots): a batched pass of one row a chat runs the
+  // short conv of all its chats in one launch and their recurrence in another (ops.cl -DGDN_SLOTS), not two a chat, one
+  // after the other. Not a verification pass, whose chats have several rows and write S_next. Bit for bit
+  bool gdn_slots_ok(bool fused) const {
+    static const int env = getenv("ARC_GDN_SLOTS") ? (atoi(getenv("ARC_GDN_SLOTS")) != 0 ? 1 : 0) : -1;
+    if (!fused || spec_ || !(env >= 0 ? env == 1 : gemm_defaults().gdn_slots)) return false;
+    const int B = (int)batch_.size();
+    if (B < 2 || B > kGdnSlots) return false;
+    for (int b = 0; b < B; ++b)
+      if (batch_[b].n != 1 || batch_[b].row != b) return false;
+    return true;
+  }
+  void gdn_slots_run(Layer& L, cl_mem qkv, cl_mem ab, float eps_l2) {
+    if (!k_gdn_recur_s_) {
+      k_gdn_recur_s_ = kernel("ops", gdn_recur_defs_ + " -DFUSE_GATES -DGDN_SLOTS", "gdn_recur");
+      k_gdn_conv_s_ = kernel("ops", gdn_conv1_defs_ + " -DGDN_SLOTS", "gdn_conv");
+    }
+    const int C = hp.conv_dim(), nv = hp.ssm_nv, nk = hp.ssm_nk, B = (int)batch_.size(), one = 1;
+    cl_kernel kc = k_gdn_conv_s_, k = k_gdn_recur_s_;
+    // (each chat's states, set while point_to has them in L; the arguments past the last chat, never read, hold its)
+    for (int b = 0; b < kGdnSlots; ++b) {
+      if (b < B) point_to(batch_[b].slot);
+      if (b == 0) {
+        set_args(kc, 0, qkv, L.conv_state, L.conv_w, C, nk, one, eps_l2, conv_out_);
+        set_args(k, 0, conv_out_, C, ab, nk, nv, L.S, one, o_, L.S, L.dt_bias, L.ssm_a);
+      } else {
+        set_args(kc, 7 + b, L.conv_state);
+        set_args(k, 10 + b, L.S);
+      }
+    }
+    size_t gc[2] = {(size_t)C / 128 * 16, (size_t)B}, lc[2] = {64, 1};
+    tp_conv_lws(C, lc[0]);  // (as the conv of one chat, below)
+    while (gc[0] % lc[0]) lc[0] /= 2;
+    run("gdn_conv", kc, 2, gc, lc);
+    const size_t g[2] = {(size_t)nv * hp.gdn_vd(), (size_t)B}, l[2] = {64, 1};
+    launch_bytes(gdn_bytes(L.S, 1, C, nv, hp.ssm_d_inner) * B);
+    run("gdn_recur", k, 2, g, l);
+  }
   void layer_gdn(Layer& L, int T, int Mp) {
     const int E = hp.n_embd, C = hp.conv_dim(), nv = hp.ssm_nv, nk = hp.ssm_nk, Di = hp.ssm_d_inner, nab = hp.gdn_nab();
     const bool one = hp.gdn_steps == 1;  // (one update a token, Qwen's: the fused and chunked forms below are its)
@@ -139,7 +177,11 @@
     // (ARC_GDN_SPEC_FUSE=1: the gates fused in a verification pass too — gdn_recur makes them from the raw ab rows
     //  the pass saves, so gdn_gates never runs; with the switch off a pass keeps the separate launch, its replay
     //  needs the processed gates)
-    const bool fuse_gates = gdn_fuse_ && (!spec_ || spec_fuse);
+    // (a prompt chunk on the kinds where the gates' own launch is faster, GpuDefaults::gdn_gates_apart: only before
+    //  gdn_recur, as gdn_ahead and gdn_chunk make the gates themselves)
+    const bool apart = T >= kGdnGatesApartMin && !spec_ && !gdna_ && !gdn_chunk_on() && !getenv("ARC_GDN_FUSE") &&
+                       gemm_defaults().gdn_gates_apart;
+    const bool fuse_gates = gdn_fuse_ && !apart && (!spec_ || spec_fuse);
     const bool fuse = gdn_fuse_ && !spec_;  // (gates in gdn_recur, the conv history in gdn_conv for one token)
     const int a_out = act32_for(true);
     // (ARC_GDN_NORM_EPI=1, Phase 2 item 3 step 3: gated_norm_quant in gdn_recur's epilogue, -DGNORM_EPI, one generated
@@ -203,7 +245,7 @@
         // (ARC_GDN_CHUNK=1, QUEUE F33.1: the chunked rule, 4 work-items per state row; a prompt only, a verification
         //  pass keeps gdn_recur, whose S_next / replay it was made with)
         // (3: on XMX, gdn_chunk_x (16-lane DPAS, Xe2 / Xe3) or gdn_chunk_x8 (8 lanes, the Arc 140T), else gdn_recur;
-        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/xe2/engine_xe2.h)
+        //  ARC_GDN_XEMU: DPAS emulated, on any GPU: tests. gdnx_: checked at start, zero/gemm/switches.h)
         const bool xmx = gdnx_;
         const std::string defs = std::string("-cl-intel-256-GRF-per-thread") + (gdn_chunk_mode() == 2 ? " -DGDN_VEC" : "") +
                                  (fuse ? " -DFUSE_GATES" : "");
@@ -223,7 +265,7 @@
         if (epi && !k_gdn_recur_n_) {
           // (k_gnorm_'s options: engine_load.h)
           k_gdn_recur_n_ = kernel("ops", gdn_recur_defs_ + " -DFUSE_GATES -DGNORM_EPI" +
-                                             (hp.hc ? std::string(" -DGATE_SIGMOID") : h8f_defs_), "gdn_recur");
+                                             (hp.hc ? std::string(" -DGATE_SIGMOID") : h8f_few_defs()), "gdn_recur");
           const std::vector<int> z((size_t)Di / 256, 0);
           gnorm_cnt_ = buf(z.size() * sizeof(int), z.data());
         }
@@ -241,6 +283,7 @@
       }
     };
     if (batch_.empty()) seq(0, T);
+    else if (gdn_slots_ok(fuse && fuse_gates)) gdn_slots_run(L, bigc, gbc, eps_l2);
     else
       for (const BatchSeq& q : batch_) {
         point_to(q.slot);
@@ -255,7 +298,7 @@
       return;
     }
     if (!norm_done) {
-      cl_kernel kn = T > 8 ? k_gnorm_c_ : k_gnorm_;
+      cl_kernel kn = few_rows(k_gnorm_, k_gnorm_c_, T);
       set_args(kn, 0, o_, zc, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
       if (wide_rows(T)) run_rows_wide("gated_norm_quant", kn, Di, T);
@@ -317,6 +360,33 @@
     static const uint32_t slm = zrt::slm_bytes(plan_dev_->dev);
     const int n = (std::max(nv, 1) + 2047) / 2048 * 2048;
     return (uint64_t)n * 4 + 2048 <= slm ? n : 0;
+  }
+  // qsa_select over many work-groups (ops_flashnext.cl qsa_par_hist / qsa_par_mask, the same mask) for a 1-8 token
+  // pass whose rows see at least this many blocks, where no list of seen tiles is written: the kind's
+  // GpuDefaults::qsa_par_from; ARC_QSA_PAR=0 off, =1 from 32,768 on any kind, =N from N blocks
+  int qsa_par_from() const {
+    static const int e = getenv("ARC_QSA_PAR") ? atoi(getenv("ARC_QSA_PAR")) : -1;
+    return e < 0 ? gemm_defaults().qsa_par_from : e == 1 ? 32768 : e;
+  }
+  cl_mem qsa_ph_ = nullptr;  // (its bins, [8 rows][5][256])
+  bool qsa_select_par(const std::string& defs, int R, int lds, int rr, int p0, int nt, int qmw, int QR) {
+    const int from = qsa_par_from(), lo = (p0 + rr + 1) / QR, hi = (p0 + rr + R) / QR, gb = 2048;
+    if (from <= 0 || !qsa_ph_ || R > 8 || lo <= nt || lo < from || hi > 256 * gb) return false;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+      zlog::eprintf("inferzero: ARC_QSA_PAR: the sparse attention's key selection over many work-groups\n");
+    size_t gws[2] = {(size_t)(hi + gb - 1) / gb * 256, (size_t)R}, lws[2] = {256, 1};
+    int g = gb;
+    for (int pass = -1; pass < 5; ++pass) {  // (-1: the bins to zero; a fill from the host would wait for the GPU)
+      cl_kernel k = kernel("ops", defs, "qsa_par_hist");
+      set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_ph_, g, pass);
+      size_t gz[2] = {5 * 256, (size_t)R};
+      run("qsa_select", k, 2, pass < 0 ? gz : gws, lws);
+    }
+    cl_kernel k = kernel("ops", defs, "qsa_par_mask");
+    set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_ph_, g, qsa_mask_, qmw);
+    run("qsa_select", k, 2, gws, lws);
+    return true;
   }
   cl_mem qsa_kp(const Layer& L) const { return L.ix_kp ? L.ix_kp : L.ix_kb ? L.ix_kb : L.ix_kn; }
   // every QSA layer's tail as after the verification pass's first `rows` rows at position p0: from the tail before the
@@ -386,7 +456,7 @@
     const bool dense = b1 <= ntop && !qsa_always;  // every row sees at most ntop blocks
     // (sparse, without the 27B's QSA_PRE: the tail and the indexer queries in one launch, qsa_tq, the same values; the
     //  plan's qsl=0 keeps the two launches. Step 2 of the decode attention, 2026-12-09)
-    const bool tq = !dense && !L.ix_kp && QR > 1 && attn_plan().qsl;
+    const bool tq = !dense && !kv_only_ && !L.ix_kp && QR > 1 && attn_plan().qsl;
     if (!tq && QR > 1) {  // (a key a block: no tail)
       cl_kernel k = kernel("ops", defs, "qsa_tail");
       int tt = T;
@@ -394,7 +464,7 @@
       size_t g1 = D, l1 = D;
       run("qsa", k, 1, &g1, &l1);
     }
-    if (dense) return false;
+    if (dense || kv_only_) return false;  // (kv_only_: no attention follows, so no queries, scores or mask)
     if (tq) {
       cl_kernel k = kernel("ops", defs, "qsa_tq");
       int tt = T;
@@ -434,18 +504,20 @@
       {
         // (up to 8 rows: the seen tiles' list too, for the decode split, where its words a thread fit, QSA_LW)
         qsa_listed_ = T <= 8 && qsa_tl_ && attn_plan().qsl && (qmw + 255) / 256 <= 8 && QR <= 16 && 16 % QR == 0;
-        // (the scores in local memory, sized for the last row's blocks: QSA_SLMN, qsa_slm_words)
-        const int slmn = qsa_slm_words((p0 + rr + R) / QR);
-        const std::string sdefs = defs + (qsa_listed_ ? " -DQSA_LIST" : "") + (qsa_scan() ? " -DQSA_SCAN" : "") +
-                                  (slmn ? " -DQSA_SLMN=" + std::to_string(slmn) : std::string());
-        cl_kernel k = kernel("ops", sdefs, "qsa_select");
-        set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
-        if (qsa_listed_) {
-          int tls = qsa_tls(ctx);
-          set_args(k, 7, qsa_tl_, tls);
+        if (qsa_listed_ || T > 8 || !qsa_select_par(defs, R, lds, rr, p0, nt, qmw, QR)) {
+          // (the scores in local memory, sized for the last row's blocks: QSA_SLMN, qsa_slm_words)
+          const int slmn = qsa_slm_words((p0 + rr + R) / QR);
+          const std::string sdefs = defs + (qsa_listed_ ? " -DQSA_LIST" : "") + (qsa_scan() ? " -DQSA_SCAN" : "") +
+                                    (slmn ? " -DQSA_SLMN=" + std::to_string(slmn) : std::string());
+          cl_kernel k = kernel("ops", sdefs, "qsa_select");
+          set_args(k, 0, qsa_sc_, lds, rr, p0, nt, qsa_mask_, qmw);
+          if (qsa_listed_) {
+            int tls = qsa_tls(ctx);
+            set_args(k, 7, qsa_tl_, tls);
+          }
+          size_t gws[2] = {256, (size_t)R}, lws[2] = {256, 1};
+          run("qsa_select", k, 2, gws, lws);
         }
-        size_t gws[2] = {256, (size_t)R}, lws[2] = {256, 1};
-        run("qsa_select", k, 2, gws, lws);
       }
       static const int dbg_qsa = getenv("ARC_DBG_QSA") ? atoi(getenv("ARC_DBG_QSA")) : -1;
       if (L.il == dbg_qsa && T > 1 && r0 + R == T) {  // (debug: scores and mask of the last row)
@@ -575,38 +647,35 @@
   FloatAttnLayer qwen3_attn() const {
     FloatAttnLayer d;
     d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, ctx, 0, kf16_};
-    d.v_mode = 2;
     d.plain = hp.attn_plain;
     d.rope_base = d.plain ? 0.0f : hp.rope_base;
     d.q_scale = 1.0f / std::sqrt((float)hp.head_dim);
     return d;
   }
-  // An attention layer in float (Gemma 4, Qwen3 dense): the input's norm, q, k and v into big_'s rows [q | k | v], the
-  // attention (zero/gemm/strategies/attn_float.h), its output product; no output gate
+  // An attention layer in float (Qwen3 dense, Nemotron-H): the input's norm, q, k and v into big_'s rows [q | k | v],
+  // the attention (zero/gemm/strategies/attn_float.h), its output product; no output gate
   void layer_float_attn(Layer& L, int T, int Mp) {
-    const FloatAttnLayer d = hp.gemma ? gemma_attn(L) : qwen3_attn();
+    const FloatAttnLayer d = qwen3_attn();
     const int E = hp.n_embd, nq = d.a.nh * d.a.hd, nk = d.a.nkv * d.a.hd, ldq = nq + 2 * nk;
     const int a_in = act32_for(false);
-    const bool ready = attn_in_ready_;  // (the layer before made this input with its residual add: post_norm_add)
-    attn_in_ready_ = false;
-    if (d.writes_kv && !L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
-      if (!ready) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
+    if (!L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
+      rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
-      if (!ready) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
+      rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
       std::optional<zrt::LaunchGroup> lg;  // (#135: q, k and v, their columns of big_'s rows, dense_group_ok)
-      if (d.writes_kv && d.v_mode && dense_group_ok(T, {&L.wq, &L.wk, &L.wv})) dense_group(lg);
+      if (dense_group_ok(T, {&L.wq, &L.wk, &L.wv})) dense_group(lg);
       linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
-      if (d.writes_kv) linear("gemm_k", L.wk, Mp, big_, ldq, nq, false, a_in);
-      if (d.writes_kv && d.v_mode) linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
+      linear("gemm_k", L.wk, Mp, big_, ldq, nq, false, a_in);
+      linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
     }
     float_attention(L, d, T);
-    const int a_out = act32_for(true), fused = 1, gelu = 0;  // (o_'s rows quantized as they are)
-    set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused, gelu);
+    const int a_out = act32_for(true), fused = 1;  // (o_'s rows quantized as they are)
+    set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused);
     run_rows_quant("attn_gate_quant", nq, T, Mp);
     h8_last_K_ = -1;  // (new rows in aq_: an H8Share scope's rotation is no longer theirs)
-    block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T, L.post_norm, &ffn_in_ready_);
+    block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
   }
 
   // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the B-series measure
@@ -848,7 +917,7 @@
   }
   void layer_attn(Layer& L, int T, int Mp) {
     qsa_ix_for_ = nullptr;  // (no indexer rows carried in from another layer, qsa_prepare)
-    if (float_attn_model() || hp.gemma) return layer_float_attn(L, T, Mp);
+    if (float_attn_model()) return layer_float_attn(L, T, Mp);
     // (the attention plan's sized prep, AttnPrep::Sized: attn_prep built at the model's head size, zero/engine_load.h;
     //  a layer's window, ring and RoPE from Layer::att: lwin keys a query sees (0: all), K / V in lcap rows (a ring,
     //  att_cap, or the context's), n_rot 0 without RoPE. Every model but Muse Glimmer: 0, ctx and its n_rot, as before)
@@ -861,25 +930,26 @@
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DPREP_PLAIN: the weights a stand-in, never read)
     const cl_mem qnw = hp.attn_plain ? qsc_ : L.q_norm, knw = hp.attn_plain ? qsc_ : L.k_norm;
+    const bool normed = std::exchange(pna_done_, nullptr) == L.attn_norm && L.attn_norm;  // (post_norm_add_quant)
     if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
-      if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
+      if (!hp.streams() && !normed) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
       if (hp.attn_gate_sep) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, (nh + 2 * nkv) * hd, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
-      if (!hp.streams()) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
-      // (#135: q, k and v, their columns of big_'s rows, in one launch group (dense_group_ok), and with them Flash Next
-      //  / Qwen4's QSA indexer, which reads the same rows: made here, qsa_prepare then skips it. The indexer moves only
-      //  with ARC_ZE_UNORDERED=1, so the launch order without it is as before)
+      if (!hp.streams() && !normed)
+        rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq,
+                   h8_takes(L.wk, Mp) && h8_takes(L.wv, Mp) && (!hp.attn_gate_sep || h8_takes(L.wg, Mp)));
+      // (#135: q, k, v and a separate gate, their columns of big_'s rows, in one launch group (dense_group_ok), with
+      //  them Flash Next / Qwen4's QSA indexer, which reads the same rows: made here, qsa_prepare then skips it. The
+      //  indexer moves only with ARC_ZE_UNORDERED=1, so the launch order without it is as before)
       // (q | gate interleaved per head in the file's q, or q alone with the gate a matrix of its own, Layer::wg, after
       //  k and v, Hparams::attn_gate_sep: the row [q | k | v | gate], each product with its own type)
       // (no gate at all, Hparams::attn_plain: q alone too)
       const int qn = hp.attn_gate_sep || hp.attn_plain ? nh * hd : nh * hd * 2;
-      // (no group with a separate gate (Muse Glimmer): #135's groups cover the Qwen / Qwen4 / Flash Next layers only)
       std::optional<zrt::LaunchGroup> lg;
-      if (!hp.attn_gate_sep && !hp.attn_plain &&
-          (dense_group_ok(T, {&L.wq, &L.wk, &L.wv}) || (T > 8 && group_h8_test())))
-        dense_group(lg);
+      const GpuWeight& wg = hp.attn_gate_sep ? L.wg : L.wq;
+      if (dense_group_ok(T, {&L.wq, &L.wk, &L.wv, &wg}) || (T > 8 && group_h8_test())) dense_group(lg);
       linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
       linear("gemm_k", L.wk, Mp, big_, ldq, qn, false, a_in);
       linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
@@ -932,6 +1002,7 @@
       if (L.att.ring) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
     }
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
+    if (kv_only_) return;  // (the MTP block's upkeep, zero/engine_drafters.h: nothing reads its output)
     // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
     //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
     gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
@@ -974,7 +1045,7 @@
       launch_bytes(attn_bytes(nkv, hd, keys(pos, T), T, nh, 0), attn_ops(nh, hd, pos, T, lwin));
       run("attention", kp, 2, gws, lws);
     } else if (ar == gemm::AttnRoute::Fx) {
-      // (plain causal prompts as flash attention on XMX: zero/xe2/engine_xe2.h)
+      // (plain causal prompts as flash attention on XMX: zero/gemm/switches.h)
       attn_note(ar, T, "built and checked");
       int p0 = pos, cx = lcap;
       int win = 0, nlo = -1, nhi = -1;  // (attn_fx has no window: the plan keeps it off a model with one)
@@ -1008,7 +1079,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());  // (ARC_KV_V4R: V's rotation undone)
+      // (ARC_KV_V4R, ARC_KV_V8R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt() + kv8r_gate_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
@@ -1018,54 +1090,51 @@
       int K = nh * hd;
       // (a gate of its own: its columns after k and v, attn_gate_quant -DGATE_SEP)
       const cl_mem gsrc = hp.attn_gate_sep ? from(big_, (size_t)(nh * hd + 2 * nkv * hd) * 4) : big_;
-      set_args(k_attn_gate_, 0, o_, gsrc, ldq, K, Mp, T, aq_, asc_, absum_, a_out);
+      const cl_kernel k = few_rows(k_attn_gate_few_, k_attn_gate_, T);
+      set_args(k, 0, o_, gsrc, ldq, K, Mp, T, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      if (wide_rows(T)) run_rows_wide("attn_gate_quant", k_attn_gate_, K, T);
-      else run("attn_gate_quant", k_attn_gate_, 2, gws, lws);
+      if (wide_rows(T)) run_rows_wide("attn_gate_quant", k, K, T);
+      else run("attn_gate_quant", k, 2, gws, lws);
     }
     if (hp.streams()) tp_out_hc("gemm_o", L.wo, Mp, a_out);
     else block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
   }
 
   // An attention or FFN output into the residual stream: x_ += act * W^T (tp_out). With the output norms
-  // (Hparams::post_norms, Muse Glimmer, Gemma 4) the product goes to big_ first, a split's sum whole there, then
+  // (Hparams::post_norms, Muse Glimmer) the product goes to big_ first, a split's sum whole there, then
   // post_norm_add
-  void block_out(const char* name, const GpuWeight& wt, int Mp, int act32, cl_mem w, int T, cl_mem next = nullptr,
-                 bool* ready = nullptr) {
+  void block_out(const char* name, const GpuWeight& wt, int Mp, int act32, cl_mem w, int T) {
     if (!hp.post_norms) return tp_out(name, wt, Mp, act32);
     tp_out_to(name, wt, Mp, act32, big_, false);
-    post_norm_add(w, T, Mp, 1.0f, next, ready);
+    post_norm_add(w, T);
   }
-  // x_ = (x_ + rmsnorm(big_) * w) * s at post_eps, T rows (block_out, and a split's shard without attention heads).
-  // Gemma 4, up to 8 rows: the next block's input (x_ normed with next, quantized) from the same launch, *ready set.
-  // (Gemma's kernels stay add_rmsnorm / add_norm_quant: the same sum in post_norm_add's sub-group size gives other
-  //  last bits, and the 26B's KL moves with those: #125)
-  void post_norm_add(cl_mem w, int T, int Mp = 0, float s = 1.0f, cl_mem next = nullptr, bool* ready = nullptr) {
-    if (hp.gemma) {
-      if (T > 8 || !next) return add_rmsnorm(w, T, s);
-      add_norm_quant(w, T, Mp, s, next, true, act32_for(false));
-      *ready = true;
-      return;
-    }
+  // x_ += rmsnorm(big_) * w at post_eps, T rows (block_out, and a split's shard without attention heads)
+  void post_norm_add(cl_mem w, int T) {
     if (!k_post_norm_) k_post_norm_ = kernel("ops", "", "post_norm_add");
     int E = hp.n_embd;
     float eps = hp.post_eps;
-    set_args(k_post_norm_, 0, x_, big_, w, E, eps);
     size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
+    const std::string dk = "-DPNA_K=" + std::to_string(E);
+    if (const cl_mem next = std::exchange(pna_next_, nullptr)) {  // (and the input norm that follows: run_layer)
+      if (!k_post_quant_) k_post_quant_ = kernel("ops", "-cl-intel-256-GRF-per-thread " + dk, "post_norm_add_quant");
+      float eps2 = hp.eps;
+      int a_in = act32_for(false);
+      h8_pre_live_ = false;  // (as rmsnorm_quant)
+      set_args(k_post_quant_, 0, x_, big_, w, E, eps, next, eps2, pna_mp_, aq_, asc_, absum_, a_in);
+      run("post_norm_add_quant", k_post_quant_, 2, gws, lws);
+      pna_done_ = next;
+      return;
+    }
+    if (norm_one() && wide_rows(T)) {
+      if (!k_post_few_) k_post_few_ = kernel("ops", dk, "post_norm_add_few");
+      set_args(k_post_few_, 0, x_, big_, w, E, eps);
+      gws[0] = 512;
+      run("post_norm_add", k_post_few_, 2, gws, lws);
+      return;
+    }
+    set_args(k_post_norm_, 0, x_, big_, w, E, eps);
     run("post_norm_add", k_post_norm_, 2, gws, lws);
   }
-  // the next layer's attention norm (the last layer: none; a layer split's cut: the next stage's first, pp_enter)
-  cl_mem next_attn_norm(const Layer& L) const {
-    const size_t i = (size_t)(L.il + 1 - pp_lo());
-    return i < layers_.size() ? layers_[i].attn_norm : pp_next_norm_;
-  }
-  // The FFN's product into the residual stream, with what a model has between the two
-  void ffn_out(Layer& L, int T, int Mp) {
-    if (hp.moe) gemma_experts(L, T, Mp);  // (the only experts beside a dense FFN: run_layer)
-    if (hp.n_ple) return gemma_ple_out(L, T, Mp);
-    post_norm_add(L.ffn_out_norm, T, Mp, L.out_scale, next_attn_norm(L), &attn_in_ready_);
-  }
-
   void layer_ffn(Layer& L, int T, int Mp) {
     // (ARC_NPU=1: a share of gate / up on the NPU, zero/npu/engine_npu.h; its output added as tp_out's, so not with
     //  the output norms)
@@ -1073,17 +1142,15 @@
     const int E = hp.n_embd, F = hp.n_ff;
     const int a_in = act32_for(false);
     // prompt chunks: the up GEMM applies silu(gate) * up in its epilogue (no split-K for K = n_embd <= 8192)
-    // (two passes, ARC_OUTCH's column, or gelu: no fused epilogue)
-    const int fused = cur_T_ > 8 && E <= 8192 && !q2mm_ && !h8_q2() && outch_ < 0 && L.up.N && !hp.geglu ? 1 : 0;
-    if (!fused && !ffn_in_ready_) rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
-    ffn_in_ready_ = false;  // (the attention's residual add made it: post_norm_add)
-    if (npu_gemma_ffn(L, T, Mp, a_in)) return ffn_out(L, T, Mp);  // (--npu: Gemma's matmuls shared with the NPU)
+    // (two passes, or ARC_OUTCH's column: no fused epilogue)
+    const int fused = cur_T_ > 8 && E <= 8192 && !q2mm_ && !h8_q2() && outch_ < 0 && L.up.N ? 1 : 0;
+    if (!fused && std::exchange(pna_done_, nullptr) != L.post_norm) rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, a_in);
     if (!L.up.N) {  // (gate and up stacked, rows [gate | up] as below: one matmul; Qwen3 dense, see load_weights)
       linear("gemm_gateup", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
     } else if (fused) {
       H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
-      rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate);
-      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/xe2/engine_xw.h)
+      rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate, h8_takes(L.up, Mp));
+      // (ARC_GEMM_XW_GU=1: both in one gemm_xw launch, the same values; zero/gemm/strategies/h8_wide.h)
       if (!linear_gu(L.gate, L.up, Mp, big_, F, a_in, true)) {
         linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
         linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
@@ -1105,13 +1172,13 @@
       return;
     }
     {
-      int gelu = hp.geglu ? 1 : 0;
-      set_args(k_swiglu_, 0, big_, F, Mp, T, aq_, asc_, absum_, a_dn, fused, gelu);
+      const cl_kernel k = few_rows(k_swiglu_few_, k_swiglu_, T);
+      set_args(k, 0, big_, F, Mp, T, aq_, asc_, absum_, a_dn, fused);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      if (wide_rows(T)) run_rows_wide("swiglu_quant", k_swiglu_, F, T);
-      else run("swiglu_quant", k_swiglu_, 2, gws, lws);
+      if (wide_rows(T)) run_rows_wide("swiglu_quant", k, F, T);
+      else run("swiglu_quant", k, 2, gws, lws);
     }
     if (!hp.post_norms) return tp_out("gemm_down", L.down, Mp, a_dn);
     tp_out_to("gemm_down", L.down, Mp, a_dn, big_, false);
-    ffn_out(L, T, Mp);
+    post_norm_add(L.ffn_out_norm, T);
   }

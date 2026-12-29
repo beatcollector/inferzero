@@ -41,8 +41,14 @@
     int E = hp.n_embd, a32 = std::max(act32, 0);
     float eps = hp.eps;
     set_args(k, 0, x_, r0, rd, w, E, Mp, T, eps, dst, aq_, asc_, absum_, a32);
-    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-    if (wide_rows(T)) run_rows_wide("stream_read", k, E, T);
+    // (a 1-8 token pass where GpuDefaults::stream_row_wg is on: one work-group of 256 a valid row, each lane 1/256 of
+    //  the row's squares, as a prompt's rows. As sub-groups of their own, run_rows_wide, each read the whole row of all
+    //  three streams: 25 us a launch on a B50, 101 of them a token of NemoChonk. Not bit for bit, the sum's order.
+    //  ARC_STREAM_WIDE=1 / 0: the sub-groups / the one work-group on any kind)
+    static const int e = getenv("ARC_STREAM_WIDE") ? atoi(getenv("ARC_STREAM_WIDE")) : -1;
+    const bool few = wide_rows(T), wide = few && (e >= 0 ? e != 0 : !gemm_defaults().stream_row_wg);
+    size_t gws[2] = {256, (size_t)(few ? T : Mp)}, lws[2] = {256, 1};
+    if (wide) run_rows_wide("stream_read", k, E, T);
     else run("stream_read", k, 2, gws, lws);
     h8_last_K_ = -1;
   }
@@ -56,6 +62,38 @@
     size_t gws[2] = {(size_t)E / 8, (size_t)T}, lws[2] = {256, 1};
     while (gws[0] % lws[0]) lws[0] /= 2;  // (the group must divide the row: 128 at a width of 3,072)
     run("stream_write", k, 2, gws, lws);
+  }
+  // The same two for hc_n streams whose weights are a row's own (kernels/ops.cl -DSTREAM_W): rows of hc_n read, hc_n
+  // write and hc_n x hc_n mix weights in rw, ldw floats apart (0: one row for all)
+  std::string stream_w_defs() const { return "-DSTREAM_W=" + std::to_string(hp.hc_n); }
+  void stream_read_rows(const char* name, cl_mem rw, int ldw, cl_mem w, int r0, int T, int Mp, cl_mem dst) {
+    cl_kernel k = kernel("ops", stream_w_defs(), "stream_read");
+    int E = hp.n_embd, a32 = 1;
+    float eps = hp.eps;
+    set_args(k, 0, x_, r0, rw, ldw, w, E, Mp, T, eps, dst, aq_, asc_, absum_, a32);
+    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    run(name, k, 2, gws, lws);
+    h8_last_K_ = -1;
+  }
+  // part: the rows' weights made in the same launch (-DSTREAM_MIXP) from their products' partial sums, ns slices a row,
+  // and stored in rw
+  struct StreamMix {
+    cl_mem part = nullptr, base = nullptr, scale = nullptr;
+    int ns = 0, iters = 0;
+    float ep = 0.0f;
+  };
+  void stream_write_rows(const char* name, cl_mem out, cl_mem rw, int ldw, int T, const StreamMix* mix = nullptr) {
+    cl_kernel k = kernel("ops", stream_w_defs() + (mix ? " -DSTREAM_MIXP" : ""), "stream_write");
+    int E = hp.n_embd;
+    set_args(k, 0, x_, out, rw, ldw, E);
+    if (mix) {
+      int ns = mix->ns, xw = hp.hce(), it = mix->iters;
+      float eps = hp.eps, ep = mix->ep;
+      set_args(k, 5, mix->part, ns, xw, mix->base, mix->scale, eps, ep, it);
+    }
+    size_t gws[2] = {(size_t)E / 8, (size_t)T}, lws[2] = {256, 1};
+    while (gws[0] % lws[0]) lws[0] /= 2;
+    run(name, k, 2, gws, lws);
   }
   void layer_streams(Layer& L, int T, int Mp) {
     if (L.ffn == 2) stream_read(L.hcl_read[2], L.moe_norm, 0, T, Mp, -1, hcm_);  // (before the first part writes)
@@ -81,8 +119,8 @@
   // ...its second half: big_'s F columns squared where positive, quantized into aq_, and the down product
   void relu2_down(const GpuWeight& down, int F, int T, int Mp, const char* nd) {
     if (!k_relu2_) k_relu2_ = kernel("ops", hp.relu2_plain ? "-DSWI_RELU2=2" : "-DSWI_RELU2", "swiglu_quant");
-    int fused = 1, gelu = 0, a32 = 1;
-    set_args(k_relu2_, 0, big_, F, Mp, T, aq_, asc_, absum_, a32, fused, gelu);
+    int fused = 1, a32 = 1;
+    set_args(k_relu2_, 0, big_, F, Mp, T, aq_, asc_, absum_, a32, fused);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
     if (wide_rows(T)) run_rows_wide("swiglu_quant", k_relu2_, F, T);
     else run("swiglu_quant", k_relu2_, 2, gws, lws);

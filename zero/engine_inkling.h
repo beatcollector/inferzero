@@ -32,7 +32,7 @@
     InkMat q, k, v, o, gate, rel, sink, kcp, vcp, router;
     cl_mem res_q = nullptr, ffn_res_q = nullptr, an = nullptr, inorm[3] = {nullptr, nullptr, nullptr}, fn = nullptr;
     cl_mem q_clip = nullptr, rel_clip = nullptr, rel_bias = nullptr, k_conv = nullptr, v_conv = nullptr;
-    cl_mem bias_x = nullptr;  // (rel_bias as ink_attn_x reads it, with the plan's tile=3: xe2/engine_ink_x.h)
+    cl_mem bias_x = nullptr;  // (rel_bias as ink_attn_x reads it, with the plan's tile=3: gemm/strategies/ink_attn.h)
     cl_mem post_conv = nullptr, ffn_conv = nullptr, probs_b = nullptr, gu_scale = nullptr, dn_scale = nullptr;
     cl_mem gu = nullptr, dn = nullptr;  // (the experts' raw rows)
     uint32_t gu_type = 0, dn_type = 0;
@@ -633,8 +633,8 @@
   // Mini), and the sliding rings' window before p: the 40 sliding slots' K / V and the drafter's sliding layers,
   // positions [p - W, p). The global slots keep every position, as Qwen's caches. The window is copied to host
   // memory only when a pass is about to overwrite it (ink_ring_guard; ~168 MB on Inkling 2 Mini at a window of
-  // 1,024): a turn whose answer and next prompt stay within the rings' spare chunk never copies it, as Gemma's
-  // rings (Engine::ring_guard)
+  // 1,024): a turn whose answer and next prompt stay within the rings' spare chunk never copies it
+  // rings (Engine::att_guard)
   size_t ink_conv_bytes() const {  // (the arena's bytes, by load_weights_inkling's layout)
     const int E = hp.n_embd, KG = hp.n_head_kv * hp.head_dim, ch[4] = {KG, KG, E, E};
     size_t n = 0;
@@ -781,6 +781,19 @@
   cl_kernel ink_k(const char* name, const std::string& more = "") {
     return kernel("ops", "-DINK_LS=256 -DINK_D=" + std::to_string(hp.head_dim) + " -DINK_EXT=1024" + more, name);
   }
+  // The norms' and ink_mix_sums / _out's kernels for T rows: with few barriers (ops_inkling.cl -DINK_E) for up to
+  // kInkMixRows rows where the GPU kind's ink_sums or ARC_INK_SUMS=1 says so, bit for bit; =0: as before. A prompt
+  // chunk has the threads busy with other rows while one waits, and gained nothing (a 245K's iGPU: 0.4 % slower)
+  cl_kernel ink_ks(const char* name, int T) {
+    static const int v = getenv("ARC_INK_SUMS") ? atoi(getenv("ARC_INK_SUMS")) : -1;
+    const bool on = T <= kInkMixRows && (v >= 0 ? v != 0 : gemm_defaults().ink_sums) && hp.n_embd % 256 == 0;
+    return ink_k(name, on ? " -DINK_E=" + std::to_string(hp.n_embd) : std::string());
+  }
+  // ink_mm_f32_sg's options: ARC_INK_F32_AHEAD=1 / 0, else the GPU kind's (GpuDefaults::ink_f32_ahead), bit for bit
+  const char* ink_f32_defs() const {
+    static const int v = getenv("ARC_INK_F32_AHEAD") ? atoi(getenv("ARC_INK_F32_AHEAD")) : -1;
+    return (v >= 0 ? v != 0 : gemm_defaults().ink_f32_ahead) ? " -DINK_F32_AHEAD" : "";
+  }
   // ARC_INK_SG: a prompt chunk's small steps with one 16-lane sub-group a row (ops_inkling.cl -DINK_SGF), the same
   // values bit for bit. A sum of 1 the row clips and the K / V store (ink_rows_kv_sg), 2 the controllers' gates
   // (ink_ctrl_fused_sg); 0 none. The default: the GPU kind's ink_sg (zero/gemm/kind_defaults.h)
@@ -822,7 +835,7 @@
         if (sg && m.K >= 256) {
           // (the router's one token with the experts' routing in its epilogue: ink_layer, gemv.h MRouteEpi)
           const bool mr = mroute_.armed && T == 1;
-          cl_kernel ks = ink_k("ink_mm_f32_sg", mr ? " -DMROUTE" + mroute_.defs : std::string());
+          cl_kernel ks = ink_k("ink_mm_f32_sg", ink_f32_defs() + (mr ? " -DMROUTE" + mroute_.defs : std::string()));
           set_args(ks, 0, m.f, x, y, m.N, m.K, T);
           if (mr) mroute_args(ks, 6, mroute_.il);
           size_t gws[1] = {((size_t)m.N * T * 16 + 63) / 64 * 64}, lws[1] = {64};
@@ -856,7 +869,7 @@
       ink_rmsnorm(x, xstride, w, out, T);
       quant_rows(out, E, Mp, T, 1);
     } else {
-      cl_kernel kk = ink_k("ink_rmsnorm_quant");
+      cl_kernel kk = ink_ks("ink_rmsnorm_quant", T);
       int EE = E, xs = xstride, MM = Mp, TT = T, a32 = 1;
       float eps = hp.eps;
       set_args(kk, 0, x, xs, w, out, EE, eps, MM, TT, aq_, asc_, absum_, a32);
@@ -887,18 +900,22 @@
     //  (ops_inkling.cl): the same values bit for bit; generation +4.4 % on the 125H, +11 % on an A770)
     if (T <= kInkMixRows) {
       const int S = nb + 1, R = S + nq * S;
-      cl_kernel ks = ink_k("ink_mix_sums");
+      cl_kernel ks = ink_ks("ink_mix_sums", T);
       set_args(ks, 0, blocks ? blocks : ink_dummy_, nb, bs, cur, q, nq, E, ink_mixs_);
       size_t gws[2] = {(size_t)R * 256, (size_t)T}, lws[2] = {256, 1};
       run("ink_mix_sums", ks, 2, gws, lws);
-      cl_kernel ko = ink_k("ink_mix_out");
+      cl_kernel ko = ink_ks("ink_mix_out", T);
       set_args(ko, 0, blocks ? blocks : ink_dummy_, nb, bs, cur, nq, out, E, out1 ? out1 : ink_dummy_,
                out2 ? out2 : ink_dummy_, sp, ink_mixs_);
       size_t gwo[2] = {((size_t)E + 255) / 256 * 256, (size_t)T}, lwo[2] = {256, 1};
       run("ink_mix_out", ko, 2, gwo, lwo);
       return;
     }
-    cl_kernel kk = ink_k("ink_mix");
+    // (the sums of several states behind one barrier, ink_mix_batch, the same values; ARC_INK_MIX_BATCH=1 / 0, unset
+    //  the kind's, gemm::GpuDefaults::ink_mix_batch)
+    static const int be = getenv("ARC_INK_MIX_BATCH") ? (atoi(getenv("ARC_INK_MIX_BATCH")) != 0 ? 1 : 0) : -1;
+    const bool batch = be >= 0 ? be == 1 : gemm_defaults().ink_mix_batch;
+    cl_kernel kk = ink_k(batch && nq <= 4 ? "ink_mix_batch" : "ink_mix");
     set_args(kk, 0, blocks ? blocks : ink_dummy_, nb, bs, cur, q, nq, out, E, out1 ? out1 : ink_dummy_,
              out2 ? out2 : ink_dummy_, sp);
     ink_rung("ink_mix", kk, T, 256);
@@ -989,7 +1006,7 @@
     cl_mem* scs[3] = {&ink_asc2_, &ink_asc3_, nullptr};
     cl_mem* sbs[3] = {&ink_absum2_, &ink_absum3_, nullptr};
     {
-      cl_kernel k3 = ink_k("ink_rms2_quant3");
+      cl_kernel k3 = ink_ks("ink_rms2_quant3", T);
       int mst = 4 * E, xs = E, EE = E, MM = Mp, TT = T, a32 = 1;
       set_args(k3, 0, x[0], x[1], x[2], ink_msgs_, mst, cg[0], cg[1], cg[2], aq_, asc_, absum_, ink_aq2_, ink_asc2_,
                ink_absum2_, ink_aq3_, ink_asc3_, ink_absum3_, xs, EE, MM, TT, a32);
@@ -1042,7 +1059,7 @@
     static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;  // (A/B: the launches of before)
     if (!unfused && !L.ctrl_down[c].f && (2 * E) % 256 == 0) {
       // (I2 step 1: ink_rms2 and ctrl_down's quantization in one launch)
-      cl_kernel k2 = ink_k("ink_rms2_quant");
+      cl_kernel k2 = ink_ks("ink_rms2_quant", T);
       int MM = Mp, a32 = 1;
       set_args(k2, 0, x, xs, ink_msgs_, moff, mst, ink_cg_, EE, MM, TT, aq_, asc_, absum_, a32);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
@@ -1064,7 +1081,7 @@
       //  272 ms of a 512-token prompt's GPU time, pp512 102 -> 120 tok/s); =0 off; =1 on discrete cards too, not
       //  measured there yet)
       static const int tile_env = getenv("ARC_INK_CTRL_TILE") ? (atoi(getenv("ARC_INK_CTRL_TILE")) != 0 ? 1 : 0) : -1;
-      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (discrete: engine_xe2.h)
+      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (gemm/switches.h)
       if ((ink_sg_steps() & 2) && T > 8 && KR % 16 == 0 && E % 128 == 0) {
         constexpr int rows = 16;  // (ICS_T: the rows a sub-group takes)
         // (32-byte registers: 256 of them, at 128 it spills 896-1,344 bytes a thread; ocloc 26.40)
@@ -1129,7 +1146,7 @@
   //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
   //  =0 off)
   // (on every GPU kind since 2026-12-02: Alchemist (two A770s, #117) and B-series (a Pro B70, tg128 17.3 -> 39.6 alone),
-  //  engine_xe2.h)
+  //  switches.h)
   cl_mem ink_apart_ = nullptr;
   cl_kernel ink_adk_ = nullptr;
   static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)
@@ -1205,6 +1222,9 @@
     cl_mem parts = ink_apart_;
     if (ink_apart_h_[0]) parts = ink_apart_h_[ink_apart_turn_], ink_apart_turn_ ^= 1;  // (ARC_INK_ATTN_DEC_PP=1)
     set_args(kk, 0, ink_q_, ink_r_, ink_s_, S.kc, S.vc, L.rel_bias, EX, NR, HH, HK, P0, W, CP, CK, NCH, parts);
+    int tn = std::max(1, std::min(ck, ext));  // (the bias table: a chunk's keys have at most this many distances)
+    CL_CHECK(clSetKernelArg(kk, 16, (size_t)G * tn * sizeof(float), nullptr));
+    set_args(kk, 17, tn);
     // (an explicit local size: the kernel's sub-groups are laid out per query head, AGENTS.md's rule)
     size_t g[2] = {(size_t)sg * G * nch, (size_t)T * HKV}, l[2] = {(size_t)sg * G, 1};
     {  // (--prof's bytes, logging only: ink_attn's count (each kv head's half K and V of the positions in range, the
@@ -1273,7 +1293,7 @@
         ink_rmsnorm_q(in[0], E, w0, ink_in_[0], T, Mp);
         return;
       }
-      cl_kernel kk = ink_k("ink_rmsnorm_quant3");
+      cl_kernel kk = ink_ks("ink_rmsnorm_quant3", T);
       int xs = E, EE = E, MM = Mp, TT = T, a32 = 1;
       float eps = hp.eps;
       set_args(kk, 0, in[0], w0, ink_in_[0], aq_, asc_, absum_, src12[1], nw12[1], ink_in_[1], ink_aq2_, ink_asc2_,

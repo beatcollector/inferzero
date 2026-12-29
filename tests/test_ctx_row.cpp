@@ -1,6 +1,7 @@
 // When a remembered --ctx auto row is used again (src/ctx_row.h). No GPU.
 #include "../src/ctx_row.h"
 #include <cstdio>
+#include <initializer_list>
 
 int main() {
   const double MiB = 1048576.0, card = 15.9 * 1024 * MiB, budget = 14.8 * 1024 * MiB;
@@ -31,6 +32,31 @@ int main() {
   expect(host_want(-GiB, 1.0, 4 * GiB, 2 * GiB).need == 0, "every weight fits the GPU: no RAM needed");
   expect(ctx_ram_holds(w.need, w.need) && ctx_ram_holds(w.need, 64 * GiB) && !ctx_ram_holds(w.need, w.need - MiB) &&
              ctx_ram_holds(0, GiB), "a row holds while the RAM its plan needed is free");
+  // a row's probes together: which free RAM the row is good for, and whether it may be remembered
+  const auto row = [&](std::initializer_list<HostWant> ps) {
+    CtxRowRam r;
+    for (const HostWant& p : ps) r.add(p);
+    return r;
+  };
+  const HostWant full = host_want(3 * GiB, 1.0, 24 * GiB, 32 * GiB), part = host_want(3 * GiB, 1.0, 24 * GiB, 25 * GiB),
+                 none = host_want(3 * GiB, 1.0, 24 * GiB, 21 * GiB), other = host_want(GiB, 1.0, 22 * GiB, 21 * GiB),
+                 fits = host_want(-GiB, 1.0, 24 * GiB, 21 * GiB);
+  expect(row({fits, fits}).keeps() && !row({fits}).none() && row({fits}).need == 0,
+         "every weight on the GPU: no RAM rule");
+  expect(row({full, fits}).keeps() && !row({full}).none() && row({full}).need == 27 * GiB,
+         "enough RAM: good from there on");
+  expect(!row({part}).keeps() && !row({none, part}).keeps() && !row({part, none}).keeps(),
+         "a part of it: not remembered");
+  expect(!row({full, none}).keeps() && !row({none, full}).keeps(), "one probe with, one without: not remembered");
+  expect(row({none, fits}).none() && row({none}).none_to == 24 * GiB, "none for want of RAM: good up to there");
+  expect(row({none, other}).none_to == 22 * GiB && row({other, none}).none_to == 22 * GiB,
+         "two of them: the lower one");
+  expect(host_want(3 * GiB, 1.0, 24 * GiB, 24 * GiB).want == 0 && host_want(3 * GiB, 1.0, 24 * GiB, GiB).want == 0 &&
+             host_want(3 * GiB, 1.0, 24 * GiB, 24 * GiB + MiB).want > 0, "none_to is where the plan changes");
+  expect(ctx_none_holds(24 * GiB, 24 * GiB) && ctx_none_holds(24 * GiB, GiB) &&
+             !ctx_none_holds(24 * GiB, 24 * GiB + MiB),
+         "such a row holds up to none_to");
+  expect(!ctx_ram_holds(kCtxNeedNever, 1024 * GiB), "a program from before never takes such a row");
   printf("test_ctx_row: %s\n", bad ? "FAILED" : "ALL OK");
   return bad != 0;
 }

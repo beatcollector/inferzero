@@ -1,4 +1,4 @@
-// The tiny synthetic models' shared parts (tools/make_tiny_inkling2.cpp, _glimmer.cpp, _gemma4.cpp): random numbers,
+// The tiny synthetic models' shared parts (tools/make_tiny_inkling2.cpp, _glimmer.cpp): random numbers,
 // an encoder for every GGUF type the engine reads (real quantizers for Q4_K / Q6_K / IQ4_XS / Q8_0 / IQ4_NL / NVFP4,
 // random codes at the block's rms for the others), and the GGUF writer. Moved out of make_tiny_inkling2 on 2026-12-21,
 // its files byte for byte the same.
@@ -226,7 +226,8 @@ struct ScaleAt { int off; char kind; };
 inline std::vector<ScaleAt> scale_fields(uint32_t t) {
   switch (t) {
     case GGML_Q4_0: case GGML_Q5_0: case GGML_Q8_0: case GGML_IQ4_NL: case GGML_Q2_0: case GGML_IQ2_XXS: case GGML_IQ2_XS:
-    case GGML_IQ2_S: case GGML_IQ3_XXS: case GGML_IQ3_S: case GGML_IQ1_S: case GGML_IQ4_XS: return {{0, 'd'}};
+    case GGML_IQ2_S: case GGML_IQ3_XXS: case GGML_IQ3_S: case GGML_IQ1_S: case GGML_IQ4_XS:
+    case GGML_Q1_0: return {{0, 'd'}};
     case GGML_Q4_1: case GGML_Q5_1: case GGML_Q8_1: case GGML_Q4_K: case GGML_Q5_K: return {{0, 'd'}, {2, 'z'}};
     case GGML_Q2_K: return {{80, 'd'}, {82, 'z'}};
     case GGML_Q3_K: return {{108, 'd'}};

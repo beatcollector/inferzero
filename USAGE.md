@@ -24,7 +24,8 @@ Download a model by hand: see [docs/install.md, section 6](docs/install.md#6-dow
 `hf download` command). `35b` in `setup.cmd` and `zero-pi 35b` is Qwen3.6 35B-A3B UD-IQ4_XS from Unsloth's MTP
 repository (MTP and images, 19 GB); `35b-gsq` downloads ISTA-DASLab's GSQ 2-bit version instead and converts it once
 with `bin\convert_gsq.exe` (no Python; no MTP; [docs/install.md, section 7](docs/install.md#7-qwen36-35b-a3b-optional-convert-the-gsq-checkpoint)). Qwen3.8
-Flash Next (`flash`, 141 GB of disk) is downloaded only when named, and the DFlash2 drafters not at all.
+Flash Next (`flash`, 141 GB of disk) is downloaded only when named. Muse Glimmer's DFlash2 drafter comes with it; the
+Qwen models' are not downloaded.
 
 ## 2. Using Pi
 
@@ -45,9 +46,6 @@ Flash Next (`flash`, 141 GB of disk) is downloaded only when named, and the DFla
 | `zero-pi inkling` | Inkling 2 Mini: a mixture of experts, ~13 tokens/s (the launchers' download is text only; with its `mmproj` next to it, it reads images) |
 | `zero-pi glimmer` | Muse Glimmer 1.5 30B: a dense 28B, new (checked on the laptop, not yet on every card); drafts with its DFlash2 drafter, reads images |
 | `zero-pi nemotron` | Nemotron-Labs Cascade 3 30B-A3B: NVIDIA's mixture of experts for code and tools; text only |
-| `zero-pi g12` | Gemma 4 12B: reads images (attach an image in Pi or the web UI) |
-| `zero-pi e4b` | Gemma 4 E4B: small and fast (~32 tokens/s with its drafter); hears audio: the voice model for Talk in the web UI |
-| `zero-pi g26` | Gemma 4 26B-A4B (Google QAT Q4_0): mixture of experts (~4B active), ~25 tokens/s with its drafter, reads images; 90K context with images, 118K with `--vision off` |
 | `zero-pi 9b` | Qwen3.5 9B: faster, medium quality |
 | `zero-pi 4b` | Qwen3.5 4B: fastest |
 | `zero-pi --think off` | No thinking (reasoning) phase: much faster answers |
@@ -89,7 +87,7 @@ server processes (times on the 27B; how the caches work: [docs/server.md, "Run t
 | You | The server processes |
 |---|---|
 | keep working in a session (agent loop) | only what is new: 5–7 s before the model starts writing, even 27K tokens into a session |
-| open a new session (`zero-pi`, `/new`) in a project used before | only your message: the project's ~4K-token system prompt comes from memory or disk (~4–5 s instead of ~40 s), also after a server restart or a model switch |
+| open a new session (`zero-pi`, `/new`) in a project used before | only your message: the project's ~4K-token system prompt comes from memory or disk (~4–5 s instead of ~40 s), also after a server restart or a model switch; after an update of inferzero or the driver it is processed once more |
 | open the first session in a new project folder | its system prompt once (~40 s); it is then kept for that folder (`%USERPROFILE%\.inferzero\zero\prefix`, its 2 latest versions, all models together at most 8 GB: `--prefix-cache-gb`) |
 | continue a session (`zero-pi -c`, `zero-pi -r`, `/resume`) right after closing it | only your new message (the server still holds that conversation) |
 | ... after another session or project used the server | only the new message: the session cache (on by default, 8 GB for all models together: the launcher's "Session cache" field or `-SessionCacheGb N`; `zero-pi --session-cache 0` turns it off) loads it from disk in seconds |
@@ -141,7 +139,7 @@ everything else is picked for you. The window shows:
   the other parts of a split file and an image projector (`mmproj`). **Pause / Continue** (the download goes on where
   it stopped, also after the window was closed: Download again), a **speed limit** (1-50 MB/s, changed while it runs),
   and a cut connection is **tried again without end** (5 s, then up to 60 s between tries; Pause stops it). A repository
-  that asks you to accept its terms (Gemma) needs a read token in `HF_TOKEN` or `hf auth login`. The files go into the
+  that asks you to accept its terms needs a read token in `HF_TOKEN` or `hf auth login`. The files go into the
   Hugging Face cache, where the server finds them. Which models fit is counted from the RAM, and on a PC with a
   discrete Arc card from the card's own memory too ("This PC has 16 GB of RAM and a GPU with 16 GB of its own");
 - **Speech to text only** (More): the server with Qwen3-ASR and no chat model (`zero-server start -Model none`;
@@ -178,7 +176,7 @@ in the inferzero folder, which setup offers to put on your PATH.
 
 ```powershell
 zero-server list                # the models on this PC: id, shortcut, size, auto context, MTP, images
-zero-server pull 4b             # download a model of the catalog (pull alone lists them: 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash g12 g31 e4b asr whisper)
+zero-server pull 4b             # download a model of the catalog (pull alone lists them: 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash asr whisper)
 zero-server status              # whether the server is running, which model is loaded, size of the conversation cache
 zero-server status -Json        # the same as JSON, for scripts (also list, presets, doctor, version)
 zero-server logs -Follow        # the server's log, new lines as they come (Ctrl+C ends it)
@@ -196,10 +194,26 @@ zero-server clear-cache         # delete every saved conversation (session cache
 zero-server start -Model 9b     # start with a particular model without opening Pi
 zero-server start -Model 27b -Ctx 32768 -NoMtp
 zero-server start -Model 27b -Ctx auto   # back to the automatic context (restarts a server with a fixed context)
-zero-server restart             # restart, for example after the GPU memory setting was changed
+zero-server restart             # restart with the same options, for example after the GPU memory setting was changed
+zero-server restart -Ctx auto   # the same, but for the options given here
+zero-server restart -Defaults   # the same model, every other option back to its default
 zero-server start -Model 35b -MtpDrafts 2 -ThinkBudget 4096 -NoSwap   # other options (see zero-server help)
 zero-server help                # the common commands and options; help options / writing / errors / all for the rest
 ```
+
+**What a restart keeps.** `zero-server restart` takes the options the running server was started with; an option given
+with it wins, and one line names what was kept. Some do not come back by themselves:
+
+- When the restart names another model, or another one was chosen in the web UI since the start: the options chosen for
+  one model (`-Ctx`, `-Chunk`, `-Vision`, `-NoMtp`, `-Drafter`, `-DFlash`, `-DSpark`, `-MtpDrafts`, `-MtpModel`,
+  `-Mmproj`, `-Alias`).
+- With `-Preset`: the preset's options are used instead (slots, GPUs, NPU and speech to text stay, unless it names them).
+- A server on another port: `-Port` says which server is meant, so give it to the restart too.
+- When no server is running, there is nothing to take over: the restart is a new start.
+
+`-Defaults` keeps none of them. The options switched on with `-Opt` are saved apart and stay in every case
+(`-DefaultOpt <id>` forgets one). A server started by an older version has not noted its options: its first restart
+keeps only the model, mode, slots, GPU count, NPU and speech to text, as before.
 
 Several GPUs: `serverz --gpus N` (`--split tensor` or `--split layer`, `--tensor-split 3,1` for unequal shares,
 [docs/multi-gpu.md](docs/multi-gpu.md)); copy drafting for edits of text already in the conversation: `--copy-draft`.
@@ -250,7 +264,7 @@ changed: server options `--expert-cache-gb`, `--expert-cache-pct`). If GPU memor
 Chrome), the cache shrinks itself by 1 GB per step instead of crashing.
 
 On a GPU with memory of its own (Arc B580 / B60 / A770) the RAM is a second tier: each expert read from the SSD
-stays in RAM (up to the free RAM less 16 GiB) and the GPU copies it from there the next time it is missing from the
+stays in RAM (up to the free RAM less 16 GiB, or half the free RAM where that is more, always leaving at least 4 GiB) and the GPU copies it from there the next time it is missing from the
 GPU cache, so a large RAM saves most SSD reads. The automatic size is no larger than the experts the GPU cache does
 not hold plus room to pack them, and a line says when the RAM leaves it short of that. `--expert-ram-gb N` sets the
 size (at most the RAM free at load less 2 GiB, with a line saying so), `--expert-ram-gb 0` turns it off.
@@ -259,15 +273,15 @@ Never on the iGPU, whose GPU memory is that RAM. A model split over several GPUs
 9.25 tok/s with it, 3.55 without (issue #4).
 
 inferzero notes:
-- The SSD cache is only for MoE models (35B, Qwen4, Flash Next, Inkling 2 Mini, Gemma 4 26B, Nemotron; the experts of
-  the 35B's MTP layer are in the same file). Dense models (27B, 9B, 4B, Muse Glimmer, Gemma 12B / 31B / E4B) keep every
+- The SSD cache is only for MoE models (35B, Qwen4, Flash Next, Inkling 2 Mini, Nemotron; the experts of
+  the 35B's MTP layer are in the same file). Dense models (27B, 9B, 4B, Muse Glimmer) keep every
   weight on the GPU, or part of them in RAM where the GPU has no room.
 - Expert files are never deleted automatically: the next start uses them right away (35B about 10 s, including
   filling the GPU cache from the last list). They are rewritten only when the GGUF changes; files of an old version
   have to be deleted by hand from `%USERPROFILE%\.inferzero\zero\`.
-- Disk space: a MoE model's experts are stored twice, in the GGUF and in the expert file (Gemma 4 26B: 14.4 + 13.2
-  GB). `bin\serverz.exe --pack <model.gguf>` turns them into a package in `%USERPROFILE%\.inferzero\zero\models\`: a
-  small GGUF with the other weights (26B: 1.6 GB) and the expert file (moved, not written again: seconds). Copy the
+- Disk space: a MoE model's experts are stored twice, in the GGUF and in the expert file.
+  `bin\serverz.exe --pack <model.gguf>` turns them into a package in `%USERPROFILE%\.inferzero\zero\models\`: a
+  small GGUF with the other weights and the expert file (moved, not written again: seconds). Copy the
   `mmproj` file next to the package for images. The model list then uses the package, and the original GGUF can be
   moved to a backup disk. The package gives bit-identical logits and the same image answers (checked on the 26B,
   20 Oct; the 35B and Flash Next run from packages too).
@@ -308,13 +322,9 @@ it passes `--mtp` for a model with an MTP block; `-Drafter off` (or `-DSpark off
 `./zero-launcher.sh --model inkling` (or `--model <Inkling .gguf>`) on Linux finds it the same way (`--dspark off` / `--dspark FILE`).
 Other models never get it.
 
-**Gemma 4 runs in its accurate mode** (float attention; the 26B and 12B with two int8 passes per matmul, E4B with
-one: [docs/architecture.md, "How it works"](docs/architecture.md#how-it-works), its KL under "Validation"). Conversations saved by an older
-mode are not loaded (they are processed again).
-
 **The NPU next to the GPU (`-Npu on`).** `zero-pi 27b --npu on` (or `zero-server start -Model 27b -Npu on`) lets
-the Intel AI Boost NPU compute part of every prompt chunk while the GPU computes the rest (Qwen3.8 27B and Gemma 4
-12B; generation unchanged). The setting stays with the server across model switches and `zero-server restart`; a
+the Intel AI Boost NPU compute part of every prompt chunk while the GPU computes the rest (Qwen3.8 27B;
+generation unchanged). The setting stays with the server across model switches and `zero-server restart`; a
 stop turns it off. Which models it helps, its cost and first-use compile: [docs/npu-experiment.md](docs/npu-experiment.md).
 
 **Two conversations at once (`-Slots 2`, inferzero).** By default the server holds one conversation and runs one
@@ -326,11 +336,10 @@ requests take turns step by step (a piece of up to 8,192 prompt tokens, or one g
 pass), sharing the GPU time evenly, so a short question is answered while the other session reads a long prompt
 (35B, a 46K-token prompt in one slot: a question sent 2 s later was answered after 9.6 s instead of after the whole
 prompt). Each slot gets the context that fits two of them (`-Ctx auto`: 27B 2 x 49,152 tokens; streamed MoE models
-aim at 128K in all and keep at least 32K per slot: 35B 2 x 65,536, its expert cache 76 -> 73 % of the experts, Gemma 4
-26B-A4B 2 x 32,768, 72 -> 65 %). When both are writing their answers, their next tokens (with their
+aim at 128K in all and keep at least 32K per slot: 35B 2 x 65,536, its expert cache 76 -> 73 % of the experts).
+When both are writing their answers, their next tokens (with their
 drafts) go through the model in one GPU pass, so the weights are read once for both: two answers at once, 27B
-7.3 -> 10.5 tokens/s together for prose, 11.6 -> 15.4 for code; 35B 20.2 -> 24.7 and 29.0 -> 30.7; Gemma 4 26B-A4B
-19.8 -> 26.2 and 19.6 -> 26.5 (Gemma's drafts are verified one slot at a time). Flash Next batches its slots too since
+7.3 -> 10.5 tokens/s together for prose, 11.6 -> 15.4 for code; 35B 20.2 -> 24.7 and 29.0 -> 30.7. Flash Next batches its slots too since
 2026-10-27, without a drafter (with DFlash2 they take turns), but on this laptop two chats get only ~1.05x together:
 each conversation reads its own missing experts from the SSD (1.43x when the experts are cached). The answers are the same as with one slot (greedy text identical; the
 engine's logits bit-identical alone, interleaved or batched). `ARC_NO_BATCH=1` turns the batching off (turns only).
@@ -338,10 +347,10 @@ engine's logits bit-identical alone, interleaved or batched). `ARC_NO_BATCH=1` t
 **Qwen3.8 Flash Next (inferzero only).** A MoE model with 512 experts fetched from the SSD (like the 35B). Run
 `serverz.exe` with `-m` pointing to the first file (`...-IQ3_S-00001-of-00002.gguf`); the second file must be in the
 same folder (or use `zero-pi flash` / `zero-server start -Model flash`). The first start writes a 56 GB expert file
-to `%USERPROFILE%\.inferzero\zero\` (~9.5 minutes); later loads through the server take ~21–26 s. It writes ~6–7
+(~9.5 minutes; where: "On first use", above); later loads through the server take ~21–26 s. It writes ~6–7
 tokens/s (the expert cache holds about a fifth of the experts at 131K); prompts: 166 tokens/s at 4K, ~145-163 at
 9-32K, ~123 at 125K, in its fast mode (below). The automatic context is 131,072 in the fast mode and 106,496 in the
-precise one; up to 262,144 with `--ctx`. It starts in its Precise mode (since 2026-11-22): KL against the CPU
+precise one; up to 262,144 with `--ctx`. It starts in Balanced (since 2026-12-27; Precise before). Precise: KL against the CPU
 reference 0.0033 on 480 tokens of markdown and 0.0073 on 3,584 of prose, under the 0.015 limit, with prompts at about
 60 % of the Fast mode's speed (the laptop, 3,584 tokens: 74.8 against 127.7 tokens/s; how it was repaired:
 [docs/flash-precise-repair-2026-11-13.md](docs/flash-precise-repair-2026-11-13.md)). Fast is for text work such as
@@ -357,7 +366,8 @@ reads images with its projector next to it (bartowski's `mmproj-Qwen3.8-Flash-Ne
 file in `%USERPROFILE%\.inferzero\zero\models` works too.
 
 **Modes: Fast, Balanced, Precise.** Qwen4 35B-A3B (experimental) and Flash Next can run in three ways, speed against
-accuracy (NemoChonk has two, Fast and Precise). Every other model has one.
+accuracy (NemoChonk has two, Fast and Precise). Every other model has one. NemoChonk is text only so far, and the
+launchers do not download it: with its files in a models folder it is in the model lists.
 
 | Mode | What it is | Good for |
 |---|---|---|
@@ -374,8 +384,7 @@ Where to choose it:
   `./zero-launcher.sh`; `zero-server start -Mode fast` on Windows. `MODE` in Docker. A restart and a model switch keep it.
 - **An API client or Pi's `/model`**: the model's id with `-fast`, `-balanced` or `-precise` after it (`qwen4-35b-a3b-fast`).
 
-Without a choice Qwen4 starts in Balanced and Flash Next in Precise; **Pi starts both in Balanced** (`zero-pi --mode precise`
-for the other). A server that is already running keeps its mode. Before 2026-12-25 the modes were separate switches;
+Without a choice both start in Balanced (Flash Next since 2026-12-27; in Precise before). A server that is already running keeps its mode. Before 2026-12-25 the modes were separate switches;
 those are gone, and a program given one says what to write now:
 
 | Before | Now |
@@ -383,13 +392,13 @@ those are gone, and a program given one says what to write now:
 | `--fast`, `-Fast`, `-NoPrecise`, `--no-opt fn_precise` | `--mode fast` |
 | `--faster-precise`, `-FasterPrecise` | `--mode balanced` |
 | `--precise-f16`, `-PreciseF16` | `--mode precise` |
-| `--precise`, `-Precise` | nothing (the model's default), or one of the two above |
+| `--precise`, `-Precise` | nothing (Balanced, the default), or `--mode precise` |
 
 What was measured. Qwen4 in Balanced: KL 0.00908 on the prompt and 0.00651 token by token on 480 tokens of this guide
 (the laptop; an A750 0.01107 / 0.00738), about 0.6 GiB less than Precise at 64K, which on an 8 GB A750 took its
 generation from 25-27 to 34-35 tok/s (PR #233). Precise: 0.00560 / 0.00293. Fast: on an Arc 130T a 6,762-token prompt
-at 386 tok/s against 260-285 in Precise, KL 0.02377 against 0.01400 (PR #256). **Flash Next in Balanced has not been
-checked for accuracy yet.**
+at 386 tok/s against 260-285 in Precise, KL 0.02377 against 0.01400 (PR #256). Flash Next in
+Balanced: 0.0005 on code and 0.0049 on prose, Precise 0.0004 and 0.0030 (#308).
 
 Stop the server (`zero-server stop`) before using the laptop for other heavy GPU work (games, video editing), or
 before moving or rebuilding the inferzero folder.
@@ -404,18 +413,17 @@ issue #37). With several cards it runs one model over them:
 .\bin\serverz.exe -m <model.gguf> --gpus 4 --slots 4
 ```
 
-- Both splits: Qwen dense models, the 35B-A3B, Qwen4, Flash Next, Muse Glimmer and Inkling 2 (with its DSpark
-  drafter; its images on one GPU only). By layers only (`--split layer`): Gemma 4, every size, since 2026.12.24.01. By
-  tensors only: DeepSeek-V4.1-Flash.
+- Both splits: Qwen dense models, the 35B-A3B, Qwen4, Flash Next, Muse Glimmer, Nemotron-H, NemoChonk
+  and Inkling 2 (with its DSpark drafter; its images on one GPU only). By tensors only: DeepSeek-V4.1-Flash.
 - A model that cannot be split the way asked loads on one GPU.
-- Images work on a split Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Muse Glimmer or Gemma 4: the encoder loads on GPU 0
+- Images work on a split Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, or Muse Glimmer: the encoder loads on GPU 0
   alone, and the automatic context keeps its room there. `--mmproj -` leaves it out.
 - MTP and DFlash2 drafting work on both splits (`--mtp`, `--dflash`; by layers MTP helps dense models, while Qwen4 and
   Flash Next lose speed). The caches on disk are off on a split model for now.
 - If a GPU hangs, `/health` answers 503 with `"status": "error"` until a restart, and so do new chat requests, at
   once and before anything streams (#242). 503 with `"loading"` or `"compiling"` is a model switch: wait, no restart.
 
-What to measure on such a card, and the switches: [docs/xe2-tuning.md](docs/xe2-tuning.md). The split and its
+What to measure on such a card, and the switches: [docs/tuning.md](docs/tuning.md). The split and its
 failsafes: [docs/multi-gpu.md](docs/multi-gpu.md).
 
 ## 4. Web UI and other apps
@@ -429,7 +437,7 @@ While the server is running:
     bin on a chat deletes its folder with its files (other chats keep their own copies).
   - **The model** in the chat header: click its name to pick another model or variant; the server loads it with the
     next message (5-40 s). Under the name: the context used, and whether thinking and web search are on.
-  - **Attachments** with the paperclip, drag-and-drop or paste: text files, images (Gemma 4 12B / E4B / 26B, Qwen3.5
+  - **Attachments** with the paperclip, drag-and-drop or paste: text files, images (Qwen3.5
     4B / 9B, Qwen3.8 27B, Qwen3.6 35B, Qwen4, Flash Next, Inkling 2 Mini, Muse Glimmer), audio. Each file goes into the
     chat's folder; messages refer to it, and the model also gets its name, type, size and upload time.
   - **@ in the message** lists the files uploaded before (filtered as you type): Enter or a click attaches one again,
@@ -550,7 +558,7 @@ While the server is running:
   folder works too), so every chat of the project and any model finds them (`list_files` with scope `project`).
   Only this computer and the server's own page can do this, and only with the chat's own project.
 
-  The text keeps the image's language. For questions about a document, use Qwen3.5 4B / 9B or Gemma 4 instead
+  The text keeps the image's language. For questions about a document, use Qwen3.5 4B / 9B instead
   ([tools/server_ocr.h](tools/server_ocr.h)).
 - **Web UI: Transcripts and Meetings** (the left rail's second and third buttons; the server started with
   `--whisper auto`, or `zero-server start -Whisper auto`, or with no chat model: `zero-server start -Model none`, the
@@ -562,8 +570,8 @@ While the server is running:
     slower), **Accurate** (beam 5) or **Fast**, and a **Glossary** of names and terms the speech uses: jargon,
     abbreviations, people's names, written as you want them (written inside a casual sentence, the text keeps a
     casual spelling). **Model**: Qwen3-ASR (the default: the most complete on noisy mixed Indonesian and English, one text
-    without word times; the glossary helps it most), Gemma 4 E4B (the most readable on clear speech, but it can add
-    sentences over noise; the server switches its chat model to E4B) or Whisper large-v3 (every word's time); it can
+    without word times; the glossary helps it most)
+    or Whisper large-v3 (every word's time); it can
     be changed any time, each file keeps the one it was added with ([docs/qwen3-asr.md](docs/qwen3-asr.md)). Open a transcript: it plays with its media and lights the word being said; click a word or a time to
     play from there; double-click a line to correct it; **Find / Replace all** changes a term everywhere; tick the
     formats (SRT, WebVTT, YouTube SBV / SRV3, ASS, TTML, text, Markdown, CSV, Remotion captions / pipeline, JSON) and
@@ -589,8 +597,7 @@ While the server is running:
     Transcripts list, transcribed as Me / Others.
   - **Audio in a chat**: an attached audio file or a voice message reaches every model as text written by
     Qwen3-ASR (Whisper when Qwen3-ASR is off; long recordings as a document the model reads by parts). Settings >
-    Voice > **Speech**: written by the speech model (every model), or "The model hears it" (Gemma 4 E4B / 12B get the sound itself; ~0.2 s quicker in
-    Talk).
+    Voice > **Speech** picks which of the two.
 - **Web UI: web search.** Turn on **Web search** in the settings and the model can search the web (`web_search`) and
   read pages (`web_fetch`): each search or page shows as a card in its answer (with the links), and the answer goes
   on with what it found. The server does the requests itself: it asks Brave Search, Bing, DuckDuckGo and Wikipedia
@@ -599,7 +606,7 @@ While the server is running:
   turns pages into plain text; it only reaches public http(s) addresses (nothing on this machine or the local
   network). The model can also follow links and open files: a GitHub issue comes with all its comments and a list of
   the files attached to it; a PDF, Word, Excel or PowerPoint file (up to 20 MB) is read and saved in the chat's files;
-  an image is saved and shown to a model that sees images (Gemma 4, Qwen with its mmproj); an audio file (up to 60 MB, its
+  an image is saved and shown to a model that sees images (Qwen with its mmproj); an audio file (up to 60 MB, its
   first 30 minutes) is saved and written out by the speech model. **web_view** shows the model a page as a browser does: Microsoft Edge
   opens it unseen and takes a screenshot (for a model that sees images) and the page's text after its scripts ran. Edge
   gets a new empty profile each time (nothing of yours) and can only reach public addresses. Other clients can use the
@@ -619,7 +626,7 @@ While the server is running:
   are saved in the chat's files as `<name> (notes).md`, so a later question reads them at once (a 57 KB README with a
   16K context: 3 parts, 3 minutes on Qwen 3.5 4B).
   **Scanned PDFs** (pages that are images, without text) are read by the loaded model when it sees images (Qwen 3.5
-  4B / 9B, Gemma 4 E4B / 12B / 26B with their mmproj): `read_file` with `pages` has it transcribe those pages from
+  4B / 9B with their mmproj): `read_file` with `pages` has it transcribe those pages from
   their images first, up to 4 a call (10-60 s a page: ~1,000 image tokens, then the text), and the text is kept with
   the file (the chat folder's `.pages\<id>.json`), so later reads, other chats and `search_file` use it without the
   vision model. JPEG, Flate and CCITT fax images are read; JBIG2 and JPEG 2000 scans are not. A model without an
@@ -671,8 +678,7 @@ While the server is running:
   each sentence is detected after a second of quiet, and the answer is read aloud while it is written. Speak while
   it talks to interrupt it; press the headset again to stop. With speech to text on the server (`--whisper auto`, or
   `zero-server start -Whisper auto`: Qwen3-ASR by default) your speech is written as text first, so both work with
-  every model; without it they need Gemma 4 E4B or 12B, which hear the recording
-  themselves. Something you said just before stopping Talk waits in the message box instead of being sent. Pick the reading voice and
+  every model. Something you said just before stopping Talk waits in the message box instead of being sent. Pick the reading voice and
   speed in the settings (Windows: Settings > Time & language > Speech adds an Indonesian voice). The audio goes only
   to this server. Headphones avoid the AI hearing itself.
   With **Web** ticked as well, searches run in the background while you talk: the AI says it is looking, and
@@ -700,7 +706,7 @@ While the server is running:
   message would make the context almost full, the older messages are summarized by the model first, then the
   conversation continues with the summary + the last exchanges. The **Compact** button does this at any time;
   **Stop** cancels it.
-- **Well-formed tool calls** (Gemma 4 and Qwen): the server keeps every tool call valid for the tool's schema
+- **Well-formed tool calls** (Qwen and NemoChonk): the server keeps every tool call valid for the tool's schema
   ([docs/server.md, "Run the server by hand"](docs/server.md#run-the-server-by-hand); `ARC_TOOL_CONSTRAINT=0` turns it off).
 - **NemoChonk always reasons**: its levels are `low`, `high` (the default) and `max`; a request that turns thinking off
   gets `low`, and the web UI shows no "Off" for it.
@@ -843,12 +849,9 @@ A line at load says when either limit applies. The launcher window shows the cur
 | Model | Default context |
 |---|---|
 | Qwen3.8 27B | 65,536 with images + MTP + DFlash2 (`27b`); 90,112 `27b-df`; 110,592 `27b-mtp` / `27b-nodf`; 143,360 `27b-vision`; 188,416 `27b-std` |
-| Gemma 4 26B-A4B | 90,112 with images + drafter (`g26`); 118,784 `g26-mtp`; 102,400 `g26-vision`; 131,072 `g26-std`; the expert cache keeps at least 0.6 of the free memory (generation at 36K of depth: 11.4 tok/s with a 49K context, 10.5 with 131K) |
 | Qwen3.6 35B-A3B | 131,072 automatically (images + MTP + DFlash2; the automatic context reserves 128K, then sizes the expert cache: ~76-81 % of the experts cached); up to 262,144 with `--ctx 262144` or the `-std` variant (71-77 % cached) |
 | Qwen3.8 Flash Next | 131,072 automatically (~20-25 % of the experts cached); up to 262,144 with `--ctx` |
 | Qwen3.5 9B / 4B | 262,144 tokens (full) |
-| Gemma 4 12B | 262,144 tokens (full) |
-| Gemma 4 E4B | 131,072 tokens (full) |
 
 **Speed or context.** When memory is short, a model can run in a faster form (its decoded weights kept on the GPU,
 or every weight on the GPU) or leave more room for context (the weights decoded as needed, and on an integrated GPU
@@ -895,6 +898,11 @@ sessions remember it and refuse to load with the other setting. With it, `ARC_KV
 the 8-bit copy and the older ones in 4 bits, for about 66 KB a layer and kv head at 256 keys. Saved sessions do not keep this copy:
 the keys a loaded session holds are read in 4 bits, and the new tokens' keys go to the 8-bit copy.
 
+`ARC_KV_V8R` rotates the 8-bit cache's rows the same way without making them smaller, to lose less to rounding: `1` the
+values, `2` queries and keys, `3` all of them, `0` none. `3` is the default of Qwen4's balanced mode on
+GPUs with matrix units (XMX) since 2026-12-27: long prompts then use them for the attention. Saved
+sessions remember it: one saved by an earlier version is not loaded, and its prompt is read again.
+
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left
 for Windows: if the laptop becomes slow or stops responding while a model runs, lower the GPU memory setting.
 
@@ -914,11 +922,9 @@ then process the new conversation again. The server cannot simply drop old token
 Qwen3.5/3.8 keep a state that cannot "forget" individual tokens.
 
 Between turns the cache keeps the conversation: a new message processes only itself. Qwen keeps its DeltaNet state
-at the end of each prompt, the start of the model's turn and the turn start after the user's last message. Gemma 4's
-sliding-window layers keep a ring of ~4K positions beyond their window; since 2026-10-31 the same points keep a copy
-of that ring too, and a tool call goes into the prompt without its reasoning every turn, so a long answer or a long
-tool result no longer makes the next turn process the whole conversation again (E4B: a follow-up after a 20K-token
-file read 0.8 s, 38 s before). In the web UI, a document too long for the context is better read with
+at the end of each prompt, the start of the model's turn and the turn start after the user's last message. The
+sliding-window layers of other models keep a ring of positions beyond their window, and the same points keep a copy of
+that ring. In the web UI, a document too long for the context is better read with
 `digest_file` (section 4, Files) than in parts inside one answer: its parts do not use the answer's tool rounds.
 
 ## 6. How fast
@@ -930,8 +936,7 @@ comparison: [docs/before-after.md, "Where it stands"](docs/before-after.md#where
   ~50 with DFlash2, Indonesian ~22 with MTP; 12.6-13.0 tokens/s deep in a 128K context.
 - Qwen3.8 27B: reads ~135 tokens/s; writes 4.9 tokens/s, code 18.1 with DFlash2 + MTP, Indonesian ~7 with MTP.
 - Qwen3.8 Flash Next: reads ~164 tokens/s (4K) to 123 (125K); writes ~6-7 tokens/s.
-- Gemma 4: 26B reads ~252 tokens/s (4K), writes ~25 with its drafter; 12B 137 / 19; E4B ~724 / 32.
-- Images: a 1,064-token image takes ~7.4 s on Gemma 4 26B, ~3 s on E4B and the Qwen models.
+- Images: a 1,064-token image takes ~3 s on the Qwen models.
 - Very long prompts are read more slowly (attention gets heavier), and drafting helps code more than prose.
 
 Tips:
@@ -994,5 +999,5 @@ when the server starts, so kernel changes do not need a build.
 Compiled kernels are saved in `%USERPROFILE%\.inferzero\kernels`, so only the first use of each variant waits for
 compilation.
 Regression tests: `.\tests\run_tests.ps1` finds the models itself (`-ListModels` shows which), or give them:
-`-Model4B`, `-Model27B`, `-Model35B`, `-ModelGemma` (12B), `-ModelFlashNext` (the packaged file first, else the
+`-Model4B`, `-Model27B`, `-Model35B`, `-ModelFlashNext` (the packaged file first, else the
 first part).

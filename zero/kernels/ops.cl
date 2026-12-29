@@ -1,6 +1,6 @@
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 // Non-GEMM kernels of the forward passes (norms, activation quantization, Gated DeltaNet, RoPE, attention,
-// Gemma 4 and MTP helpers). Activation quantization layout matches kernels/gemm.cl.
+// MTP helpers). Activation quantization layout matches kernels/gemm.cl.
 // The first part of them (KernelParts in zero/clrt.h): the common definitions, the norms and activation
 // quantization, Whisper's helpers and Gated DeltaNet; the parts after it are ops_attn.cl, ops_attn_g.cl, ops_vit.cl,
 // ops_flashnext.cl and ops_dflash.cl, each built with the ones before it.
@@ -10,13 +10,17 @@
 #ifndef SB
 #define SB 1
 #endif
-// Gemma 4's float attention: the K rows in f32 (-DK_F16: in f16, Qwen3 dense: its float attention reads half the K
-// bytes. Qwen3-ASR, 72-token prompt against f32: KL < 0.00001 either way (max 0.00004); attention -10 %, one token
-// at 2048 of context 26.8 -> 27.9 tok/s; Gemma 4 too since 2026-11-11, ARC_G4_KF16=0: f32)
+// The float attention (ops_attn_g.cl): the K rows in f32 (-DK_F16: in f16, half the K bytes to read. Qwen3-ASR,
+// 72-token prompt against f32: KL < 0.00001 either way (max 0.00004); attention -10 %, one token at 2048 of context
+// 26.8 -> 27.9 tok/s)
 #ifdef K_F16
 #define KC_T half
 #define KLD16(p) vload_half16(0, p)
 #define KST1(x, p) vstore_half(x, 0, p)
+#elif defined(K_I8)  // (int8 rows with their scales behind them: read by -DFA_SETS alone, ops_attn_g.cl)
+#define KC_T char
+#define KLD16(p) convert_float16(vload16(0, p))
+#define KST1(x, p) (*(p) = convert_char_sat_rte(x))
 #else
 #define KC_T float
 #define KLD16(p) vload16(0, p)
@@ -25,7 +29,7 @@
 // and the V rows in f16
 #define VC_T half
 #define VC_RAW ushort
-#define VLD4(p) vload_half4(0, p)
+#define VLD4(p) vload_half4(0, p)  // (this and the next: also as VLD##n, FA_LDP in ops_attn_g.cl)
 #define VLD8(p) vload_half8(0, p)
 #define VLD16(p) vload_half16(0, p)
 #define VST1(x, p) vstore_half(x, 0, p)
@@ -34,7 +38,6 @@
 // shared expert's swiglu_quant in the routed experts' gate / up launch: the same functions, so the same bytes;
 // zero/engine_setup.h swq_src)
 inline float silu(float x) { return x / (1.0f + exp(-x)); }
-inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + tanh(0.7978845608f * (x + 0.044715f * x * x * x))); }
 
 // Quantizes superblock s of row m to int8. Lane l holds v[i] = element s*256 + 16*l + i.
 // Scale per 256 elements (asc [K/256][M]) or, with act32, per 32 elements (asc [K/32][M]).
@@ -113,9 +116,9 @@ inline float relu2(float x) {
 #endif
   return r * r;
 }
-// superblock s of row m of y = silu(gate) * up (or gelu_tanh(gate) * up; with `fused` gr holds y already), quantized:
+// superblock s of row m of y = silu(gate) * up (with `fused` gr holds y already), quantized:
 // swiglu_quant's body, and moe_gateup_q's -DGU_SWQ row (decode_moe.cl). gr: the row, [gate | up] (2F) or y (F)
-inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool valid, int fused, int gelu,
+inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool valid, int fused,
                       __global char* aq, __global float* asc, __global ushort* absum, int act32) {
   const int lane = get_sub_group_local_id();
   const int base = s * 256 + 16 * lane;
@@ -141,18 +144,13 @@ inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool
       const float16 u = vload16(0, gr + F + base);
       const float uv[16] = {u.s0, u.s1, u.s2, u.s3, u.s4, u.s5, u.s6, u.s7,
                             u.s8, u.s9, u.sa, u.sb, u.sc, u.sd, u.se, u.sf};
-      if (gelu) {
-#pragma unroll
-        for (int i = 0; i < 16; ++i) v[i] = gelu_tanh(gv[i]) * uv[i];
-      } else {
 #ifdef SWI_CLAMP  // (DeepSeek-V4.1's shared expert: silu(min(g, L)) * clamp(u, -L, L))
 #pragma unroll
-        for (int i = 0; i < 16; ++i) v[i] = silu(fmin(gv[i], SWI_CLAMP)) * clamp(uv[i], -SWI_CLAMP, SWI_CLAMP);
+      for (int i = 0; i < 16; ++i) v[i] = silu(fmin(gv[i], SWI_CLAMP)) * clamp(uv[i], -SWI_CLAMP, SWI_CLAMP);
 #else
 #pragma unroll
-        for (int i = 0; i < 16; ++i) v[i] = silu(gv[i]) * uv[i];
+      for (int i = 0; i < 16; ++i) v[i] = silu(gv[i]) * uv[i];
 #endif
-      }
     }
   }
   quant_store16(v, s, m, M, F, aq, asc, absum, act32);
@@ -174,8 +172,18 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
   const bool valid = m < M_valid;
   __global const float* xr = x + (size_t)(m + row_off) * K;
   float ss = 0.0f;
+#ifdef NQ_K
+  // (-DNQ_K=<K>, a pass of 1-8 rows, a work-group of 256: the row's reads all sent before the first is used, the same
+  //  sum in the same order)
+  float xs[NQ_K / 256];
+#pragma unroll
+  for (int j = 0; j < NQ_K / 256; ++j) xs[j] = xr[get_local_id(0) + j * 256];
+#pragma unroll
+  for (int j = 0; j < NQ_K / 256; ++j) ss += xs[j] * xs[j];
+#else
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += xr[i] * xr[i];
+#endif
   ss = work_group_reduce_add(ss);
   const float r = rsqrt(ss / K + eps);
   const int lane = get_sub_group_local_id();
@@ -210,21 +218,108 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
   }
 }
 
+// -DSTREAM_W=n (stream_read, stream_write below): n streams, and the weights of a row's own, row m of rw (stride ldw):
+// [read n | write n | mix n x n, from stream j to stream k at j * n + k] (DeepSeek-V4.1's, stream_mix_row below)
+#ifdef STREAM_W
+// sum_j w[j] x_j[i .. i + 15], and one value of it: the streams in order from zero
+inline float16 stream_sum16(__global const float* xr, const float* w, int K, int i) {
+  float16 y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * vload16(0, xr + (size_t)j * K + i);
+  return y;
+}
+inline float stream_sum1(__global const float* xr, const float* w, int K, int i) {
+  float y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * xr[(size_t)j * K + i];
+  return y;
+}
+#define STREAM_MIX ((2 + STREAM_W) * STREAM_W)
+// A row's weights (the layout above) from its products red [STREAM_MIX] with the row, times rs, the row's norm:
+// read = sigmoid(m s0 + b) + 1e-6, write = 2 sigmoid(m s1 + b), mix = Sinkhorn of m s2 + b (each row's softmax + ep,
+// a column step, then iters - 1 row and column steps); base [STREAM_MIX], scale [3]
+inline void stream_mix_row(const float* red, float rs, __global const float* base, __global const float* scale,
+                           float ep, int iters, float* o) {
+  for (int j = 0; j < STREAM_W; ++j) {
+    o[j] = 1.0f / (1.0f + exp(-(red[j] * rs * scale[0] + base[j]))) + 1e-6f;
+    o[STREAM_W + j] = 2.0f / (1.0f + exp(-(red[STREAM_W + j] * rs * scale[1] + base[STREAM_W + j])));
+  }
+  float c[STREAM_W * STREAM_W];
+  for (int j = 0; j < STREAM_W; ++j) {
+    float mx = -INFINITY;
+    for (int k = 0; k < STREAM_W; ++k) {
+      const int q = 2 * STREAM_W + j * STREAM_W + k;
+      c[j * STREAM_W + k] = red[q] * rs * scale[2] + base[q];
+      mx = fmax(mx, c[j * STREAM_W + k]);
+    }
+    float z = 0.0f;
+    for (int k = 0; k < STREAM_W; ++k) z += c[j * STREAM_W + k] = exp(c[j * STREAM_W + k] - mx);
+    for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] = c[j * STREAM_W + k] / z + ep;
+  }
+  for (int it = 0; it < iters; ++it) {
+    if (it > 0)
+      for (int j = 0; j < STREAM_W; ++j) {
+        float s = 0.0f;
+        for (int k = 0; k < STREAM_W; ++k) s += c[j * STREAM_W + k];
+        for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] /= s + ep;
+      }
+    for (int k = 0; k < STREAM_W; ++k) {
+      float s = 0.0f;
+      for (int j = 0; j < STREAM_W; ++j) s += c[j * STREAM_W + k];
+      for (int j = 0; j < STREAM_W; ++j) c[j * STREAM_W + k] /= s + ep;
+    }
+  }
+  for (int i = 0; i < STREAM_W * STREAM_W; ++i) o[2 * STREAM_W + i] = c[i];
+}
+
+// The same from the products alone (red [M][STREAM_MIX], the shared f32 strategy's): the row's norm summed here.
+// grid (256, M), local (256, 1).
+__kernel void stream_mix(__global const float* x, int XW, __global const float* red, __global const float* base,
+                         __global const float* scale, float eps, float ep, int iters, __global float* rw) {
+  const int m = get_group_id(1), l = get_local_id(0);
+  __global const float* xr = x + (size_t)m * XW;
+  float ss = 0.0f;
+  for (int i = l; i < XW; i += 256) ss += xr[i] * xr[i];
+  ss = work_group_reduce_add(ss);
+  if (l != 0) return;
+  float r[STREAM_MIX], o[STREAM_MIX];
+  for (int j = 0; j < STREAM_MIX; ++j) r[j] = red[(size_t)m * STREAM_MIX + j];
+  stream_mix_row(r, rsqrt(ss / XW + eps), base, scale, ep, iters, o);
+  for (int j = 0; j < STREAM_MIX; ++j) rw[(size_t)m * STREAM_MIX + j] = o[j];
+}
+#endif
+
 // ---- residual streams with small matrices (zero/engine_streams.h, Hparams::hc_lin): 3 streams of K values a row.
 // stream_read: y = rmsnorm(rd.x s0 + rd.y s1 + rd.z s2) * w, f32 into hout and quantized for the next GEMM
 // (-DSTREAM_F32:
 // the f32 rows alone). Work-group and grid as rmsnorm_quant's
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void stream_read(__global const float* x, int row_off, float4 rd, __global const float* w, int K, int M,
-                          int M_valid, float eps, __global float* hout, __global char* aq, __global float* asc,
-                          __global ushort* absum, int act32) {
+__kernel void stream_read(__global const float* x, int row_off,
+#ifdef STREAM_W
+                          __global const float* rw, int ldw,
+#else
+                          float4 rd,
+#endif
+                          __global const float* w, int K, int M, int M_valid, float eps, __global float* hout,
+                          __global char* aq, __global float* asc, __global ushort* absum, int act32) {
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
+#ifdef STREAM_W
+  __global const float* xr = x + (size_t)(m + row_off) * STREAM_W * K;
+  float rd[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) rd[j] = valid ? rw[(size_t)(m + row_off) * ldw + j] : 0.0f;
+#else
   __global const float* xr = x + (size_t)(m + row_off) * 3 * K;
+#endif
   float ss = 0.0f;
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) {
+#ifdef STREAM_W
+      const float s = stream_sum1(xr, rd, K, i);
+#else
       const float s = rd.x * xr[i] + rd.y * xr[K + i] + rd.z * xr[2 * K + i];
+#endif
       ss += s * s;
     }
   ss = work_group_reduce_add(ss);
@@ -234,11 +329,16 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
        s += get_num_groups(0) * get_num_sub_groups()) {
     const int base = s * 256 + 16 * lane;
     float16 y = 0.0f;
+#ifdef STREAM_W  // (the rows past the chunk's: zeros in hout too)
+    if (valid) y = stream_sum16(xr, rd, K, base) * r * vload16(0, w + base);
+    vstore16(y, 0, hout + (size_t)m * K + base);
+#else
     if (valid) {
       y = rd.x * vload16(0, xr + base) + rd.y * vload16(0, xr + K + base) + rd.z * vload16(0, xr + 2 * K + base);
       y = y * r * vload16(0, w + base);
       vstore16(y, 0, hout + (size_t)m * K + base);
     }
+#endif
 #ifndef STREAM_F32
     const float v[16] = {y.s0, y.s1, y.s2, y.s3, y.s4, y.s5, y.s6, y.s7,
                          y.s8, y.s9, y.sa, y.sb, y.sc, y.sd, y.se, y.sf};
@@ -247,6 +347,51 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
   }
 }
 // stream_write: s = mix s + write u for the 3 streams of row m; mw: mix [3][3], then write [3]. grid (K / 8, M)
+#ifdef STREAM_W
+// -DSTREAM_MIXP: row m's weights made here first, and stored in rw for the next read: from the products' partial sums,
+// ns slices a row (part [M][ns][STREAM_MIX + 1], the last one the sum of squares; the slices in order). For a few rows:
+// every work-item makes them
+__kernel void stream_write(__global float* x, __global const float* u,
+#ifdef STREAM_MIXP
+                           __global float* rw, int ldw, int K, __global const float* part, int ns, int XW,
+                           __global const float* base, __global const float* scale, float eps, float ep, int iters
+#else
+                           __global const float* rw, int ldw, int K
+#endif
+                           ) {
+  const int i = get_global_id(0) * 8;
+  const size_t m = get_global_id(1);
+  __global float* s = x + m * STREAM_W * K + i;
+#ifdef STREAM_MIXP
+  float red[STREAM_MIX], mw[STREAM_MIX], ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_MIX; ++j) red[j] = 0.0f;
+  for (int sl = 0; sl < ns; ++sl) {
+    __global const float* p = part + (m * ns + sl) * (STREAM_MIX + 1);
+#pragma unroll
+    for (int j = 0; j < STREAM_MIX; ++j) red[j] += p[j];
+    ss += p[STREAM_MIX];
+  }
+  stream_mix_row(red, rsqrt(ss / XW + eps), base, scale, ep, iters, mw);
+  if (i == 0)
+    for (int j = 0; j < STREAM_MIX; ++j) rw[m * ldw + j] = mw[j];
+  const float* w = mw + STREAM_W;
+#else
+  __global const float* w = rw + m * ldw + STREAM_W;
+#endif
+  const float8 r = vload8(0, u + m * K + i);
+  float8 v[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) v[j] = vload8(0, s + (size_t)j * K);
+#pragma unroll
+  for (int k = 0; k < STREAM_W; ++k) {
+    float8 a = w[k] * r;
+#pragma unroll
+    for (int j = 0; j < STREAM_W; ++j) a += w[STREAM_W + j * STREAM_W + k] * v[j];
+    vstore8(a, 0, s + (size_t)k * K);
+  }
+}
+#else
 __kernel void stream_write(__global float* x, __global const float* u, float16 mw, int K) {
   const int i = get_global_id(0) * 8;
   const size_t m = get_global_id(1);
@@ -256,6 +401,7 @@ __kernel void stream_write(__global float* x, __global const float* u, float16 m
   vstore8(mw.sa * r + mw.s3 * a + mw.s4 * b + mw.s5 * c, 0, s + K);
   vstore8(mw.sb * r + mw.s6 * a + mw.s7 * b + mw.s8 * c, 0, s + 2 * K);
 }
+#endif
 
 // x[m] += rmsnorm(t[m]) * w at eps: an attention's or FFN's output norm added to the residual stream
 // (Hparams::post_norms, Muse Glimmer: at its own eps, 1e-8, not the pre-norms'; zero/engine_qwen.h block_out).
@@ -271,6 +417,75 @@ __kernel void post_norm_add(__global float* x, __global const float* t, __global
   const float r = rsqrt(ss / K + eps);
   for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] += tr[i] * r * w[i];
 }
+#ifdef PNA_K
+// post_norm_add for a pass of 1-8 rows (-DPNA_K=<K>), its reads sent before the first is used: grid (256 * G, M), local
+// (256, 1). Every work-group sums the whole row in post_norm_add's order (the same r) and adds its share of the row
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void post_norm_add_few(__global float* x, __global const float* t, __global const float* w, int K, float eps) {
+  const int m = get_group_id(1), l = get_local_id(0), g = get_group_id(0), G = get_num_groups(0);
+  __global const float* tr = t + (size_t)m * PNA_K;
+  __global float* xr = x + (size_t)m * PNA_K;
+  float ts[PNA_K / 256];
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) ts[j] = tr[l + j * 256];
+  float ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) ss += ts[j] * ts[j];
+  ss = work_group_reduce_add(ss);
+  const float r = rsqrt(ss / K + eps);
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j)
+    if (j % G == g) xr[l + j * 256] += ts[j] * r * w[l + j * 256];
+}
+// post_norm_add and the rmsnorm_quant after it (weights w2, eps2) in one launch, a pass of 1-8 rows: one work-group of
+// 256 a row, the new residual row kept in local memory for the quantization. The same sums in the same order
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void post_norm_add_quant(__global float* x, __global const float* t, __global const float* w, int K, float eps,
+                                  __global const float* w2, float eps2, int M, __global char* aq, __global float* asc,
+                                  __global ushort* absum, int act32) {
+  const int m = get_group_id(1), l = get_local_id(0), lane = get_sub_group_local_id();
+  __global const float* tr = t + (size_t)m * PNA_K;
+  __global float* xr = x + (size_t)m * PNA_K;
+  __local float row[PNA_K];
+  float ts[PNA_K / 256], xs[PNA_K / 256], ws[PNA_K / 256];
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) ts[j] = tr[l + j * 256];
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) {
+    xs[j] = xr[l + j * 256];
+    ws[j] = w[l + j * 256];
+  }
+  float ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) ss += ts[j] * ts[j];
+  ss = work_group_reduce_add(ss);
+  const float r = rsqrt(ss / K + eps);
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) {
+    xs[j] += ts[j] * r * ws[j];
+    xr[l + j * 256] = xs[j];
+    row[l + j * 256] = xs[j];
+  }
+  float s2 = 0.0f;
+#pragma unroll
+  for (int j = 0; j < PNA_K / 256; ++j) s2 += xs[j] * xs[j];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  s2 = work_group_reduce_add(s2);
+  const float r2 = rsqrt(s2 / K + eps2);
+  for (int s = get_sub_group_id(); s < PNA_K / 256; s += get_num_sub_groups()) {
+    const int base = s * 256 + 16 * lane;
+    const float16 xa = vload16(0, row + base), wa = vload16(0, w2 + base);
+    const float xv[16] = {xa.s0, xa.s1, xa.s2, xa.s3, xa.s4, xa.s5, xa.s6, xa.s7,
+                          xa.s8, xa.s9, xa.sa, xa.sb, xa.sc, xa.sd, xa.se, xa.sf};
+    const float wv[16] = {wa.s0, wa.s1, wa.s2, wa.s3, wa.s4, wa.s5, wa.s6, wa.s7,
+                          wa.s8, wa.s9, wa.sa, wa.sb, wa.sc, wa.sd, wa.se, wa.sf};
+    float v[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) v[i] = xv[i] * r2 * wv[i];
+    quant_store16(v, s, m, M, PNA_K, aq, asc, absum, act32);
+  }
+}
+#endif
 // (zero/engine_outch.h: a product's missing part, row m's kept value times the weight's column)
 __kernel void outch_add(__global float* C, int ldc, int c_off, __global const float* col, __global const float* kept,
                         int N) {
@@ -457,7 +672,9 @@ __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const f
     if (write_h)
 #pragma unroll
       for (int i = 0; i < 16; ++i) hout[(size_t)m * K + base + i] = v[i];
+#ifndef H8N_NOROWS  // (ARC_H8_ROWS=0: every product that reads this input takes the rotated rows)
     quant_store16(v, s, m, M, K, aq, asc, absum, act32);
+#endif
 #pragma unroll
     for (int i = 0; i < 16; ++i) rowv[base + i] = v[i];
   }
@@ -513,10 +730,10 @@ __kernel void rmsnorm_h8r(__global const float* x, int row_off, __global const f
 #endif  // H8NORM
 
 
-// y = silu(gate) * up (or gelu_tanh(gate) * up) from gu[m] = [gate(F) | up(F)], quantized (K = F).
+// y = silu(gate) * up from gu[m] = [gate(F) | up(F)], quantized (K = F).
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void swiglu_quant(__global const float* gu, int F, int M, int M_valid, __global char* aq,
-                           __global float* asc, __global ushort* absum, int act32, int fused, int gelu) {
+                           __global float* asc, __global ushort* absum, int act32, int fused) {
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
   // gu rows: [gate | up] (2F), or with `fused` the GEMM already wrote silu(gate) * up (F)
@@ -525,7 +742,19 @@ __kernel void swiglu_quant(__global const float* gu, int F, int M, int M_valid, 
   // launches (16 * F/256, M) with local (16, 1), one sub-group per superblock
   const int nsg = get_num_groups(0) * get_num_sub_groups();
   for (int s = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); s < F / 256; s += nsg)
-    swiglu_sb(gr, F, s, m, M, valid, fused, gelu, aq, asc, absum, act32);
+    swiglu_sb(gr, F, s, m, M, valid, fused, aq, asc, absum, act32);
+}
+
+// swiglu_quant's fused form for G groups of rows in one launch: group g's rows gu [G][M][F] into the activation buffers
+// of a product of their own, F M bytes, F M / 32 scales and F M / 16 sums further on for each group (scales per 32
+// values). The same bytes as G launches. grid (256, M, G), local (256, 1, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void quant_groups(__global const float* gu, int F, int M, int M_valid, __global char* aq,
+                           __global float* asc, __global ushort* absum) {
+  const int m = get_group_id(1);
+  const size_t at = (size_t)get_group_id(2) * M * F;
+  for (int s = get_sub_group_id(); s < F / 256; s += get_num_sub_groups())
+    swiglu_sb(gu + at + (size_t)m * F, F, s, m, M, m < M_valid, 1, aq + at, asc + at / 32, absum + at / 16, 1);
 }
 
 // ---- Whisper (zero/whisper_engine.h): its LayerNorms and the GELU of its FFN together with the next GEMM's
@@ -663,10 +892,25 @@ inline void gdn_conv_head1(__global const float* qkv, __global float* cstate, __
   vstore8(x, 0, cstate + (size_t)2 * C + c0);
 }
 // ---- gdn_conv_tok end
+#ifdef GDN_SLOTS  // (chat row sl's state among the kernel's arguments: s, S1 .. S7)
+#define GDN_SLOT_STATE(s, sl) \
+  if (sl) s = sl < 4 ? (sl == 1 ? S1 : sl == 2 ? S2 : S3) : sl < 6 ? (sl == 4 ? S4 : S5) : sl == 6 ? S6 : S7
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void gdn_conv(__global const float* qkv, CSTATE_T cstate, __global const float* cw, int C,
-                       int nqk, int M_valid, float eps, __global float* out) {
+                       int nqk, int M_valid, float eps, __global float* out
+#ifdef GDN_SLOTS
+                       , CSTATE_T S1, CSTATE_T S2, CSTATE_T S3, CSTATE_T S4, CSTATE_T S5, CSTATE_T S6, CSTATE_T S7
+#endif
+                       ) {
+#ifdef GDN_SLOTS  // (a batched pass of one row a chat in one launch, dimension 1 the chat's row, as gdn_recur's below)
+  const int m0 = 0, sl = get_group_id(1), hg = get_global_id(0) / SG, lane = get_sub_group_local_id();
+  qkv += (size_t)sl * C;
+  out += (size_t)sl * C;
+  GDN_SLOT_STATE(cstate, sl);
+#else
   const int m0 = get_global_id(1) * CT, hg = get_global_id(0) / SG, lane = get_sub_group_local_id();
+#endif
   const int c0 = hg * 128 + lane * 8;
   if (m0 >= M_valid) return;
   // taps: cw [c][4], the 4 taps of channel c0 + i read where channel i's sum takes them (GDN_TAP below). (Before,
@@ -800,7 +1044,24 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
                         , __global const float* gz, __global const float* gw, float geps, int gM, __global char* aq,
                         __global float* asc, __global ushort* absum, int act32, __global volatile int* gcnt
 #endif
+#ifdef GDN_SLOTS
+                        , __global float* S1, __global float* S2, __global float* S3, __global float* S4,
+                        __global float* S5, __global float* S6, __global float* S7
+#endif
                         ) {
+#ifdef GDN_SLOTS
+  // (-DGDN_SLOTS, ARC_GDN_SLOTS: a batched pass of one row a chat in one launch, dimension 1 the chat's row: its rows
+  //  of x, ab and o, its own state, in place. The same arithmetic: bit for bit a launch a chat. The row is the
+  //  group's number, one value a sub-group: from the global id every lane kept its own addresses, which spilled 608
+  //  bytes a thread. One token, so no next one is loaded)
+  const int sl = get_group_id(1);
+  M_valid = 1;
+  x += (size_t)sl * C;
+  ab += (size_t)sl * (1 + GDN_STEPS) * nv;
+  o += (size_t)sl * nv * GDN_VD;
+  GDN_SLOT_STATE(Sout, sl);
+  S = Sout;
+#endif
 #ifdef GNORM_EPI
   __local int gn_last;
   __local float gn_t[3][16];
@@ -827,23 +1088,6 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
   const float dtb = dt_bias[h], ssa = ssm_a[h];
 #endif
   float s[128];
-#ifdef GDN_LINE_SWAP
-  // lanes 2c and 2c+1 move the two 32-byte halves of one 64-byte line (message 0: the even lane's row, message 1:
-  // the odd lane's row) and swap 8 floats with each other
-  const int hf = lane & 1;
-  const float8 hm = (float8)(as_float(-(uint)hf));  // all ones on odd lanes: bitselect(a, b, hm) = hf ? b : a
-  __global const float* sp0 = S + ((size_t)h * 128 + (j & ~1)) * 128 + 8 * hf;
-#pragma unroll
-  for (int q = 0; q < 8; ++q) {
-    const float8 e0 = vload8(0, sp0 + 16 * q), e1 = vload8(0, sp0 + 128 + 16 * q);
-    const float8 r = intel_sub_group_shuffle_xor(bitselect(e1, e0, hm), 1);
-    const float8 lo = bitselect(e0, r, hm), hi = bitselect(r, e1, hm);
-    s[16 * q] = lo.s0; s[16 * q + 1] = lo.s1; s[16 * q + 2] = lo.s2; s[16 * q + 3] = lo.s3;
-    s[16 * q + 4] = lo.s4; s[16 * q + 5] = lo.s5; s[16 * q + 6] = lo.s6; s[16 * q + 7] = lo.s7;
-    s[16 * q + 8] = hi.s0; s[16 * q + 9] = hi.s1; s[16 * q + 10] = hi.s2; s[16 * q + 11] = hi.s3;
-    s[16 * q + 12] = hi.s4; s[16 * q + 13] = hi.s5; s[16 * q + 14] = hi.s6; s[16 * q + 15] = hi.s7;
-  }
-#else
   // 32 bytes per lane and message (vload16 = two d32x8 messages): all 16 state loads fit the 16 send tokens
   __global const float* sp = S + ((size_t)h * GDN_VD + j) * 128;
 #pragma unroll
@@ -854,7 +1098,6 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
     s[i + 8] = v16.s8; s[i + 9] = v16.s9; s[i + 10] = v16.sa; s[i + 11] = v16.sb;
     s[i + 12] = v16.sc; s[i + 13] = v16.sd; s[i + 14] = v16.se; s[i + 15] = v16.sf;
   }
-#endif
 #if defined(GDN_PF) && GDN_PF > 1
   // -DGDN_PF=P (ARC_GDN_PF, 2026-11-15): the operands of P tokens in flight instead of 1. A B70 took as long as a
   // B60 in gdn_recur (292 / 289 ms of a 27B 4K prompt, issue #27) with 60 % more Xe-cores: each token's step waits
@@ -1199,25 +1442,11 @@ __kernel void gdn_recur(__global const float* x, int C, __global const float* ab
                                 as_uint((b0 + b1) + (b2 + b3)));
   }
 #endif  // GDN_PF
-#ifdef GDN_LINE_SWAP
-  __global float* so0 = Sout + ((size_t)h * 128 + (j & ~1)) * 128 + 8 * hf;
-#pragma unroll
-  for (int q = 0; q < 8; ++q) {
-    const float8 lo = (float8)(s[16 * q], s[16 * q + 1], s[16 * q + 2], s[16 * q + 3], s[16 * q + 4], s[16 * q + 5],
-                               s[16 * q + 6], s[16 * q + 7]);
-    const float8 hi = (float8)(s[16 * q + 8], s[16 * q + 9], s[16 * q + 10], s[16 * q + 11], s[16 * q + 12],
-                               s[16 * q + 13], s[16 * q + 14], s[16 * q + 15]);
-    const float8 r = intel_sub_group_shuffle_xor(bitselect(hi, lo, hm), 1);
-    vstore8(bitselect(lo, r, hm), 0, so0 + 16 * q);
-    vstore8(bitselect(r, hi, hm), 0, so0 + 128 + 16 * q);
-  }
-#else
   __global float* so = Sout + ((size_t)h * GDN_VD + j) * 128;
 #pragma unroll
   for (int i = 0; i < 128; i += 16)
     vstore16((float16)(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7], s[i + 8], s[i + 9],
                        s[i + 10], s[i + 11], s[i + 12], s[i + 13], s[i + 14], s[i + 15]), i / 16, so);
-#endif
 #ifdef GNORM_EPI
   // -DGNORM_EPI (ARC_GDN_NORM_EPI=1, one generated token, 2026-12-07; Phase 2 item 3 step 3, the gated norm in the
   // recurrence's epilogue): gated_norm_quant run here, one launch fewer a DeltaNet layer. The local size is 64 (the
@@ -1426,10 +1655,11 @@ __kernel void gated_norm_quant(__global const float* o, __global const float* z,
   }
 }
 #ifdef H8NORM
-// ---- gated_norm_quant and h8.cl's h8r_act in one kernel (ARC_H8_OUT, on by default on discrete 8-lane cards; zero/engine_h8.h h8_out_kernel; the A770
-// plan's H8 passes): gated_norm_quant's values and int8 rows unchanged, the f32 values to local memory instead of the
-// H8F copy, then the row rotated there (h8n_rotate), as rmsnorm_h8r does for the norm: h8_aq_ / h8_asc_ bit for bit
-// h8r_act's from that copy, without the copy's write and read and h8_act's launch. grid (256, M), local (256, 1)
+// ---- gated_norm_quant and h8.cl's h8r_act in one kernel (ARC_H8_OUT, on by default on the GPUs with XMX;
+// zero/engine_h8.h h8_out_kernel; the A770 plan's H8 passes): gated_norm_quant's values and int8 rows unchanged,
+// the f32 values to local memory instead of the H8F copy, then the row rotated there (h8n_rotate), as rmsnorm_h8r does
+// for the norm: h8_aq_ / h8_asc_ bit for bit h8r_act's from that copy, without the copy's write and read and h8_act's
+// launch. grid (W, M), local (W, 1), W = 16 x K / HB: a sub-group a rotation block
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void gated_norm_h8r(__global const float* o, __global const float* z, __global const float* w, int K,
                              int M, int M_valid, float eps, __global char* aq, __global float* asc,
@@ -1467,7 +1697,9 @@ __kernel void gated_norm_h8r(__global const float* o, __global const float* z, _
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = 0.0f;
     }
+#ifndef H8N_NOROWS  // (ARC_H8_ROWS=0: every product that reads this input takes the rotated rows)
     quant_store16(v, s, m, M, K, aq, asc, absum, act32);
+#endif
 #pragma unroll
     for (int i = 0; i < 16; ++i) rowv[base + i] = v[i];
   }

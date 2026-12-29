@@ -25,7 +25,6 @@ struct HcUpmixPlan {
   int tm = 0;
   bool xmx = false, xmx8 = false, g256 = true, res = false;  // (res: -DHX_RES, ARC_HC_CNORM; xmx8: 8-lane DPAS)
   bool rows2d = false;  // (16-lane XMX: 8 rows in one 2D block read, -DHX_2D, ARC_HC_UPMIX_2D)
-  bool ahead = false;  // (each stream's rows read before its products, -DHX_AHEAD, ARC_HC_UPMIX_AHEAD)
 };
 HcUpmixPlan plan_hc_upmix(const GpuWeight& up, int KP, int Mp) const {
   HcUpmixPlan p;
@@ -63,10 +62,6 @@ HcUpmixPlan plan_hc_upmix(const GpuWeight& up, int KP, int Mp) const {
   p.g256 = !xelp && (p.xmx8 ? (!cl_.xmx || tm > 16 || (tm > 8 && q_row && !q2mm_))
                        : p.rows2d ? tm > 16 || (tm > 8 && !q2mm_)
                                   : tm > 8);
-  // (ARC_HC_UPMIX_AHEAD=1 / 0, else the kind's (gemm::GpuDefaults::hc_upmix_ahead); bit for bit, checked at its first
-  //  use as every form: its own key)
-  static const int ah = getenv("ARC_HC_UPMIX_AHEAD") ? (atoi(getenv("ARC_HC_UPMIX_AHEAD")) != 0 ? 1 : 0) : -1;
-  p.ahead = ah >= 0 ? ah == 1 : gemm_defaults().hc_upmix_ahead;
   return p;
 }
 
@@ -78,8 +73,16 @@ bool hc_upmix_x8_failed_ = false;
 bool hc_upmix_2d_failed_ = false;
 int hc_upmix_key(const GpuWeight& up, const HcUpmixPlan& p, bool res) const {
   return (up.type == kHcQ6S ? 8192 : 0) + (p.rows2d ? 4096 : 0) + (p.xmx8 ? 2048 : 0) +
-         (up.type == kHcQ4S ? 1024 : 0) + (p.ahead ? 512 : 0) + (res ? 256 : 0) + p.tm * 4 +
+         (up.type == kHcQ4S ? 1024 : 0) + (res ? 256 : 0) + p.tm * 4 +
          (up.type == kHcQ8S || up.type == kHcQ6S ? 2 : 0) + (p.xmx ? 1 : 0);
+}
+
+// ARC_HC_UPMIX_SEQ=1 / 0, else the kind's (gemm::GpuDefaults::hc_upmix_seq) with one int8 pass, off with two: the
+// products added one by one (-DHX_SEQ, the 8-lane form on Q8S / Q6S rows), so fewer registers are held at a time. The
+// same values in the same order
+bool hc_upmix_seq() const {
+  static const int e = getenv("ARC_HC_UPMIX_SEQ") ? atoi(getenv("ARC_HC_UPMIX_SEQ")) : -1;
+  return e >= 0 ? e != 0 : gemm_defaults().hc_upmix_seq && !q2mm_;
 }
 
 cl_kernel hc_upmix_kernel(const GpuWeight& up, const HcUpmixPlan& p) {
@@ -90,7 +93,7 @@ cl_kernel hc_upmix_kernel(const GpuWeight& up, const HcUpmixPlan& p) {
                            (p.xmx8 ? (cl_.xmx ? " -DHX_XMX8" : " -DHX_XMX8 -DX8_EMU") : "") +
                            (q6s ? " -DHX_Q6S" : q8s ? " -DHX_Q8S" : "") + (q4s ? " -DHX_Q4S" : "") +
                            ((q8s || q4s) && q2mm_ ? " -DHX_CHAIN" : "") +
-                           (p.res ? " -DHX_RES" : "") + (p.ahead ? " -DHX_AHEAD" : "");
+                           (p.res ? " -DHX_RES" : "") + (p.xmx8 && q8s && hc_upmix_seq() ? " -DHX_SEQ" : "");
   struct Soft { bool& f; bool was; ~Soft() { f = was; } } soft{cl_.soft_fail, cl_.soft_fail};
   cl_.soft_fail = true;
   try {
@@ -156,10 +159,10 @@ void hc_upmix_first_use(int key, int Mp, int act32, const Old& run_old) {
   if (!same && (key & 2048)) hc_upmix_x8_failed_ = true;
   if (!same && (key & 4096)) hc_upmix_2d_failed_ = true;
   zlog::eprintf("inferzero: HC mixers' up projection and mean in one launch (ARC_HC_UPMIX, %d tokens, %s, %s rows"
-                "%s%s%s): %s\n",
+                "%s%s): %s\n",
                 key % 256 / 4, key & 2048 ? (cl_.xmx ? "8-lane XMX" : "8-lane XMX emulated") : key & 1 ? "XMX" : "DP4a",
                 key & 8192 ? "Q6S" : key % 2048 >= 1024 ? "Q4S" : key & 2 ? "Q8S" : "Q8_0",
-                key % 512 >= 256 ? ", from the streams" : "", key % 1024 >= 512 ? ", rows read ahead" : "",
+                key % 512 >= 256 ? ", from the streams" : "",
                 key & 4096 ? ", 2D reads" : "",
                 same ? "the separate launches' results bit for bit"
                      : (key & 2048) ? "DIFFERS: the DP4a form kept (please report)"
@@ -185,7 +188,10 @@ int hc_down2_form(const GpuWeight& down, int Mp) const {
   if (env == 0 || (env < 0 && !gemm_defaults().hc_down2)) return 0;
   if (down.type != GGML_Q8_0 || down.gemm_qtype != GGML_Q8_0 || x16_ || down.K % 256 || down.N % 16 || Mp % 16)
     return 0;
-  if (plan_dense(down, Mp, 0, false).route != gemm::Route::Tile) return 0;
+  const gemm::Plan p = plan_dense(down, Mp, 0, false);
+  // (a K past 8,192, Flash Next's, is summed in split-K pieces by the two launches, each piece added to C: other last
+  //  bits than hc_down2's one sum, so its first-use check would refuse it on every start; 2026-12-29)
+  if (p.route != gemm::Route::Tile || p.tile.splits > 1) return 0;
   if (env == 2 && !cl_.xmx) return 3;
   if (env == 3 && !cl_.xmx && cl_.sg8) return 5;
   if (gemm_on_xmx(GGML_Q8_0)) return 2;

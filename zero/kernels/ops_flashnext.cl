@@ -160,13 +160,10 @@ __kernel void hc_norm_quant(__global float* res, int r0, __global const float* w
   }
 }
 
-// out[t][n] = W[n] . x[t] in f32 (rows of K floats; K a multiple of 64): a router whose choice int8 inputs would
-// change (Gemma 4 26B-A4B: int8 router inputs alone move the reference by KL 0.035). One sub-group per (row, token).
-// grid (16 * N, T), local (16, 1). (Defined after gemv_bf16.)
 // A router in f32: f32 input rows x [T][K] against BF16 weight rows (Flash Next's precise mode) (the file's own, exact in f32), RT rows x TT tokens
-// per sub-group so that each weight and input load serves several products (one row x one token per sub-group, as
-// gemv_f32, re-read the weights for every token: 744 ms of a 4K prompt). grid (16 * N / RT, ceil(T / TT)), local (16, 1)
-// -DW_F32: f32 weight rows (Gemma 4 26B's router, F32 in its file)
+// per sub-group so that each weight and input load serves several products (one row x one token per sub-group re-reads
+// the weights for every token: 744 ms of a 4K prompt). grid (16 * N / RT, ceil(T / TT)), local (16, 1)
+// -DW_F32: f32 weight rows (a router that is F32 in its file: Qwen4's)
 #ifdef W_F32
 #define GW_T float
 #else
@@ -217,21 +214,6 @@ __kernel void gemv_bf16(__global const float* x, int K, __global const GW_T* w, 
       if (lane == 0 && n0 + r < N && t0 + t < T) out[(size_t)(t0 + t) * ldo + n0 + r] = s;
     }
   MR_EPI(out, n0, RT)
-}
-
-__attribute__((intel_reqd_sub_group_size(16)))  // (gemv_f32: one 16-lane sub-group per row, see above gemv_bf16)
-__kernel void gemv_f32(__global const float* x, int K, __global const float* w, int N, __global float* out, int ldo) {
-  const int n = get_global_id(0) / 16, t = get_global_id(1), lane = get_sub_group_local_id();
-  if (n >= N) return;
-  __global const float4* xr = (__global const float4*)(x + (size_t)t * K);
-  __global const float4* wr = (__global const float4*)(w + (size_t)n * K);
-  float acc = 0.0f;
-  for (int i = lane; i < K / 4; i += 16) {
-    const float4 a = xr[i], b = wr[i];
-    acc += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-  }
-  acc = sub_group_reduce_add(acc);
-  if (lane == 0) out[(size_t)t * ldo + n] = acc;
 }
 
 // silu(lo / HC) of the low-rank activations ([M][LR], row stride LD), padded with zeros to KP (a multiple of 256) and quantized
@@ -1292,6 +1274,101 @@ __kernel void qsa_select(__global const float* sc, int lds, int r0, int pos0, in
 }
 
 
+// qsa_select over many work-groups (ARC_QSA_PAR), for a 1-8 token pass that sees many blocks: qsa_select has one
+// work-group a row, so one Xe core reads every score five times. Here each work-group takes gb blocks of the row.
+// qsa_par_hist, pass 0-3: the same radix passes, each group's counts added to the row's bins of that pass (hs
+// [R][5][256], zeroed by pass -1); a pass finds the prefix of the passes before it from their bins, as qsa_select's
+// scan does. Pass 4: each group's count of scores equal to the ntop-th largest. qsa_par_mask: the mask, each group's
+// rank among the equal scores from the groups before it. The same mask bit for bit. Every row sees more than ntop
+// blocks (the host's rule). grid (groups x 256, R), local (256, 1); at most 256 groups
+inline uint qsa_par_prefix(__global const uint* h, int passes, uint ntop, __local uint* sel, uint* rank) {
+  const int lid = get_local_id(0);
+  uint prefix = 0, k = ntop;
+  for (int p = 0; p < passes; ++p) {
+    const uint c = h[p * 256 + 255 - lid], incl = work_group_scan_inclusive_add(c), excl = incl - c;
+    if (excl < k && (incl >= k || lid == 255)) {
+      sel[0] = prefix | ((uint)(255 - lid) << (24 - 8 * p));
+      sel[1] = k - excl;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    prefix = sel[0];
+    k = sel[1];
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  *rank = k;
+  return prefix;
+}
+__kernel void qsa_par_hist(__global const float* sc, int lds, int r0, int pos0, int ntop, __global uint* hs, int gb,
+                           int pass) {
+  const int i = get_group_id(1), g = get_group_id(0), lid = get_local_id(0), nv = (pos0 + r0 + i + 1) / QR;
+  const int b0 = g * gb, b1 = min(nv, b0 + gb);
+  __global const uint* su = (__global const uint*)(sc + (size_t)i * lds);
+  __global uint* h = hs + (size_t)i * 5 * 256;
+  __local uint hist[256];
+  __local uint sel[2];
+  uint k;
+  if (pass < 0) {
+    h[g * 256 + lid] = 0;
+    return;
+  }
+  const uint prefix = qsa_par_prefix(h, pass, (uint)ntop, sel, &k);
+  if (pass == 4) {
+    uint eq = 0;
+    for (int b = b0 + lid; b < b1; b += 256) eq += qsa_key(su[b]) == prefix;
+    eq = work_group_reduce_add(eq);
+    if (lid == 0) h[4 * 256 + g] = eq;
+    return;
+  }
+  const int shift = 24 - 8 * pass;
+  const uint pmask = pass ? 0xffffffffu << (shift + 8) : 0u;
+  hist[lid] = 0;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  uint rb = 256, rn = 0;
+  for (int b = b0 + lid; b < b1; b += 256) {
+    const uint u = qsa_key(su[b]);
+    if ((u & pmask) != prefix) continue;
+    const uint bin = (u >> shift) & 255;
+    if (bin != rb) {
+      if (rn) atomic_add(&hist[rb], rn);
+      rb = bin, rn = 0;
+    }
+    ++rn;
+  }
+  if (rn) atomic_add(&hist[rb], rn);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (hist[lid]) atomic_add((volatile __global uint*)&h[pass * 256 + lid], hist[lid]);
+}
+#define QSA_PAR_W 64  // (a group's mask words at most: gb <= 2,048)
+__kernel void qsa_par_mask(__global const float* sc, int lds, int r0, int pos0, int ntop, __global const uint* hs,
+                           int gb, __global uint* mask, int qmw) {
+  const int i = get_group_id(1), g = get_group_id(0), lid = get_local_id(0), m = r0 + i, nv = (pos0 + m + 1) / QR;
+  const int g0 = g * gb, per = gb / 256, b0 = g0 + lid * per, b1 = min(nv, b0 + per);
+  __global const uint* su = (__global const uint*)(sc + (size_t)i * lds);
+  __global const uint* h = hs + (size_t)i * 5 * 256;
+  __local uint sel[2];
+  __local uint wd[QSA_PAR_W];
+  uint k;
+  const uint prefix = qsa_par_prefix(h, 4, (uint)ntop, sel, &k);
+  const uint ahead = work_group_reduce_add(lid < g ? h[4 * 256 + lid] : 0u);
+  if (lid < QSA_PAR_W) wd[lid] = 0;
+  uint eq = 0;
+  for (int b = b0; b < b1; ++b) eq += qsa_key(su[b]) == prefix;
+  uint before = ahead + work_group_scan_exclusive_add(eq);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  for (int b = b0; b < b1; ++b) {
+    const uint u = qsa_key(su[b]);
+    bool take = u > prefix;
+    if (u == prefix) { take = before < k; ++before; }
+#ifdef QSA_OWN
+    take = take || b == (pos0 + m) / QR;
+#endif
+    if (take) atomic_or(&wd[(b - g0) / 32], 1u << (b & 31));
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (lid < gb / 32 && g0 + lid * 32 < nv) mask[(size_t)m * qmw + g0 / 32 + lid] = wd[lid];
+}
+
+
 // ---- Flash Next mixers of a single-token pass, fused, with f32 activations (the prompt path quantizes them for the
 // int8 GEMMs). Weights in the Q8_0 GPU raw form: superblocks of 8 f16 scales + 256 int8 (272 bytes). HCK = HC * E.
 #ifndef HCK
@@ -1439,6 +1516,14 @@ inline float q8ssb_dot_c4_reg(float s, uint4 q, const float* xv) {
   acc = fma(s * (float)c2.z, xv[10], acc); acc = fma(s * (float)c2.w, xv[11], acc);
   acc = fma(s * (float)c3.x, xv[12], acc); acc = fma(s * (float)c3.y, xv[13], acc);
   acc = fma(s * (float)c3.z, xv[14], acc); acc = fma(s * (float)c3.w, xv[15], acc);
+  return acc;
+}
+// (Q4S, -DHC_UP_OPT: q4ssb_dot_v's products and order, the lane's scale and min in sm and its 16 steps in q)
+inline float q4ssb_dot_c4_reg(float2 sm, uint2 q, const float* xv) {
+  const uint w[2] = {q.x, q.y};
+  float acc = 0.0f;
+#pragma unroll
+  for (int j = 0; j < 16; ++j) acc = fma(sm.x * (float)((w[j / 8] >> (4 * (j % 8))) & 0xF) - sm.y, xv[j], acc);
   return acc;
 }
 // Partial sums of lo[n] = W_down[n] . xn over K slice ks (HCK / KS values; n < N: the low-rank and the inject rows),
@@ -1867,17 +1952,45 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
 #define HC_SGS 16
 #endif
 #ifdef HC_UP_OPT
-#if !defined(HC_SHAPE) || defined(HC_F32) || defined(HC_BF16) || defined(HC_Q4S) || HC_SKP != 256 || HC_SLR != 256
-#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S weights, KP==256, LR==256"
+#if !defined(HC_SHAPE) || defined(HC_F32) || defined(HC_BF16) || HC_SKP != 256 || HC_SLR != 256 || \
+    (defined(HC_Q4S) && (HC_RT != 1 || !defined(HC_UPQ)))
+#error "HC_UP_OPT: requires HC_SHAPE, Q8/Q8S/Q6S weights (one token quantized here: Q4S too), KP==256, LR==256"
 #endif
   E = HC_SE, HC = HC_SHC, N = HC_SN, KP = HC_SKP, LR = HC_SLR;
   const int li = get_local_id(0), lane = get_sub_group_local_id(), sg = get_sub_group_id();
-#ifdef HC_Q8S
+#define HC_UP_ST float  // (a row's scale, its values: the lane's part)
+#define HC_UP_QT uint4
+#ifdef HC_Q4S
+#undef HC_UP_ST
+#undef HC_UP_QT
+#define HC_UP_ST float2
+#define HC_UP_QT uint2
+#define HC_UP_SBB 192
+#define HC_UP_LD(p, s, q)                                                                                \
+  do {                                                                                                   \
+    (s) = (float2)(((__global const float*)(p))[lane / 2], ((__global const float*)(p))[8 + lane / 2]);  \
+    (q) = vload2(0, (__global const uint*)((p) + 64 + 8 * lane));                                        \
+  } while (0)
+#define HC_UP_DR(s, q, xv) q4ssb_dot_c4_reg((s), (q), (xv))
+#elif defined(HC_Q8S)
 #define HC_UP_SBB 320
 #define HC_UP_LD(p, s, q)                                                                                \
   do {                                                                                                   \
     (s) = ((__global const float*)(p))[lane];                                                            \
     (q) = vload4(0, (__global const uint*)((p) + 64 + 16 * lane));                                       \
+  } while (0)
+#define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
+#define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
+#elif defined(HC_Q6S)
+#define HC_UP_SBB 224
+#define HC_UP_LD(p, s, q)                                                                                \
+  do {                                                                                                   \
+    __global const uchar* _p = (p);                                                                      \
+    const float _d = *(__global const float*)_p;                                                         \
+    (s) = _d * (float)((__global const char*)_p)[16 + lane];                                             \
+    const uint3 _q3 = vload3(0, (__global const uint*)(_p + 32 + 12 * lane));                            \
+    const uint _p3[3] = {_q3.x, _q3.y, _q3.z};                                                           \
+    (q) = (uint4)(hc_q6(_p3, 0), hc_q6(_p3, 1), hc_q6(_p3, 2), hc_q6(_p3, 3));                           \
   } while (0)
 #define HC_UP_DR(s, q, xv) q8ssb_dot_c4_reg((s), (q), (xv))
 #define HC_UP_DS(s, q, xs) q8ssb_dot_c4_slm((s), (q), (xs))
@@ -1898,9 +2011,10 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   __local float xs[256];
   __local float lmul[4][32];
   __local float qv[32];
+  // (the host: E a multiple of 32, so every sub-group of a group has a row and writes its qv)
   const int i0_wg = get_group_id(0) * 32, i = i0_wg + sg;
-  float s0 = 0.0f;
-  uint4 q0 = (uint4)0;
+  HC_UP_ST s0 = (HC_UP_ST)(0);
+  HC_UP_QT q0 = (HC_UP_QT)(0);
   if (i < E && HC_DSB(1) > 0) HC_UP_LD(wu + (size_t)i * HC_UP_SBB, s0, q0);
   if (li < max(KP, N)) {
     const int k = li;
@@ -1937,8 +2051,8 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
       m += lmul[0][sg] / (1.0f + exp(-g0));
 #pragma unroll 1
       for (int c = 1; c < 4; ++c) {
-        float sc;
-        uint4 qc;
+        HC_UP_ST sc;
+        HC_UP_QT qc;
         HC_UP_LD(wu + (size_t)(c * E + i) * HC_UP_SBB, sc, qc);
         const float g = sub_group_reduce_add(HC_UP_DR(sc, qc, xv));
         m += lmul[c][sg] / (1.0f + exp(-g));
@@ -2015,7 +2129,7 @@ __kernel void hc_up1(HC_RES_T res, int r0, __global const float* w, __global con
   float m[HC_RT];
 #pragma unroll
   for (int r = 0; r < HC_RT; ++r) m[r] = 0.0f;
-#if HC_RT > 4
+#if HC_RT > 4 || (defined(HC_Q6S) && HC_RT > 1)
 #pragma unroll 1
 #else
   HC_UNROLL

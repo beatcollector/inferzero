@@ -2,7 +2,7 @@
 # (<hub>\models--<org>--<name>\snapshots\<commit>\<file>, refs\main = the commit), downloaded with curl.exe (part of
 # Windows 10 / 11), resumed where a cut download stopped (<file>.part), each file's size and, for LFS files (the
 # models), its SHA256 checked against the repository's before it takes its name. A token, for repositories that ask
-# you to accept their terms first (Gemma): $env:HF_TOKEN, or the file %USERPROFILE%\.cache\huggingface\token that
+# you to accept their terms first: $env:HF_TOKEN, or the file %USERPROFILE%\.cache\huggingface\token that
 # `hf auth login` writes. Dot-sourced by setup.ps1; also on its own:
 #   powershell -File scripts\hf-get.ps1 unsloth/Qwen3.5-4B-MTP-GGUF Qwen3.5-4B-UD-Q4_K_XL.gguf mmproj-F16.gguf
 # A folder of the repository downloads every file in it, as a split model's parts are kept (no merging needed):
@@ -145,8 +145,10 @@ function Get-HfFiles([string]$Repo, [string[]]$Files, [string]$Hub = (Get-HfHub)
           if ($have) { $a += @("-C", "$have") }
           # (a speed limit: $env:ARC_HF_RATE in curl's form, e.g. 5M = 5 MiB/s; the launcher's Downloads dialog sets it)
           if ($env:ARC_HF_RATE -match '^\d+[KkMmGg]?$') { $a += @("--limit-rate", $env:ARC_HF_RATE) }
-          if ($token) { $a += @("-H", "Authorization: Bearer $token") }
-          & $curl @a "https://huggingface.co/$Repo/resolve/$sha/$($e.path)"
+          $url = "https://huggingface.co/$Repo/resolve/$sha/$($e.path)"
+          # (the token as curl's settings on its input)
+          if ($token) { "header = `"Authorization: Bearer $token`"" | & $curl @a "--config" "-" $url }
+          else { & $curl @a $url }
           $code = $LASTEXITCODE
           if ($code -eq 0) { break }
           # (22: --fail's HTTP error, such as a 401 / 404: trying again does not help)

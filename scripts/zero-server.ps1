@@ -4,7 +4,7 @@
 #                                     (and %USERPROFILE%\.inferzero\models), listed by its full name; Enter keeps the
 #                                     running one. Waits until the server is ready.
 #   zero-server start -Model 27b       the same without asking: a shortcut (27b 35b 35b-s 35b-mtp qwen4 inkling
-#                                     glimmer nemotron flash 9b 4b g12 e4b g26 g31, with -mtp / -vision / -std / -nodf
+#                                     glimmer nemotron flash 9b 4b, with -mtp / -vision / -std / -nodf
 #                                     / -df for a variant), a model id, part of a model's name (e.g. swift) or a path
 #                                     to a .gguf file
 #        [-SessionCacheGb N]          save conversations to disk when switching (N GB, all models together; default 8, 0 = off)
@@ -20,7 +20,7 @@
 #                                     background): the microphone as "Me", the app's sound (or the speakers') as
 #                                     "Others"; record-stop ends it and the server transcribes it (the Meetings tab);
 #                                     record-status
-#   zero-server start -Whisper auto    also speech to text (Qwen3-ASR by default, Whisper, Gemma 4 E4B): the web UI's
+#   zero-server start -Whisper auto    also speech to text (Qwen3-ASR by default, Whisper): the web UI's
 #                                     Transcripts / Meetings tabs, voice messages, /v1/audio/transcriptions
 #   zero-server start ... -DryRun      check the options, print the server's command line and a GPU memory estimate
 #   zero-server start -Preset work     the options saved with save-preset -Preset work (the command line wins)
@@ -112,10 +112,15 @@ param(
   # with the options given; the models from a saved serverz --list-models and the cards from a saved --list-gpus --json
   [string]$PlanGpus = "",
   [string]$PlanModels = "",
-  [string]$PlanCards = ""
+  [string]$PlanCards = "",
+  [switch]$Defaults,      # restart: every option back to its default but those given now (scripts\restart-options.ps1)
+  [switch]$Exact          # start: the options given and no others; a server running with others is restarted
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "modes.ps1")
+. (Join-Path $PSScriptRoot "restart-options.ps1")
+if ($Defaults -and $Action -ne "restart") { throw "-Defaults is for zero-server restart" }
+if ($Exact -and $Action -ne "start") { throw "-Exact is for zero-server start" }
 if ($PlanGpus) { $DryRun = $true; $Gpus = 1; $PSBoundParameters["Gpus"] = 1 }  # (each choice says its own cards)
 # (an option this script does not have went to $args and was ignored: "-Whispr on" started the server without
 #  speech. Now it stops, with the option meant: one dash or two, any case, the closest name)
@@ -152,6 +157,10 @@ if ($rest.Count) {
 }
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot "app-dir.ps1")
+# (the launcher window reads this script's output from a file, as UTF-8)
+if ($env:INFERZERO_UTF8_OUTPUT -eq "1") {
+  try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
+}
 $stateDir = Get-AppDir  # (%USERPROFILE%\.inferzero; renamed from arcinfer once)
 # the meeting recorder: bin\zero_recorder.exe, or arc_recorder.exe from a build before the rename (2026-11-10)
 function Get-RecorderExe {
@@ -373,7 +382,9 @@ $savedLogDir = if (Test-Path -LiteralPath $logDirFile) { "$(Get-Content -Encodin
 $logsDir = if ($LogDir) { $LogDir } elseif ($env:ARC_LOG_DIR) { Abs-Dir $env:ARC_LOG_DIR } elseif ($savedLogDir) { $savedLogDir } else { Join-Path $stateDir "logs" }
 $log = Join-Path $logsDir "server.log"
 $stateFile = Join-Path $stateDir "server.json"
-$base = "http://127.0.0.1:$Port"
+# (the running server's own address first; the new one's once it is started)
+$h = Get-StateHost (Read-ServerState $stateFile) $Port
+$base = "http://$(Get-UrlHost $(if ($h) { $h } else { $ListenHost })):$Port"
 # saved conversations (server --session-cache-gb, default 8 GB)
 $sessDir = if ($SessionDir) { $SessionDir } else { Join-Path $stateDir "zero\sessions" }  # (status / clear-cache: -SessionDir's folder)
 
@@ -434,7 +445,7 @@ function Stop-One($p) {
     }
     Say $lost
   } else {
-    try { $null = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/sessions/save" -TimeoutSec 60 }
+    try { $null = Invoke-RestMethod -Method Post -Uri "$base/sessions/save" -TimeoutSec 60 }
     catch { Say $lost }
   }
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -442,25 +453,26 @@ function Stop-One($p) {
 
 function Stop-Arc {
   $stopped = $false
-  if (Test-Path $stateFile) {
-    $st = Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json
+  if (Test-Path -LiteralPath $stateFile) {
+    $st = Read-ServerState $stateFile  # (a file that cannot be read: removed, the server found by its port below)
     # (only the server of this port: -Port 8091 left the 8090 one, which the state file describes, running)
-    if (-not $st.port -or "$($st.port)" -eq "$Port") {
-      $p = Get-Process -Id $st.pid -ErrorAction SilentlyContinue
+    if (-not $st -or -not $st.port -or "$($st.port)" -eq "$Port") {
+      $p = $(if ($st -and $st.pid) { Get-Process -Id $st.pid -ErrorAction SilentlyContinue })
       if ($p -and $p.ProcessName -eq "serverz") { Stop-One $p; $stopped = $true }
       Remove-Item $stateFile -Force
     }
   }
   # a server started by hand on the same port
   Get-CimInstance Win32_Process -Filter "Name = 'serverz.exe'" |
-    Where-Object { $_.ExecutablePath -like "$root\bin\serverz.exe" -and $_.CommandLine -match "--port\s+$Port\b" } |
+    Where-Object { $_.ExecutablePath -ieq "$root\bin\serverz.exe" -and $_.CommandLine -match "--port\s+$Port\b" } |
     ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } |
     ForEach-Object { Stop-One $_; $stopped = $true }
   # A new server that allocates its GPU memory while Windows is still releasing the old one's can run at half speed
   # for its whole life (measured: Qwen3.6 35B on inferzero 26.4 -> 11.9 tok/s when started at once, normal with
   # 5 s in between): the process ends first, then a short pause.
   if ($stopped) {
-    Get-Process -Name server, serverz -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\bin\server*.exe" } |
+    Get-Process -Name server, serverz -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -and (Split-Path $_.Path) -ieq "$root\bin" } |
       Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 5
     Say "inferzero server stopped."
@@ -472,7 +484,7 @@ function Stop-Arc {
 function Get-Models {
   # (Windows PowerShell: unroll the array)
   $all = $(if ($PlanModels -and (Test-Path -LiteralPath $PlanModels)) {
-    Get-Content -Encoding UTF8 -LiteralPath $PlanModels -Raw } else { & $exe --list-models })
+    Get-Content -Encoding UTF8 -LiteralPath $PlanModels -Raw } else { Invoke-Utf8 { & $exe --list-models } })
   $all = @($all | ConvertFrom-Json | ForEach-Object { $_ })
   foreach ($m in $all) { $m | Add-Member ctx 0 -Force }  # (only -Ctx sets a fixed context here)
   return $all
@@ -496,8 +508,7 @@ function Sync-PiModels {
     } catch {}
   }
   $md = ""  # (the server's --mode: what every model without a mode in its id loads in)
-  if ($id -and (Test-Path $stateFile)) {
-    $s = Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json
+  if ($id -and ($s = Read-ServerState $stateFile)) {
     if (-not $s.port -or "$($s.port)" -eq "$Port") { $md = Get-FlagsMode (Get-StateFlags $s) }
   }
   try { $ids = @(Update-PiModels $exe $base $id $n $sr $ng $md) }
@@ -546,29 +557,29 @@ zero-server: the inferzero server in the background (port $Port), for Pi, the we
 clients. Options take one dash or two, any case.
 
   zero-server start [-Model <shortcut|id|file>] [options]   start, or switch the model; waits until ready
-  zero-server restart [options]     restart with other options          zero-server stop      stop, free the GPU memory
+  zero-server restart [options]     restart with the same options, those given now win (-Defaults: only those)
+  zero-server stop                  stop, free the GPU memory
   zero-server status [-Json]        what runs, its command line         zero-server list      the models on this PC
   zero-server logs [-Follow]        the server's log                    zero-server doctor    a check to paste into a bug report
   zero-server model-dirs [-Add D] [-Remove D]   the folders searched for models (with the Hugging Face cache)
   zero-server version [-Check]      this package, and whether a newer one is out
-  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash g12 g31
-                                    e4b asr whisper (pull alone lists them)
+  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash
+                                    asr whisper (pull alone lists them)
   zero-server presets               the saved presets;  save-preset -Preset <name> [options] saves one
   zero-server clear-cache           delete saved conversations;  record / record-stop / record-status: meetings
 
 Common options for start / restart:
-  -Model 27b | 35b | qwen4 | inkling | glimmer | nemotron | 9b | 4b | g12 | e4b | g26 | g31 | flash | none
-                                 (zero-server list: every id and shortcut; g26: a file you downloaded
-                                 yourself, pull does not fetch it)
+  -Model 27b | 35b | qwen4 | inkling | glimmer | nemotron | 9b | 4b | flash | none
+                                 (zero-server list: every id and shortcut)
   -Ctx <N|auto>      context in tokens (auto: the largest that fits)
   -Preset <name>     the options of a saved preset (an option on the command line wins)
   -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>   speculative decoding: which drafter, or none
   -Vision on|off     images / audio input (off: more context)
-  -Npu on|off        part of each prompt on the NPU (27B, Gemma 4 12B)
+  -Npu on|off        part of each prompt on the NPU (27B)
   -Whisper auto|off  speech to text (Transcripts / Meetings tabs)
   -Slots <N>         conversations at once          -Host 0.0.0.0   reachable from other computers
-  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1;
-                     not Gemma 4)
+  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1,
+                     Muse Glimmer, NemoChonk, Nemotron-H)
   -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise)
   -DryRun           check the options, print the server's command line and a GPU memory estimate; start nothing
 
@@ -583,7 +594,11 @@ values and paths, WHEN IT FAILS what an error means.
   zero-server start [options]     start, or switch to another model; waits until ready. Also brings Pi's model
                                  list up to date (a model deleted from the Hugging Face cache leaves it, a new
                                  one appears), even when the server is already running.
-  zero-server restart [options]   restart with new options
+  -Exact                         start: the running server is kept only if it runs with just the options given now
+  zero-server restart [options]   restart with the options the running server was started with; those given now win.
+                                 -Defaults: only those given now. With another -Model, the options chosen for one
+                                 model stay behind (context, chunk, drafter, images, files, id), and with -Preset
+                                 the preset's count. A line names what was kept.
   zero-server status              running model, its context and chunk size, saved conversations
   zero-server stop                stop the server and free the GPU memory
   zero-server clear-cache         delete saved conversations (session cache). Saved system prompts (per project
@@ -605,7 +620,7 @@ values and paths, WHEN IT FAILS what an error means.
                                  port, other serverz / runz processes: a report to paste into a GitHub issue
   zero-server version [-Check]    this package's version and commit; -Check asks GitHub for the latest release
   zero-server pull <key,key>      download models of the catalog into the Hugging Face cache (no Python):
-                                 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash g12 g31 e4b asr whisper;
+                                 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash asr whisper;
                                  pull alone lists them (also get)
   zero-server pack -Model <m>     an inferzero package of a MoE model (its experts in a file of their own, in
                                  %USERPROFILE%\.inferzero\zero\models; inferzero reads it, other programs do not); its
@@ -617,8 +632,8 @@ values and paths, WHEN IT FAILS what an error means.
   zero-server help [options|writing|errors|all]   help (also --help, -h)
 
 Options for start / restart:
-  -Model <shortcut|text|path>    27b 35b 35b-s 35b-mtp qwen4 inkling glimmer nemotron flash 9b 4b g12 e4b g26 g31
-                                 (g26: your own file); a variant with -mtp (MTP, no images),
+  -Model <shortcut|text|path>    27b 35b 35b-s 35b-mtp qwen4 inkling glimmer nemotron flash 9b 4b;
+                                 a variant with -mtp (MTP, no images),
                                  -vision (images, no MTP) or -std (neither), e.g. 9b-std, 27b-std; a model id
                                  (as in Pi's /model), part of a model's name (e.g. swift) or a .gguf path.
                                  none: speech to text only (Qwen3-ASR; -Whisper auto adds Whisper), the web UI's
@@ -627,7 +642,7 @@ Options for start / restart:
                                  Without it: a numbered list of the models in the Hugging Face cache.
   -Preset <name>                 the options saved with save-preset (options on the command line win)
   -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>   which drafter speculative decoding uses: auto (the
-                                 model's best), mtp (the MTP block or Gemma drafter only = the -nodf id), dflash
+                                 model's best), mtp (the MTP block only = the -nodf id), dflash
                                  (DFlash2 only = -df), dspark (Inkling 2's DSpark drafter; Inkling 2 takes it with
                                  auto too), off (= -NoMtp), a DFlash2 drafter's folder (= -DFlash <folder>) or a
                                  DSpark drafter's .gguf (= -DSpark <file>)
@@ -643,16 +658,16 @@ Options for start / restart:
                                  also restarts a server that runs a fixed context.
   -Chunk <N>                     prompt chunk size (default per model: 27B 4096; the 35B 8192 where that keeps its
                                  context and weights on the GPU, else 4096; Flash Next 4096 on 20 GB or more (iGPU
-                                 15) or a split, else 2048; Gemma 4 26B 2048; 4B / 9B / E4B 512, on a discrete card of
+                                 15) or a split, else 2048; 4B / 9B 512, on a discrete card of
                                  12 GB or more 4096; Inkling 2 2048-8192 by the card's memory (an iGPU up to 4096);
-                                 Gemma with images at least 2048; with MTP 2048 / 1024 where the
+                                 with MTP 2048 / 1024 where the
                                  context would be under 32K); smaller = less GPU memory, more context
   -SessionCacheGb <N>            save conversations to disk when switching sessions (GB, all models together; default 8, 0 = off)
   -NoMtp                         no speculative decoding
   -Gpus <N>                      split the model over N GPUs (2-64, 1 = one GPU; Qwen3.5 / 3.6 / 3.8 dense, 35B-A3B,
                                  Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1): each GPU holds 1 / N of the weights
-                                 and the KV, the context is sized for that share (docs/multi-gpu.md). Gemma 4 runs
-                                 on one GPU. A split has no DFlash2 drafting or saved conversations yet; MTP and
+                                 and the KV, the context is sized for that share (docs/multi-gpu.md).
+                                 A split has no DFlash2 drafting or saved conversations yet; MTP and
                                  Inkling 2's DSpark work on both splits; images: Qwen and Flash Next. Kept on a
                                  restart and a model switch, like -Slots
                                  -Gpus 1,0,2 names the cards by number instead, in any order, the first the main
@@ -661,7 +676,7 @@ Options for start / restart:
                                  leaves the -Gpus list; alone, the one GPU's card. Not with -GpuOrder
   -SplitLayer                    with -Gpus: each GPU a range of the layers (serverz --split layer), for a model one
                                  card cannot hold (Qwen dense, the 35B-A3B, Qwen4, Flash Next and Inkling 2; not
-                                 Gemma or DeepSeek)
+                                 DeepSeek)
   -TensorSplit <a,b,..>          with -SplitLayer: each GPU's share of the layers (GPU 0's first; default equal)
   -GpuOrder <a,b,..>             the card to use (e.g. 1), or a split's cards, the main one first (e.g. 1,0), by the
                                  driver's numbers (ARC_GPU_ORDER; default: measured on alike cards, the best-linked
@@ -670,9 +685,9 @@ Options for start / restart:
                                  KV cache and states and take turns step by step (a prompt piece, a token), so
                                  neither waits for the other's whole answer; while both write, their next tokens
                                  run in one pass. Each slot gets the
-                                 context that fits N of them (-Ctx auto; 27B: 2 x 49,152, 35B: 2 x 65,536, g26 2 x 32,768)
+                                 context that fits N of them (-Ctx auto; 27B: 2 x 49,152, 35B: 2 x 65,536)
   -Npu on|off                    the NPU (Intel AI Boost) computes part of each prompt chunk next to the GPU
-                                 (Qwen3.8 27B +15 %, Gemma 4 12B +10 %, 0.4 GB of RAM; other models stay off). Kept when
+                                 (Qwen3.8 27B +15 %, 0.4 GB of RAM; other models stay off). Kept when
                                  the model changes (zero-pi, Pi's /model) and on a restart; off again after stop
   -Mode fast|balanced|precise    speed against accuracy, for the models with more than one mode: Qwen4 and Flash Next
                                  (all three), NemoChonk (fast and precise; balanced is its precise). The others are
@@ -680,34 +695,34 @@ Options for start / restart:
                                    fast      about 1.7x the prompt speed, less exact on code and tables (Flash Next's
                                              KL on markdown 0.0033 -> 0.0415, prose 0.0073 -> 0.0109)
                                    balanced  nearly as exact as precise, faster, with less memory (keys and values
-                                             in int8). Qwen4's default; not measured yet on Flash Next
+                                             in int8). The default
                                    precise   the closest to full precision (keys and values in f16); no saved
-                                             conversations. Flash Next's default
+                                             conversations
   -Whisper auto|on|off|<folder>  speech to text at /v1/audio/transcriptions (OpenAI's API) and the Transcripts tab:
-                                 Qwen3-ASR (default), Gemma 4 E4B or Whisper large-v3 (turbo when large-v3 is not
+                                 Qwen3-ASR (default) or Whisper large-v3 (turbo when large-v3 is not
                                  in the Hugging Face cache; <folder>: a faster-whisper folder); Whisper and Qwen3-ASR
                                  take ~8 GB of GPU memory off the context (docs/qwen3-asr.md). Kept like -Npu
   -WhisperDevice gpu|npu         Whisper's encoder on the iGPU (default) or the NPU
   -Asr auto|off|<file.gguf>      Qwen3-ASR, the default speech model (auto: from the Hugging Face cache when it is
-                                 there; off: Whisper alone). Without -Whisper: Qwen3-ASR alone (~3.7 GB of GPU
+                                 there; off: Whisper alone). Without -Whisper: Qwen3-ASR alone (~3.4 GB of GPU
                                  memory instead of ~9.8; no translations, no live text, no word times). Kept like -Npu
   -AsrSlots <1-4>                Qwen3-ASR parts of a clip longer than 4 minutes decoded together (default 1; each
                                  more ~0.6 GB of GPU memory; 4: a 14-minute file 129 -> 80 s). Kept like -Asr
   -WhisperMaxMinutes <N>        the longest upload or chat clip (default 180); the Transcripts library takes files up
                                  to 6 hours, or N when it is more
   -NoStream                      every expert on the GPU: no expert file, no SSD reads; MoE models then get a
-                                 smaller context. Without it, MoE models (35B, Flash Next, Gemma 4 26B) keep their
+                                 smaller context. Without it, MoE models (35B, Flash Next) keep their
                                  experts (MTP layer included) on the SSD and the most used ones in a GPU cache
                                  and read the next layer's missing experts while the GPU computes (35B and Flash
                                  Next: 131,072 tokens of context by default, up to 262,144 with -Ctx). The first start writes the expert file (35B: 16 GB, ~2.5 min; Flash Next:
-                                 56 GB, ~9.5 min; Gemma 4 26B: 13 GB, ~1 min) to %USERPROFILE%\.inferzero\zero (safe
+                                 56 GB, ~9.5 min) to %USERPROFILE%\.inferzero\zero (safe
                                  to delete: it is written again).
   -Vision on|off                 image / audio input (default on). off: the projector (mmproj) is not loaded and
                                  --ctx auto keeps no GPU memory for it, so the context is longer
   -Port <N>                      port (default 8090; also for status / stop)
   -MtpDrafts <2..7>              drafts per step (default: Qwen 27B-class 7, on discrete cards 4 (Alchemist, B60 /
                                  B65 / B580) or 3 (B70 and others); 7 with DFlash2; Qwen MoE 5; 4B, Qwen4 and Flash
-                                 Next 3; 9B 2; Gemma 4's drafter 3)
+                                 Next 3; 9B 2)
   -DriverReserveGb <N>           GPU memory left to the driver, GiB (default 0.5; 0 to 8)
   -ExpertRamGb <N>               a MoE model's experts kept in RAM, GiB (default: automatic; 0 = none)
   -ExpertCacheGb <N> / -ExpertCachePct <P>   the experts' cache on the GPU, GiB or % of them (default: what fits)
@@ -730,7 +745,7 @@ Options for start / restart:
                                  step; the text is the same as without it. off (or -NoMtp): no drafter. Other
                                  models never get it
   -ThinkBudget <N>              default reasoning budget in tokens (default 8192; requests can override it)
-  -ImageMinTokens / -ImageMaxTokens <N>  tokens per image (defaults: Qwen 256..2048, Gemma 4 12B 1120)
+  -ImageMinTokens / -ImageMaxTokens <N>  tokens per image (defaults: Qwen 256..2048)
   -BudgetGb <GB>                 keep decoded weights resident when the model and its decoded copy fit in GB: faster
                                  prompts for that much more GPU memory (system RAM on an integrated GPU). Not given:
                                  chosen with the context (-Opt fit=...). 0: none kept, decoded just in time (less memory,
@@ -809,7 +824,7 @@ presets, Start / Stop, the running server's memory, speeds and live log, a tray 
 Copy the start command, Record, a doctor report, the update check).
 
 The server is started as bin\serverz.exe with --ctx, --mtp (when the model has
-an MTP block or a Gemma drafter), --dspark (Inkling 2 with its DSpark drafter found), --draft for the -nodf / -df
+an MTP block), --dspark (Inkling 2 with its DSpark drafter found), --draft for the -nodf / -df
 variants, --think-budget 8192 and the options above;
 its other options (bin\serverz.exe --help all) keep their defaults.
 
@@ -834,7 +849,8 @@ Everything (Pi launcher, server options, files): zero-pi --help
 
 # ---- the commands that start nothing: list, logs, doctor, version, pull, presets, save-preset
 function Out-Json($o) { ConvertTo-Json -InputObject $o -Depth 8 }
-function Get-ModelsListed { @(& $exe --list-models | ConvertFrom-Json | ForEach-Object { $_ }) }  # (with the auto context)
+# (with the auto context)
+function Get-ModelsListed { @(Invoke-Utf8 { & $exe --list-models } | ConvertFrom-Json | ForEach-Object { $_ }) }
 function Get-Version {
   $pb = Join-Path $root "bin\PREBUILT.txt"
   $v = [ordered]@{ version = ""; commit = ""; built = ""; prebuilt = (Test-Path $pb); folder = $root }
@@ -877,7 +893,7 @@ switch ($Action) {
   #  (every part; in the Hugging Face cache the blob it links to as well) once its package is complete.
   { $_ -in "pack", "remove-original" } {
     if (-not $Model) { throw "${Action}: -Model <id, name or .gguf file> of a MoE model" }
-    if (-not (Test-Path $exe)) { throw "$exe not found (setup.cmd builds it)" }
+    if (-not (Test-Path -LiteralPath $exe)) { throw "$exe not found (setup.cmd builds it)" }
     $pkgRoot = Join-Path $stateDir "zero\models"
     $src = $null
     $all = @()
@@ -915,7 +931,7 @@ switch ($Action) {
     $servers = @(Get-CimInstance Win32_Process -Filter "Name='serverz.exe'" -ErrorAction SilentlyContinue |
                  Where-Object { "$($_.CommandLine)" -notmatch '\s--(list-models|pack)(\s|$)' })
     if ($servers.Count) {
-      $cur = if (Test-Path $stateFile) { try { Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json } catch { $null } } else { $null }
+      $cur = Read-ServerState $stateFile
       $run = Get-Running
       if ($all.Count -eq 0) { $all = Get-ModelsListed }
       $ids = @($all | Where-Object { Same-Path $_.path $src } | ForEach-Object { $_.alias })
@@ -1007,6 +1023,8 @@ switch ($Action) {
       $lo, $sh = if ($a.Length -ge $b.Length) { $a, $b } else { $b, $a }
       $lo.StartsWith($sh, [StringComparison]::Ordinal) -and ($lo.Length -eq $sh.Length -or $lo[$sh.Length] -eq '-' -or $lo[$sh.Length] -eq '_') }
     $models = @(Get-ChildItem -LiteralPath $dirOf -File -Filter *.gguf | Where-Object { $_.Name -notmatch '(?i)mmproj' -and $_.Name -notmatch '(?i)^mtp-' -and ($_.Name -notmatch '-\d{5}-of-\d{5}\.gguf$' -or $_.Name -match '-00001-of-') })
+    # (DeepSeek-V4.1's Engram table alone in a file is no model)
+    $models = @($models | Where-Object { $_.Name -notmatch '(?i)engram' -or $_.Name -match '-00001-of-' })
     $own = $models.Count -le 1 -or $dirOf -match '\\snapshots\\'
     $mk = & $key $leaf
     $copied = @()
@@ -1031,7 +1049,10 @@ switch ($Action) {
     return
   }
   { $_ -in "list", "ls" } {
-    if (-not (Test-Path $exe)) { throw "$exe not found: unpack the ready package from https://github.com/rizagp/inferzero/releases (or build it: setup.cmd)" }
+    if (-not (Test-Path -LiteralPath $exe)) {
+      throw ("$exe not found: unpack the ready package from https://github.com/rizagp/inferzero/releases " +
+        "(or build it: setup.cmd)")
+    }
     $all = Get-ModelsListed
     if ($Json) { Out-Json $all; return }
     $run = Get-Running
@@ -1250,7 +1271,13 @@ switch ($Action) {
       } catch {}
     }
     $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'serverz.exe' OR Name = 'runz.exe' OR Name = 'llama-server.exe' OR Name = 'ollama.exe'" -ErrorAction SilentlyContinue)
-    foreach ($p in $procs) { Add-Check "process" $(if ($p.Name -eq "serverz.exe") { "info" } else { "warn" }) "$($p.Name) pid $($p.ProcessId): $($p.CommandLine)" }
+    foreach ($p in $procs) {
+      # (the report is for an issue: only our own programs' command lines, without the user's folder)
+      $cl = $(if ($p.Name -in "serverz.exe", "runz.exe") {
+          ": " + "$($p.CommandLine)".Replace($env:USERPROFILE, "%USERPROFILE%") })
+      Add-Check "process" $(if ($p.Name -eq "serverz.exe") { "info" } else { "warn" }) `
+        "$($p.Name) pid $($p.ProcessId)$cl"
+    }
     if ($procs.Count -gt 1) { Add-Check "process" "warn" "$($procs.Count) GPU programs run at once: they share the GPU memory (a cause of device-lost errors)" }
     $onPath = [bool](Get-Command zero-server -ErrorAction SilentlyContinue)
     Add-Check "commands" $(if ($onPath) { "ok" } else { "info" }) $(if ($onPath) { "zero-server is on PATH" } else { "zero-server is not on PATH: run it as $root\zero-server.cmd (setup offers to add the folder)" })
@@ -1276,7 +1303,7 @@ switch ($Action) {
     if ($Json) {
       $o = [ordered]@{ running = [bool]$id; base = $base; port = $Port; model = $id; props = $null; state = $null }
       if ($id) { try { $o.props = Invoke-RestMethod "$base/props" -TimeoutSec 2 } catch {} }
-      if ($id -and (Test-Path $stateFile)) { try { $o.state = Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json } catch {} }
+      if ($id) { $o.state = Read-ServerState $stateFile }
       $files = @(Get-ChildItem $sessDir -Recurse -Filter *.arcs -ErrorAction SilentlyContinue)
       $o.saved_conversations = [ordered]@{ count = $files.Count; bytes = [double](($files | Measure-Object Length -Sum).Sum); folder = $sessDir }
       Out-Json $o
@@ -1288,12 +1315,13 @@ switch ($Action) {
       if ($p.driver_warning) { Write-Host "  WARNING: $($p.driver_warning)" -ForegroundColor Yellow }  # (2026-11-20)
       if (Test-Path $lastFile) { Say ("  " + (Get-Content -Encoding UTF8 $lastFile -Raw).Trim()) }  # (also after switching in Pi)
       Say ("  " + ($p | ConvertTo-Json -Compress -Depth 3))
-      if ((Test-Path $stateFile) -and (Get-StateFlags (Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json)) -match "--npu on") {
+      $sj = Read-ServerState $stateFile
+      if ($sj -and (Get-StateFlags $sj) -match "--npu on") {
         Say "  NPU: on (-Npu on; kept when the model changes and on a restart, off after stop)"
       }
       $rm = Get-RunningMode
       if ($rm) { Say "  mode: $rm (-Mode fast|balanced|precise, or the web UI's model menu)" }
-      if ((Test-Path $stateFile) -and ($c = (Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json).cmd)) { Say "  command: $c" }
+      if ($sj -and ($c = $sj.cmd)) { Say "  command: $c" }
     } else { Say "inferzero server is not running." }
     $files = @(Get-ChildItem $sessDir -Recurse -Filter *.arcs -ErrorAction SilentlyContinue)
     Say ("Saved conversations: {0} ({1:N1} GiB) in {2}" -f $files.Count, (($files | Measure-Object Length -Sum).Sum / 1GB), $sessDir)
@@ -1331,9 +1359,20 @@ switch ($Action) {
 }
 
 # ---- start / restart
-if (-not (Test-Path $exe)) { throw "$exe not found: build it with .\build.ps1 zero\serverz.cpp (or run setup)" }
+if (-not (Test-Path -LiteralPath $exe)) {
+  throw "$exe not found: build it with .\build.ps1 zero\serverz.cpp (or run setup)"
+}
 $running = Get-Running
-$st = if ($running -and (Test-Path $stateFile)) { Get-Content -Encoding UTF8 $stateFile -Raw | ConvertFrom-Json } else { $null }
+$st = if ($running) { Read-ServerState $stateFile } else { $null }
+if ($st -and $st.port -and "$($st.port)" -ne "$Port") { $st = $null }  # (another port's server: nothing of it is kept)
+$stExtra = "$($st.extra)"  # (what it runs with, for the comparison below)
+# (-Defaults, -Exact: the slots, GPUs, NPU, mode and speech to text kept below are not either)
+if ($Defaults -or $Exact) {
+  if ($Defaults -and -not $Mode) { $modeOwn = $true }
+  if ($st) {
+    foreach ($k in "extra", "whisper", "asr") { if ($st.PSObject.Properties[$k]) { $st.$k = "" } }
+  }
+}
 $models = Get-Models
 # -Model none: speech to text only (Qwen3-ASR; -Whisper auto for Whisper too), a chat model loaded later by the first
 # chat request naming one (the web UI's model menu)
@@ -1368,8 +1407,8 @@ if ($Model -eq "none" -or (-not $Model -and $Action -eq "restart" -and $running 
     $m = Pick-Model $models $(if ($st) { $st.path } else { $null }) $running
     if (-not $m) { Say "Keeping $running."; return }
   }
-} elseif (Test-Path $Model -PathType Leaf) {
-  $full = (Resolve-Path $Model).Path
+} elseif (Test-Path -LiteralPath $Model -PathType Leaf) {
+  $full = (Resolve-Path -LiteralPath $Model).Path
   $m = $models | Where-Object { Same-Path $_.path $full } | Select-Object -First 1
   if (-not $m) {
     # (a file the list does not have: --mtp as before, except an Inkling 2 file by its name, whose engine refuses
@@ -1404,6 +1443,24 @@ if ($Model -eq "none" -or (-not $Model -and $Action -eq "restart" -and $running 
     $m = $hits[0]
   }
 }
+# a restart takes the options the server was started with, those given now win (scripts\restart-options.ps1). Not with a
+# preset, which is a whole set of its own. The model is the same when the running one is the one the server was started
+# with, in whatever mode: another chosen in the web UI, or by -Model, leaves that model's own options out
+$kept = [ordered]@{}
+if ($Action -eq "restart" -and $st -and $st.given -and -not $Preset -and -not $Defaults -and
+    (-not $st.port -or "$($st.port)" -eq "$Port") -and  # (that server, not one started by hand since)
+    (-not $st.pid -or (Get-Process -Id $st.pid -ErrorAction SilentlyContinue))) {
+  $ids = @($running)
+  if ($re) { $ids += @("$($re.variant_of)", ($running -replace "-$([regex]::Escape("$($re.mode)"))$", "")) }
+  $sameModel = $(if ($Model) { $m.alias -eq $st.alias } else {
+      $st.alias -in $ids -or ($st.given.Alias -and $st.given.Alias -in $ids) })
+  $kept = Select-KeptOptions $st.given @($PSBoundParameters.Keys) $sameModel ("$Gpus" -eq "1")
+  foreach ($k in $kept.Keys) {
+    if ($k -eq "Drafter") { $drafterPick = $kept[$k]; continue }  # (a word; its folder or file: DFlash / DSpark)
+    Set-Variable -Name $k -Value $(if ($RestartDefaults[$k] -is [bool]) { [switch]$kept[$k] } else { $kept[$k] })
+  }
+  $Engine = if ($NoStream) { "zero-nostream" } else { "zero" }
+}
 # -Vision off / -NoMtp: the variant of the same file without the image projector / the MTP block (every
 # combination a file supports is listed by the server: <id>, <id>-mtp, <id>-vision, <id>-std)
 if (($Vision -eq "off" -and $m.vision) -or ($NoMtp -and $m.mtp) -or ($Vision -eq "on" -and -not $m.vision)) {
@@ -1424,7 +1481,7 @@ if ($drafterPick -and $drafterPick -ne "dspark" -and $m -ne $none -and $m.mtp) {
   #  pick goes in as --draft itself when the file has a DFlash2 drafter)
   elseif ($drafterPick -ne "auto" -and $m.dflash) { $script:draftPick = $drafterPick }
   elseif ($drafterPick -eq "dflash") { throw "-Drafter dflash: no DFlash2 drafter was found for $($m.alias); give its folder: -Drafter <folder>" }
-  # (mtp / auto on a model without a DFlash2 drafter: its MTP block or Gemma drafter is the only one, as it is)
+  # (mtp / auto on a model without a DFlash2 drafter: its MTP block is the only one, as it is)
 }
 # a restart (another model, other options) keeps the running server's slots unless -Slots is given: zero-pi on
 # another model dropped them (and the second Pi / client then waited for the only slot)
@@ -1507,6 +1564,19 @@ $stAsr = $(if (-not $st) { "" } elseif ($st.PSObject.Properties["asr"]) { "$($st
 if (-not $Asr -and $Action -in "start", "restart" -and $stAsr) { $Asr = $stAsr }
 if ($AsrSlots -le 0 -and $Action -in "start", "restart" -and $st -and (Get-StateFlags $st) -match "--asr-slots ([0-9]+)") { $AsrSlots = [int]$Matches[1] }
 if ($AsrSlots -lt 0 -or $AsrSlots -gt 4) { throw "-AsrSlots: expected 1 to 4 (got $AsrSlots)" }
+if ($Action -eq "restart" -and $st -and -not $Json) {
+  # (the ones kept just above and below here too, so that the line names all of them)
+  $also = [ordered]@{}
+  if ($Slots -gt 1) { $also.Slots = $Slots }
+  if ($Gpus -gt 1) { $also.Gpus = $Gpus }
+  foreach ($k in "Npu", "Mode", "Whisper", "Asr") {
+    $v = "$((Get-Variable $k).Value)"
+    if ($v -and $v -ne "off") { $also[$k] = $v }
+  }
+  foreach ($k in @($also.Keys)) { if ($PSBoundParameters.ContainsKey($k)) { $also.Remove($k) } }
+  $t = "$(Get-OptionsText $also) $(Get-OptionsText $kept)".Trim()
+  if ($t -and -not $Preset) { Say "Kept from the running server: $t (-Defaults: none of them)" }
+}
 $ctxArg = if ($Ctx) { $Ctx } elseif ($Slots -gt 1 -or $Gpus -gt 1) { "auto" } elseif ($m.ctx) { "$($m.ctx)" } else { "auto" }  # (the listed context is for one slot on one GPU)
 # (-Vision off counts as well as the entry's own setting: a file outside the list has an entry of its own with no
 #  vision value and no variants, so the variant search above found nothing and --no-mmproj was never passed; a
@@ -1563,6 +1633,8 @@ if (($Whisper -and $Whisper -ne "off") -or ($Asr -and $Asr -ne "off")) {
   if ($WhisperMaxMinutes -gt 0) { $extra += @("--whisper-max-minutes", $WhisperMaxMinutes) }
   if ($AsrSlots -gt 1) { $extra += @("--asr-slots", $AsrSlots) }
 }
+# (a value in quotes; a \ at its end is doubled, which would take the closing quote with it)
+function Quote-Arg($x) { '"' + (([string]$x).Replace('"', '') -replace '(\\+)$', '$1$1') + '"' }
 if ($ImageMinTokens -gt 0) { $extra += @("--image-min-tokens", $ImageMinTokens) }
 if ($ImageMaxTokens -gt 0) { $extra += @("--image-max-tokens", $ImageMaxTokens) }
 if ($BudgetGb -ge 0) { $extra += @("--budget", $BudgetGb.ToString([Globalization.CultureInfo]::InvariantCulture)) }  # (0 too: none kept, the launchers' Off)
@@ -1572,7 +1644,7 @@ if ($NoPrefixCache) { $extra += "--no-prefix-cache" }
 if ($PrefixCacheGb -ge 0) { $extra += @("--prefix-cache-gb", $PrefixCacheGb) }
 if ($NoSwap) { $extra += "--no-swap" }
 if ($ListenHost) { $extra += @("--host", $ListenHost) }
-if ($SessionDir) { $extra += @("--session-dir", "`"$SessionDir`"") }
+if ($SessionDir) { $extra += @("--session-dir", (Quote-Arg $SessionDir)) }
 if ($NoStream) { $extra += "--no-stream" }  # (in the key: a running server with the SSD cache is restarted without it)
 # (serverz options the launchers had no field for, the launcher spec A1, 2026-11-22: experts, files, logging)
 if ($ExpertRamGb -ge 0) { $extra += @("--expert-ram-gb", $ExpertRamGb.ToString([Globalization.CultureInfo]::InvariantCulture)) }
@@ -1618,30 +1690,38 @@ $extraGiven = @("MtpDrafts", "DFlash", "DSpark", "DriverReserveGb", "ThinkBudget
   "Asr", "AsrSlots",
   "WhisperMaxMinutes", "Opt", "NoOpt", "DefaultOpt", "ExpertRamGb", "ExpertCacheGb", "ExpertCachePct", "MtpModel",
   "Mmproj", "Alias", "NoWebTools", "NoTerminal", "NoWebui",
-  "LogFile", "LogVerbosity" | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count -gt 0
+  "LogFile", "LogVerbosity" | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count -gt 0 -or ($Exact -and $st)
 # the running server is kept unless an option given now differs from what it runs with (empty / 0 = not given)
 # (the mode is the running model's own, whichever way it was chosen, also in the web UI: serverz says it for the models
 #  that have modes, so another model is not restarted for one)
 # (its modes too from the server: a file outside the model folders is not in the list)
 $re = Get-RunningEntry
 $runMode = "$($re.mode)"
-$same = ($running -eq $m.alias -or ($runMode -and $running -eq "$($m.alias)-$runMode")) -and
+# (-Alias: the running server under that id, of the same file)
+$idWant = $(if ($Alias) { $Alias } else { $m.alias })
+$same = ($running -eq $idWant -or ($runMode -and $running -eq "$idWant-$runMode")) -and
+  (-not $Alias -or ($st -and (Same-Path $st.path $m.path))) -and
   (-not $modeAsked -or -not $runMode -or $runMode -eq $modeAsked -or
     ($modeAsked -eq "balanced" -and @($re.modes | ForEach-Object { $_.mode }) -notcontains "balanced" -and
       $runMode -eq "precise")) -and
-  (-not $Ctx -or ($st -and "$($st.ctx)" -eq $ctxArg)) -and
-  ($Chunk -eq 0 -or ($st -and "$($st.chunk)" -eq "$Chunk")) -and (-not $PSBoundParameters.ContainsKey("SessionCacheGb") -or ($st -and "$($st.sess)" -eq "$SessionCacheGb")) -and
-  (-not $extraGiven -or ($st -and "$(if ($st.extra) { $st.extra } else { '|think 8192' })" -eq $extraKey)) -and
+  ((-not $Ctx -and -not ($Exact -and $st)) -or ($st -and "$($st.ctx)" -eq $ctxArg)) -and
+  (($Chunk -eq 0 -and -not ($Exact -and $st)) -or
+    ($st -and "$($st.chunk)" -eq $(if ($Chunk -gt 0) { "$Chunk" } else { "default" }))) -and
+  (-not ($PSBoundParameters.ContainsKey("SessionCacheGb") -or ($Exact -and $st)) -or
+    ($st -and "$($st.sess)" -eq "$SessionCacheGb")) -and
+  (-not $extraGiven -or ($st -and "$(if ($stExtra) { $stExtra } else { '|think 8192' })" -eq $extraKey)) -and
   (-not $st -or "$(if ($st.engine) { $st.engine } else { 'opencl' })" -eq $Engine)
 # (Inkling 2: its drafter on or off is one model id either way, so the running server's own --dspark is compared too:
 #  a server started with -Drafter off is restarted by a start with the drafter, and the other way round)
-if ($same -and $isInk) { $same = $st -and $(if ($dspPath) { "$($st.extra)".Contains("--dspark `"$dspPath`"") } else { "$($st.extra)" -notmatch '--dspark ' }) }
+if ($same -and $isInk) {
+  $same = $st -and $(if ($dspPath) { $stExtra.Contains("--dspark `"$dspPath`"") }
+                     else { $stExtra -notmatch '--dspark ' })
+}
 # (the variant's setting; -NoMtp picked the variant without it. -NoMtp counts here too: a file outside the list has no
 #  variant without the MTP block, and its own entry says mtp, so --mtp was passed anyway)
 $useMtp = [bool]$m.mtp -and -not $NoMtp
 # (Start-Process joins its arguments with spaces and quotes none: every value that can hold a space is quoted here,
 #  as the model's path already was; an alias or a drafter path with a space split in two, audit 2026-11-12 #13)
-function Quote-Arg($x) { '"' + ([string]$x).Replace('"', '') + '"' }
 $srvArgs = @("-m", (Quote-Arg $m.path), "--port", $Port, "--ctx", $ctxArg, "--alias", (Quote-Arg $(if ($Alias) { $Alias } else { $m.alias })), "--think-budget", $ThinkBudget) + $extra
 if ($useMtp) { $srvArgs += "--mtp" }
 $draftArg = $(if ($script:draftPick) { $script:draftPick } else { "$($m.draft)" })
@@ -1653,9 +1733,9 @@ $srvCmd = "`"$exe`" " + ($srvArgs -join " ")  # (issue #6: the server's own comm
 
 # A GPU memory estimate from the model's --list-models numbers (how --ctx auto counted): the fixed parts (weights,
 # MTP block / drafter, working buffers at the default chunk, snapshots, encoders) + the KV cache for the context
-# asked (per slot) + speech to text (~8 GiB with Whisper, ~3.7 GiB Qwen3-ASR alone; docs/qwen3-asr.md), against the
-# GPU memory less the driver's share. With -Ctx auto the server makes it fit itself. An estimate: another chunk or
-# -BudgetGb moves it.
+# asked (per slot) + speech to text (~8 GiB with Whisper, ~3.7 GiB for Qwen3-ASR alone, as the server keeps for it;
+# docs/qwen3-asr.md), against the GPU memory less the driver's share. With -Ctx auto the server makes it fit itself.
+# An estimate: another chunk or -BudgetGb moves it.
 function Get-Estimate {
   $mm = $m.memory
   if (-not $mm -or -not $mm.device) { return $null }
@@ -1698,10 +1778,19 @@ if ($PlanGpus) {
   $p.WaitForExit()
   exit $p.ExitCode
 }
+# (the options as checked above, for a restart: absolute paths, whatever folder it is typed in)
+$now = @{}
+foreach ($k in $RestartDefaults.Keys) { $now[$k] = (Get-Variable $k).Value }
+$now.Drafter = $(if ($drafterPick -and $drafterPick -ne "auto") { $drafterPick } else { "" })
+if ($DSpark) { $now.DSpark = $(if ($dspOff) { "off" } elseif ($dspPath) { $dspPath } else { "" }) }
+foreach ($k in "MtpModel", "Mmproj") { if ($now[$k]) { $now[$k] = (Resolve-Path -LiteralPath $now[$k]).Path } }
+if ($LogFile) { $now.LogFile = [IO.Path]::GetFullPath($LogFile) }
+$given = Get-GivenOptions $now
 if ($DryRun) {
   $what = if ($Action -eq "start" -and $same) { "keep the running server" } elseif ($running) { "switch the running server ($running)" } else { "start the server" }
   if ($Json) {
-    Out-Json ([ordered]@{ action = $what; model = $m.alias; file = $m.path; port = $Port; ctx = $ctxArg; command = $srvCmd; estimate = $est })
+    Out-Json ([ordered]@{ action = $what; model = $m.alias; file = $m.path; port = $Port; ctx = $ctxArg
+        command = $srvCmd; estimate = $est; given = $given })
     return
   }
   Say "Dry run: would $what with $($m.alias), context $ctxArg, port $Port"
@@ -1822,8 +1911,14 @@ try {
   foreach ($k in $envBefore.Keys) { if ($null -eq $envBefore[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $envBefore[$k] } }
 }
 if ($m -ne $none) { Set-Content $lastFile $m.path -Encoding utf8 }  # (none: the chat model used last stays the default)
-@{ pid = $p.Id; engine = $Engine; model = $m.name; path = $m.path; alias = $m.alias; ctx = $ctxArg; chunk = $(if ($Chunk -gt 0) { "$Chunk" } else { "default" }); sess = "$SessionCacheGb"; novision = $novision; extra = $extraKey; whisper = $(if ($Whisper -and $Whisper -ne "off") { "$Whisper" } else { "" }); asr = $(if ($Asr -and ($Asr -ne "off" -or ($Whisper -and $Whisper -ne "off"))) { "$Asr" } else { "" }); port = $Port; cmd = $srvCmd; started = (Get-Date).ToString("s") } |
-  ConvertTo-Json | Set-Content $stateFile -Encoding utf8
+@{ given = $given; pid = $p.Id; engine = $Engine; model = $m.name; path = $m.path; alias = $m.alias; ctx = $ctxArg
+  chunk = $(if ($Chunk -gt 0) { "$Chunk" } else { "default" }); sess = "$SessionCacheGb"; novision = $novision
+  extra = $extraKey; whisper = $(if ($Whisper -and $Whisper -ne "off") { "$Whisper" } else { "" })
+  asr = $(if ($Asr -and ($Asr -ne "off" -or ($Whisper -and $Whisper -ne "off"))) { "$Asr" } else { "" })
+  port = $Port; cmd = $srvCmd; started = (Get-Date).ToString("s") } |
+  ConvertTo-Json | Set-Content -LiteralPath "$stateFile.new" -Encoding utf8
+Move-Item -LiteralPath "$stateFile.new" -Destination $stateFile -Force  # (whole or not at all)
+$base = "http://$(Get-UrlHost $ListenHost):$Port"
 
 $t0 = Get-Date
 # the server's "progress: P % <step>" lines (src/load_progress.h) as a progress bar while it loads
@@ -1891,7 +1986,7 @@ if ($m -eq $none) {
 Say ("Ready after {0:N0} s: {1}, context {2:N0} ({3})" -f ((Get-Date) - $t0).TotalSeconds, $m.alias, $nctx,
   $(if ($NoWebui) { "API only: $base/v1" } else { "web UI $base/" }))
 Say "  engine: $(Engine-Text $Engine ([bool]$m.moe))"
-if ($true) {
+& {
   # the engine's own lines: the expert cache (MoE) or that the model has no experts to stream
   # (the log's prefix, docs/logging.md: "2026-11-12 14:13:05.123 I ", or "I " without the time)
   $pre = '^(?:(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} )?[EWID] )?'

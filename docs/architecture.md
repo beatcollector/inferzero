@@ -15,12 +15,14 @@
   engine checks that at start before it uses them: every weight layout on random data, launched as the engine
   launches them (split-K, accumulate, fused SwiGLU, the mixture-of-experts tiles); a kernel that fails to build or
   differs keeps DP4a (`ARC_NO_XMX=1`: off).
-- **H8 prompt GEMMs on XMX** (`zero/engine_h8.h`, `kernels/rot.cl`, `h8.cl`, `gemm_xw.cl` / `gemm_xw8.cl`): on GPUs
-  with XMX the Qwen dense models' prompt GEMMs rotate weights and activations by a Walsh-Hadamard transform and
-  quantize them to int8 with one scale per column and per token, so the scales are applied once at the end of K.
-  A sub-group holds a wide tile (32 tokens x 64 columns on 16 lanes, 32 x 16 on 8), checked at start bit for bit
-  against the reference GEMM. On by default on the B-series and the 16-lane iGPUs (B390), and in the Arc 140T preset
-  (the 140T, Alchemist cards); the defaults per GPU kind: [xe2-tuning.md](xe2-tuning.md).
+- **H8 prompt GEMMs on XMX** (`zero/engine_h8.h`, `zero/gemm/strategies/h8_wide.h`, `zero/gemm/h8_dense.h`,
+  `kernels/rot.cl`, `h8.cl`, `gemm_xw.cl` / `gemm_xw8.cl`): weights and activations are rotated by a Walsh-Hadamard
+  transform and quantized to int8 with one scale per column and per token, applied once at the end of K. It covers
+  Qwen dense models (not Qwen3 dense), and with `ARC_H8_DENSE` the larger dense prompt products of Qwen4, Inkling 2
+  and Qwen3.6 35B-A3B (Fast and Balanced only, not Precise). A sub-group holds 32 x 64 on 16 lanes (64 x 32 on
+  BMG-G21) and 32 x 32 through local memory where it fits on 8 lanes (else 32 x 16), checked at start bit for bit
+  against the reference GEMM. On by default on GPUs with XMX, with a DP4a form on Xe-LPG iGPUs; exceptions and
+  per-kind defaults are in [tuning.md](tuning.md).
 - **Just-in-time weight decoding.** Every GGUF quant type is decoded into W8 on the GPU: IQ/K types without
   block minimums losslessly; types with minimums (Q2_K/Q4_K/Q5_K) are requantized to signed int8 with a per-16/32
   scale (adds ~1/10 of their own quantization noise; +0.05% perplexity on Qwen3.5-4B), which lets them use the
@@ -31,7 +33,7 @@
 - **Token generation** reads the raw blocks directly (padded to 8-byte multiples for coalesced sub-group block
   reads, staged through local memory, codebooks in local memory) and decodes them with SWAR bit tricks; the large
   matrices run at 60–75 GB/s of the 77 GB/s the iGPU can read from memory. The output head is allocated before all
-  other weights (a buffer allocated late is read at about half speed), Gemma's logit soft-capping runs in the head's
+  other weights (a buffer allocated late is read at about half speed), Muse Glimmer's logit soft-capping runs in the head's
   epilogue, and for single-token passes the residual add, the sandwich norm and the next input's norm and int8
   quantization are one kernel.
 - **Gated DeltaNet** recurrence: each SIMD8 lane keeps a full 128-float state column in registers; q/k are
@@ -55,25 +57,24 @@
   are shared through local memory by all GQA heads of several tokens; decoding splits the keys over many
   work-groups (flash-decoding) and merges the partial results. Flash Next adds QSA: an indexer scores blocks of keys
   and each query attends to its top blocks only.
-- **Attention, Gemma 4** is float for accuracy (int8 attention cost it KL ~0.02 on its own): f32 queries and K
-  rows, f16 V rows. Prompt chunks run `attn_fa_gh`: a work-group holds one kv head's q heads for 1-4 query rows (as
+- **Float attention** (Qwen3 dense, Nemotron-H; `zero/gemm/strategies/attn_float.h`), for models whose KL needs more
+  than int8 rows: f32 queries, f16 K and V rows. Prompt chunks run `attn_fa_gh`: a work-group holds one kv head's q heads for 1-4 query rows (as
   many as fit 64 output floats per lane), so each key and value row is read once for all of them, and its 4 or 8
-  sub-groups split the head dimensions (26B, 13,921-token prompt: attention 48 -> ~28 s). Generation and
-  verification use flash-decoding (`attn_fa_g -DFA_SPLIT`, keys in up to 64 splits). An int8 copy of K / V stays
-  for the layers the assistant drafter reads and, on E2B / E4B, for the global layers of prompts (`attn_ps`). RoPE
+  sub-groups split the head dimensions. Generation and
+  verification use flash-decoding (`attn_fa_g -DFA_SPLIT`, keys in up to 64 splits). RoPE
   angles are computed once per pass.
-- **Gemma 4's two int8 passes** (26B, 12B): each matmul input is quantized to int8 and its rounding residual to a
+- **Two int8 passes** (Qwen3 dense, Nemotron-H, the precise modes): each matmul input is quantized to int8 and its rounding residual to a
   second int8 row; both go through the same weights and are added (single tokens and small batches read the
-  weights once for both). KL 0.0985 -> 0.0042 on the 26B; E4B is accurate enough on one pass.
+  weights once for both).
 - **Prompt cache.** The server holds one conversation (KV cache, DeltaNet states and the tokens they stand for)
   and processes only what a request adds to the prefix it shares. Attention K/V are stored by position, so moving
   back is free, but the DeltaNet states can only be restored where a snapshot was taken: at the end of the system
   prompt (host memory, and on disk per project folder), at the start of the last `<|im_start|>assistant` header
   (where the next turn diverges, also after an aborted reply the client drops) and at the end of the last prompt
-  (GPU). A request resumes from the latest one inside its shared prefix. Gemma 4 has no recurrent state and moves
-  back to any position its sliding-window rings still cover. A cancelled prompt rolls the block in progress back
+  (GPU). A request resumes from the latest one inside its shared prefix. A model without recurrent state
+  moves back to any position its sliding-window rings still cover. A cancelled prompt rolls the block in progress back
   (DeltaNet states from a host copy taken at the block start) and keeps the blocks before it.
-- Compiled kernels are cached in `%USERPROFILE%\.inferzero\kernels` (keyed by source, options and driver), so
+- Compiled kernels are cached in `%USERPROFILE%\.inferzero\kernels` (keyed by source, options, driver and compiler), so
   only the first use of a kernel variant pays the driver's compile time.
 - `serverz` chooses per model whether a long prompt goes layer by layer or chunk by chunk, and gathers its prompt
   checkpoints from inside a segment: [design-server-layer-prompts.md](design-server-layer-prompts.md).
@@ -82,24 +83,23 @@
 - At start the server also runs a 512-token warm-up prompt, so the first request does not pay the first use of
   the large-chunk kernels (35B with its drafters: first 1,749-token request 8.6 -> 4.2 s).
 - Tokenizer (byte-level BPE with the Qwen pre-tokenizer), chat templates (ChatML + `<think>` + XML tool calls for
-  Qwen, the GGUF's Jinja template through minja for Gemma 4) and sampling are implemented natively; the tokenizer output is identical to llama.cpp's.
+  Qwen, each other family's own format) and sampling are implemented natively; the tokenizer output is identical to llama.cpp's.
 
 ## Layout
 
 ```
-src/        shared code: quants.h + iq_tables.h (GGUF decoding / repacking), tokenizer.h, chat.h (Qwen), chat_gemma4.h +
-            chat_jinja.h (Gemma 4, minja templates), image.h + vision_gemma4.h (image input), audio.h +
-            audio_gemma4.h (audio input), whisper.h + whisper_formats.h (Whisper's model files), json.h, http.h,
+src/        shared code: quants.h + iq_tables.h (GGUF decoding / repacking), tokenizer.h, chat.h (Qwen), chat_jinja.h
+            (minja templates, for the tests), image.h (image input), audio.h + audio_encoder.h (audio input), whisper.h + whisper_formats.h (Whisper's model files), json.h, http.h,
             gguf.h, log.h (the log: docs/logging.md), load_progress.h (the `progress:` lines), platform.h /
             platform_net.h / platform_proc.h (files, sockets, child processes on Windows and Linux), app_dir.h (the
-            data folder), kcache.h (the compiled-kernel cache), crash_log.h, cpu_check.h, full_speed.h, curl_min.h
+            data folder), kcache.h, kcache_seal.h (the compiled-kernel cache), kernels_sum.h (the kernel files are the build's), crash_log.h, cpu_check.h, full_speed.h, curl_min.h
             (libcurl on Linux), pbkdf2.h, clrt.h / cl_min.h (OpenCL loader for clinfo, the
             benchmarks and tests)
 zero/       the engine: engine.h (the forward passes, dispatch) with its parts, included inside class Engine:
-            engine_setup.h, engine_load.h, engine_load_gemma.h, engine_alloc.h, engine_stream.h (setup, weights,
+            engine_setup.h, engine_load.h, engine_alloc.h, engine_stream.h (setup, weights,
             memory, expert streaming), engine_slots.h, engine_sessions.h, engine_rings.h, engine_prompt.h (slots,
             batched decoding, saved conversations, the shared attention's rings, the server's long prompts),
-            engine_compact.h (the sampled token's logits compacted on the GPU), engine_gemma.h, engine_qwen.h,
+            engine_compact.h (the sampled token's logits compacted on the GPU), engine_qwen.h,
             engine_flashnext.h, engine_moe.h, engine_moe_seg.h (the experts decoded once a prompt segment, opt-in),
             engine_outch.h (the residual's outlier channel kept exact, opt-in), engine_drafters.h, mtp_generation.h +
             mtp_vocab_tier.h (runz's MTP acceptance, the drafts' vocabulary), engine_ds41.h (DeepSeek-V4.1),
@@ -111,10 +111,11 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             Zero) + ze_min.h, xcache.h + expert_store.h + io_beat.h (MoE experts on the SSD, in RAM, GPU cache;
             xtrace_replay.h replays a route trace through the cache; tier_free.h and xram_plan.h: the RAM tier's free
             space and its room on Windows), hc_rows.h (how Flash Next's and Qwen4's mixers are stored),
+            kernel_ahead.h (after an update, the kernels a model used before compiled on several threads),
             kernel_kit.h (runz --kernel-kit: each kernel's forms timed alone), gemm_check.h + gemm_plan.h (the
             products' checks, the log of which kernel each takes),
-            gguf_pack.h (MoE model packages), serverz.cpp / runz.cpp / transcribez.cpp, vision_gemma4v.h /
-            vision_qwen3vl.h / vision_glimmer.h / vision_inkling2.h / audio_gemma4a.h / audio_qwen3a.h (encoders;
+            gguf_pack.h (MoE model packages), serverz.cpp / runz.cpp / transcribez.cpp,
+            vision_qwen3vl.h / vision_glimmer.h / vision_inkling2.h / audio_qwen3a.h (encoders;
             encoder.h: their layers, encoder_bytes.h: their memory), asr_qwen3.h + whisper_engine.h (speech
             to text; Whisper on the engine's shared products),
             kernels/ (gemm.cl DP4a / int8 XMX GEMM, gemm_x8.cl its 8-lane XMX form, gemm_xw.cl /
@@ -132,15 +133,15 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             kinds and their defaults, catalog.h, accuracy.h the int8 passes a model needs, modes.h the forms of the
             three modes, attn_plan.h / float_attn.h / moe_plan.h / expert_types.h the plans of the attention and the
             experts, layer.h the calls and the planner, strategies/ gemv.h / tile.h / f32.h / f16.h / expert.h /
-            mixer.h / attn.h / attn_float.h /
+            mixer.h / attn.h / attn_float.h / ink_attn.h /
             vit_attn.h: the GEMV, prompt tile, f32, encoder, MoE expert, mixer and attention strategies with their
-            switches and route functions), xe2/ (other
-            switches and defaults of GPUs with XMX: engine_xe2.h the defaults per GPU kind, the Arc
-            140T preset, attention on XMX, the f16 GEMM; engine_xw.h the wide-tile H8 GEMM; engine_moe_xw.h the MoE
-            expert GEMM on XMX; engine_ink_x.h Inkling's prompt attention on XMX),
+            switches and route functions; the other
+            switches and defaults of GPUs with XMX: switches.h the defaults per GPU kind, the Arc
+            140T preset, attention on XMX, the f16 GEMM; h8_wide.h the wide-tile H8 GEMM; expert_x.h the MoE
+            expert GEMM on XMX),
             mgpu/ (one model over several GPUs: engine_tp.h TpEngine and the sums,
             engine_tp_shard.h what a shard holds, tp_rules.h the split rules by block kind,
-            engine_pp.h the layer split, pp_cut.h where it may not cut a model,
+            engine_pp.h the layer split,
             engine_tp_draft.h a split model's MTP draft step, tp_sysman.h the cards' free memory in the plans,
             tp_mirror.h the server's mirrored calls), cpu/ (the CPU's shares:
             engine_hostcpu.h one token's GEMV of a matrix kept in RAM, engine_xcpu.h the expert cache's misses,
@@ -157,12 +158,13 @@ tools/      server.cpp (the HTTP API, built by zero/serverz.cpp) with server_cac
             server_speech.h / server_whisper.h / server_whisper_asr.h (speech to text), server_ocr.h, doc_writer.h
             (DOCX / PDF / RTF from Markdown), doc_reader.h + inflate.h + xlsx.h + pptx.h + pdf_render.h /
             pdf_images.h (reading documents: outline, BM25 search), server_terminal.h (the terminal tool),
-            ref_forward.cpp (f32 CPU reference: Qwen3.5, Qwen3.5-MoE, Gemma 4, Flash Next, DeepSeek-V4.1),
+            ref_forward.cpp (f32 CPU reference: Qwen3.5, Qwen3.5-MoE, Gemma 4, Flash Next, DeepSeek-V4.1,
+            Inkling 2, Muse Glimmer, NemoChonk, Nemotron-H),
             gemma4v_ref.cpp / gemma4a_ref.cpp / ref_qwen3a.cpp / ref_whisper.cpp (f32 encoder references),
             convert_gsq.cpp (ISTA GSQ checkpoint -> GGUF), zero_recorder.cpp, tok_test.cpp, chat_render.cpp, gguf_dump.cpp, clinfo.cpp
 bench/      micro-benchmarks (gemv_bench, attn_dec_bench, attn_bench, bw_bench, gpu_bench, membw_probe, xw_peak, ...),
             run_bench.ps1 (comparison with llama.cpp), website_bench.ps1 / .sh (the website's numbers),
-            prompt_bench.ps1, review_data.ps1 (review data); gpu_sweep.ps1 / .sh (every setting, tile and drafting mode on any GPU) /
+            prompt_bench.ps1; gpu_sweep.ps1 / .sh (every setting, tile and drafting mode on any GPU) /
             f33_sweep.ps1 / gemv_probe.ps1 / replay_probe.cpp (settings and launch costs to
             measure on a discrete card)
 scripts/    zero-server.ps1 (server in the background), zero-launcher.ps1 (launcher window, zero-launcher.cmd) with
@@ -173,8 +175,8 @@ docker/     Dockerfile (Ubuntu 24.04, Intel's GPU runtime, a release's Linux pac
             (Intel's GPU device plugin), entrypoint.sh (run on Unraid; Kubernetes not tested yet: docs/install.md)
 tests/      run_tests.ps1, fail_inject.ps1, the unit tests (test_*.cpp) and their reference data
 webui/      index.html (chat, files and documents, terminal, web search tools, Talk voice mode)
-docs/       before-after.md (every change, before / after, accuracy), review.md (results), speed-progress.md
-            (speed by date), lessons-intel-arc-igpu.md, xe2-tuning.md (GPUs with XMX), multi-gpu.md, linux-port.md,
+docs/       before-after.md (every change, before / after, accuracy), tuning.md (every switch, defaults per GPU
+            kind, lessons), multi-gpu.md, linux-port.md,
             logging.md, install.md, flash-next-spec.md, deepseek41-spec.md, npu-experiment.md (the NPU next to the
             GPU), qwen3-asr.md + whisper-native.md (speech to text), the plan
             (plan-2026-11-30.md), archive/ (arcinferzero-log.md,
@@ -192,22 +194,20 @@ setup.cmd   setup.ps1: checks, builds, downloads models, connects Pi;  build.ps1
 - `tools/ref_forward` is an independent f32 CPU implementation of the model; `runz --kl-ref` reports the KL
   divergence of the engine's next-token distributions against it (averaged over the prompt positions), and
   `--kl-decode` does the same through the token-by-token generation path.
-- `tools/make_tiny_inkling2`, `make_tiny_glimmer`, `make_tiny_nemochonk`, `make_tiny_nemotron`, `make_tiny_gemma4` and
+- `tools/make_tiny_inkling2`, `make_tiny_glimmer`, `make_tiny_nemochonk`, `make_tiny_nemotron` and
   `make_tiny_flashnext` write small models with the real files' keys and tensor names and random weights (their encoders
   and writer shared, `tools/tiny_gguf.h`): `--mats-type T` puts every matrix in one GGUF type, so each type's path is
   checked against `tools/ref_forward` without the real model.
 - `tests/run_tests.ps1` runs all of the above plus chat-template rendering against the GGUF Jinja templates and an
-  OpenAI API test (streaming tool calls, prefix reuse); the Gemma 4 models found (or given with `-ModelGemma`)
-  get a KL check against the f32 reference and drafter output identical to plain decoding; the 35B-A3B its greedy,
+  OpenAI API test (streaming tool calls, prefix reuse); the 35B-A3B gets its greedy,
   MTP and DFlash2 checks, and a KL check only with `-Ref35B`. Every model found also
   runs `runz --slots-check` (two conversations alone, interleaved and batched: bit-identical; misuse refused; a
   slot's memory counted exactly), and `tests/fail_inject.ps1` makes a generation pass fail on purpose
   (`ARC_FAIL_PASS=N`): the requests of that pass get an error (a streamed one an error event), the server stays up,
   and the next answers are the same as before the failure.
 - Mean KL of the next-token distributions vs the f32 reference: Qwen3.5-4B 0.0021; Qwen3.6-35B-A3B 0.0008 with the
-  GSQ file, 0.004-0.008 with UD-IQ4_XS (generation path); Gemma 4 (480-token code prompt) 26B 0.0042, 12B 0.0002,
-  E4B 0.00088; Flash Next 0.0143 (363 tokens), 0.0186 at 3.5K. Gemma 4 is about 7x more sensitive to int8 rounding than Qwen, hence
-  its float attention and two passes. `tools/ref_forward` can also simulate each engine rounding on its own
+  GSQ file, 0.004-0.008 with UD-IQ4_XS (generation path); Flash Next 0.0143 (363 tokens),
+  0.0186 at 3.5K. `tools/ref_forward` can also simulate each engine rounding on its own
   (`REF_Q`, `REF_Q2`, `REF_ATTQ`, `REF_WQ8`) to find which one costs the KL.
 - Consistency: logits are compared bit for bit before and after every speed change (`runz --dump-logits`); the
   SSD expert streaming was run with small caches, simulated GPU out-of-memory (`ARC_FAKE_OOM`) and 40 prompts in a

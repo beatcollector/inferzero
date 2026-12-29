@@ -1,5 +1,5 @@
 // attn_fx: the prompt attention as flash attention on XMX for discrete Xe2 / Xe3 cards (16-lane int8 DPAS; issue #27,
-// 2026-11-15; zero/xe2/engine_xe2.h attnfx_init). Reads the same int8 K / V cache, scales, int8 q and writes the same
+// 2026-11-15; zero/gemm/switches.h attnfx_init). Reads the same int8 K / V cache, scales, int8 q and writes the same
 // f32 output as attn_q8 (kernels/ops_attn.cl), with the work laid out the way FlashAttention-2 lays it out (vLLM's
 // Xe2 chunk-prefill kernel, vllm-xpu-kernels chunk_policy_head256: 8 rows per sub-group, 32-key tiles):
 //
@@ -69,7 +69,7 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
   // q as the scores' A operand, held in 32 registers: qa[kb] row r = token m0 + r's dims 32 kb + 2 lane, + 1 (one
   // ushort a lane per 32-dim slice); rows past M_valid zero
 #ifdef FX_QRE
-  // (-DFX_QRE, ARC_ATTN_FX_QRE=1 since 2026-12-04 (engine_xe2.h xe2_fx_qre: off on every kind until measured), first
+  // (-DFX_QRE, ARC_ATTN_FX_QRE=1 since 2026-12-04 (switches.h xe2_fx_qre: off on every kind until measured), first
   //  through ARC_ATTN_FX_DEFS, 2026-12-02: q's slices read again for each span from global memory
   //  (L1 after the first), not held. The same bytes into the same DPAS: the same results. For the Windows drivers,
   //  which report attn_fx (HD 256, 16 x 2) spilling 2.2-2.5 KB a thread on the B390, B60 and B70 (#117) where Linux
@@ -149,14 +149,9 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
     int8 a0 = (int8)0, a1 = (int8)0;
 #pragma unroll
     for (int kb = 0; kb < FX_KB; ++kb) {
-#ifndef FX_ABL_QK  // (ablations, timing only, wrong results; ARC_ATTN_FX=2 skips the start-up check)
       const short8 qk = FX_QA(kb);
       a0 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp0 + kb * 128)), a0);
       a1 = tile_i8_r8(qk, as_int8(intel_sub_group_block_read8(kp1 + kb * 128)), a1);
-#else
-      a0 ^= as_int8(intel_sub_group_block_read8(kp0 + kb * 128)) ^ convert_int8(FX_QA(kb));
-      a1 ^= as_int8(intel_sub_group_block_read8(kp1 + kb * 128));
-#endif
     }
     const float ks0 = ksc[o0 * 16 + lane], ks1 = ksc[o1 * 16 + lane];
     float8 s0 = convert_float8(a0) * qsv * ks0, s1 = convert_float8(a1) * qsv * ks1;
@@ -201,21 +196,9 @@ __kernel void attn_fx(__global const char* qi, __global const float* qsc, __glob
 #endif
 #pragma unroll
     for (int i = 0; i < FX_DG; ++i) {
-#if defined(FX_ABL_PV)  // (no V loads, no DPAS, no update)
-      o[i] += ps;
-#else
       const uint4 v0 = FX_VLD(vp0, 16 * i + lane), v1 = FX_VLD(vp1, 16 * i + lane);
-#if defined(FX_ABL_PVD)  // (the loads, no DPAS)
-      const int8 acc = as_int8((uint8)(v0, v1)) ^ convert_int8(pa);
-#else
       const int8 acc = tile_u8_r8(pa, as_int8((uint8)(v0, v1)), (int8)0);
-#endif
-#if defined(FX_ABL_UPD)  // (no rescale or float update)
-      o[i] += as_float8(acc);
-#else
       o[i] = fma(o[i], corr, convert_float8(acc) * ps);
-#endif
-#endif
     }
   }
 
