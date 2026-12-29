@@ -158,7 +158,9 @@
                                                                 : "") +
                                               (ring ? " -DPREP_RING" : "") + attn_form
                                         : attn_form;
-    k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt() + prep_defs, "attn_prep");
+    // (how K and V are stored: every form of attn_prep below takes it, or the rows of one cache would not fit together)
+    const std::string prep_kv = sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt();
+    k_attn_prep_ = kernel("ops", prep_kv + prep_defs, "attn_prep");
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
     //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
     //  image's, which have their own positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB
@@ -167,8 +169,7 @@
     static const int rope_env = getenv("ARC_ROPE_TAB") ? (atoi(getenv("ARC_ROPE_TAB")) != 0 ? 1 : 0) : -1;
     const bool rope_tab = rope_env >= 0 ? rope_env == 1 : gemm_defaults().rope_tab;
     if (rope_tab && !sized && hp.n_rot % 32 == 0 && hp.n_rot > 0 && hp.n_rot <= 256) {
-      k_attn_prep_t_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt() + " -DROPE_TAB",
-                              "attn_prep");
+      k_attn_prep_t_ = kernel("ops", prep_kv + " -DROPE_TAB", "attn_prep");
       k_rope_tab_q_ = p("rope_table_q");
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
@@ -177,7 +178,7 @@
     //  not with ARC_KV_V4R, whose V is in blocks of its own)
     static const bool kv_blk = getenv("ARC_KV_BLK") && atoi(getenv("ARC_KV_BLK")) != 0;
     if (kv_blk && opt.attn_int8 && !kv_v4r()) {
-      const std::string o = sb_opt(256) + kv8_ring_opt() + prep_defs + (k_attn_prep_t_ ? " -DROPE_TAB" : "");
+      const std::string o = prep_kv + prep_defs + (k_attn_prep_t_ ? " -DROPE_TAB" : "");
       k_attn_prep_b_ = kernel("ops", chunk_grf(9) + o + " -DKV_BLK", "attn_prep");
       static std::atomic<bool> said{false};
       if (!opt.dry && !said.exchange(true))

@@ -427,6 +427,10 @@ int main(int argc, char** argv) {
   // the angles' table; every cache starts at a value of its own, so a byte written by one form alone shows too
   struct BlkCase { const char* what; int hd; std::string defs; bool table; };
   for (const BlkCase& c : {BlkCase{"Nanbeige", 128, " -DPREP_HD=128 -DROPE_NORM -DGATE_NONE -DNO_QKNORM", false},
+                           BlkCase{"Nanbeige QK8R", 128, " -DPREP_HD=128 -DROPE_NORM -DGATE_NONE -DNO_QKNORM -DQK8R",
+                                   false},
+                           BlkCase{"Nanbeige V8R", 128,
+                                   " -DPREP_HD=128 -DROPE_NORM -DGATE_NONE -DNO_QKNORM -DV8R -DQK8R", false},
                            BlkCase{"Glimmer", 128, " -DPREP_HD=128 -DROPE_NORM -DGATE_SEP", false},
                            BlkCase{"Spark-X", 256, " -DPREP_HD=256 -DROPE_HALVES -DGATE_HEAD", false},
                            BlkCase{"Qwen3.5", 256, "", false}, BlkCase{"Qwen3.5 table", 256, "", true}}) {
