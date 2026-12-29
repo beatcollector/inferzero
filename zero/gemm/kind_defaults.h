@@ -654,6 +654,8 @@ struct GpuDefaults {
   bool moe_lean_dn2d = false;
   // a 2-8 row pass's stacked matrices in one gemv_mt launch (-DMT_SPLIT, ARC_MT_STACK; set in defaults_for)
   bool mt_stack = false;
+  // separate DeltaNet q / k / v / gate tensors of one quantized type stacked into L.qz (ARC_STREAMS_QZ; set below)
+  bool streams_qz = false;
   // NemoChonk's stream_read of a 1-8 token pass in one work-group a row (ARC_STREAM_WIDE=0 / 1; set in defaults_for)
   bool stream_row_wg = false;
   // qsa_select over many work-groups in a 1-8 token pass that sees at least this many blocks (0: never; ARC_QSA_PAR;
@@ -1042,6 +1044,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  Pro B70s with Qwen4 --mtp, 256 tokens, off / on / on / off: 172.6 / 177.6 / 177.7 / 173.8 tok/s (Chief-Parrott)
   //  and 167.0 / 168.9 / 169.3 / 167.8 (WitcherWanderer), the same text and drafts, #122)
   d.mt_stack = x8 || x16;
+  // (2026-12-29, bit for bit, no extra VRAM: separate Q8_0 q / k / v / gate stacked into L.qz on NemoChonk UD-Q4_K_XL,
+  //  4x Pro B50 + 1x Pro B60 layer split, tg128 A B B A 25.61 / 25.99 -> 26.84 / 26.89 tok/s, +4.1 %, #356)
+  d.streams_qz = x16;
   // (2026-12-27, not bit for bit, the sum's order is a prompt row's: NemoChonk on four B50s and a B60, layer split, a
   //  plain token 35.0-35.3 -> 33.5 ms on prose, 35.7-35.9 -> 34.0-34.3 on code; KL to f32 at most 0.0025 on three
   //  texts, before 0.0024. The iGPUs with 16-lane XMX by architecture; the other kinds until measured)
