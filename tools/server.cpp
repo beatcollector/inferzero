@@ -32,6 +32,7 @@
 #include "../zero/vision_qwen3vl.h"
 #include "../zero/encoder_bytes.h"
 #include "../src/http.h"
+#include "../src/chats_pace.h"   // (several chats: draft or plain steps, by measurement)
 #include "../src/draft_guard.h"  // (--mtp: a slot drafts only while that is faster)
 #include "../src/full_speed.h"
 #include "../src/prompt_plan.h"  // (a long prompt's calls and checkpoints)
@@ -1033,12 +1034,24 @@ class Server {
     static const bool off = getenv("ARC_NO_BATCH") && atoi(getenv("ARC_NO_BATCH")) != 0;  // (A/B: turns only)
     return slots_.size() > 1 && !off && eng_.batch_ok();
   }
-  // a request drafts only while at most kDraftChats generate: one plain pass for all of them reads the weights once,
-  // where drafts take a pass of each request's own (or of two, 8 rows: verify_batch, where the model has it).
-  // (2 since 2026-12-27: with 1, two chats of code wrote 18-20 % fewer tokens/s than main on a 125H, the 4B with MTP;
-  //  the limit was 5 %. The cards' timings are still to come)
-  static constexpr int kDraftChats = 2;
-  bool may_draft() const { return gen_active_ <= kDraftChats || !batching(); }
+  // whether the generating requests draft: one does (DraftGuard); of several the form that writes more tokens, by
+  // measurement (src/chats_pace.h). ARC_MTP_AUTO=0, no measuring: up to two draft, more take plain steps
+  ChatsPace pace_;
+  static constexpr int kDraftFixed = 2;
+  bool may_draft() const {
+    if (gen_active_ < 2 || !batching()) return true;
+    return DraftGuard::enabled() ? pace_.draft() : gen_active_ <= kDraftFixed;
+  }
+  // before a step of a request that wrote `tokens` since its last one
+  void pace_step(size_t tokens) {
+    if (!DraftGuard::enabled() || !batching()) return;
+    int busy = 0;  // (more than generate: a prompt runs)
+    for (const SlotSrv& s : slots_) busy += s.busy;
+    const double now = std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
+    if (pace_.step(gen_active_, busy <= gen_active_, now, tokens))
+      LOG_DBG("%d chats: %s now (tokens/s of all: %.1f drafting, %.1f plain; 0: not known)\n", gen_active_,
+              pace_.draft() ? "drafting" : "plain steps", pace_.rate(true) * 1000, pace_.rate(false) * 1000);
+  }
   // the step `me` of the request in slot `slot` (the engine lock held, the slot bound; bound again on return)
   void gen_step(std::unique_lock<std::mutex>& lk, GenStep& me, int slot) {
     const bool can = batching() &&
@@ -1064,11 +1077,11 @@ class Server {
       if (!gen_wait_.empty() && (late || missing <= 0 || gen_wait_.size() + 1 >= full)) {
         // lead: this step and the waiting ones of the same kind that fit one pass
         std::vector<GenStep*> st{&me};
-        // (a drafted step takes one partner, kDraftChats, and only when both slots' tokens and drafts fit
+        // (a drafted step takes one partner and only when both slots' tokens and drafts fit
         //  batch_verify_rows() together, each keeping its own drafts: two MTP slots of 1 + 3 rows do, two DFlash2
         //  slots of 1 + 7 verify in turn)
         const bool drafts = me.max_drafts > 0;
-        const size_t most = drafts ? (size_t)kDraftChats : (size_t)eng_.batch_rows();
+        const size_t most = drafts ? (size_t)2 : (size_t)eng_.batch_rows();
         for (GenStep* g : gen_wait_) {
           const bool fits = !drafts || 2 + me.max_drafts + g->max_drafts <= eng_.batch_verify_rows();
           if ((g->max_drafts > 0) == drafts && st.size() < most && fits) st.push_back(g);
@@ -1828,8 +1841,8 @@ static int server_main(int argc, char** argv) {
             "                        of --ctx tokens (auto: the context that fits N of them; MoE with experts on the\n"
             "                        SSD: 128K in all, at least 32K each); requests in different slots take turns step\n"
             "                        by step (a prompt piece, a generated token), and requests generating at the same\n"
-            "                        time run their next tokens in one pass (Qwen, Qwen4, Flash Next); a request\n"
-            "                        drafts only while at most two generate (ARC_NO_BATCH=1: turns only)\n"
+            "                        time run their next tokens in one pass (Qwen, Qwen4, Flash Next); with --mtp\n"
+            "                        they draft only while that writes more (ARC_NO_BATCH=1: turns only)\n"
             "  --dflash DIR|FILE     speculative decoding with a DFlash2 block drafter (z-lab Qwen3.8 27B, incoai\n"
             "                        Qwen3.6 35B-A3B: a folder; Muse Glimmer: unsloth's dflash-*.gguf; 7 drafts per\n"
             "                        step); default with --mtp: a *DFlash2* drafter\n"

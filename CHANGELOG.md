@@ -48,8 +48,8 @@
   Pro B60 with NemoChonk (#283). Its experts were then read over PCIe at every use, and the load only warned. Where the
   cache's size is automatic, the load now frees such pieces and goes on with the smaller cache, and says so. A size
   given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
-- **Three or more conversations at once answer faster with a drafter loaded** (`--slots`). They now share one plain pass
-  instead of drafting in turns; one or two conversations draft as before. Four chats together, Qwen3.5 4B with MTP on a
+- **Several conversations at once answer faster with a drafter loaded** (`--slots`). The server measures whether they
+  write more by drafting in turns or by sharing one plain pass, and takes the faster; it did only the first before. Four chats together, Qwen3.5 4B with MTP on a
   Core Ultra 5 125H: code 39 -> 55 tokens/s, prose 29 -> 55. Each answer is the same as when its conversation runs alone.
   Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
   pass too. Other GPUs are not timed yet. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
