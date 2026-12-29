@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With
+  `ARC_PP_PIPE=1`, `ARC_PP_PIPE_SEG=16` read a 60K prompt in about 17 % less time on five Arc Pro cards; a short request
+  sent meanwhile waited up to 12.7 s in place of 7.2 s. Off by default (catduckgnaf, #355).
 - **Files that hold chat markup or tool calls come back as they were.** An agent that copied or edited text such as
   `<|im_start|>` wrote an invisible character into it: the server put one there so that a file cannot pose as a chat
   turn, and the model copied it. That protection stays, but the model now reads the text exactly as written. It also

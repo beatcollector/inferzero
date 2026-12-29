@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, the size of a server call of the layer split's prompt pipeline, opt-in** (`ARC_PP_PIPE_SEG=n`,
+  catduckgnaf, #355, #341). With `ARC_PP_PIPE=1` and several slots a prompt goes in calls of 8 chunks, as before; the
+  switch sets 2 to 64. A partial expert cache keeps its calls of 2. A Pro B60 and four Pro B50s, Linux, NemoChonk
+  UD-Q4_K_XL (a fine-tune in the same format), 4 slots of 262,144, chunk 2,048, a prompt of 60,081 tokens with a
+  one-token request beside it, sent 3 to 18 s into it, six times each, on the author's branch:
+
+  | | 8 | 16 |
+  |---|---|---|
+  | The 60K prompt | 32.5-33.4 s | 27.3-27.7 s (-17 %) |
+  | The short request (0.2 s on an idle server) | 1.1-7.2 s | 1.5-12.7 s |
+
+  One run each on the PR's own build: 35.6 -> 27.4 s, the short request 1.0 -> 5.9 s. Not measured on Windows or with
+  other models. No other memory is taken.
 - **2026-12-29, the Arc 140V measured with the cards' forms: prompts +48 to +96 %, generation +1 to +7 %** (CloudLand12,
   [#128](https://github.com/rizagp/inferzero/issues/128#issuecomment-8176831066); nothing changed here). A Core Ultra 7
   258V with 32 GB, Linux, driver 26.44, Qwen4 35B-A3B without drafting, release 2026.12.25.01 -> 2026.12.28.01, one run
