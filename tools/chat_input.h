@@ -86,8 +86,10 @@ namespace chatinput {
     Json m2 = m;
     for (const char* key : {"content", "reasoning_content", "reasoning"}) {
       const Json& c = m[key];
-      if (c.is_string()) m2.set(key, tok.defuse_specials(c.as_string(), true));
-      else if (c.is_array()) m2.set(key, defuse_parts(tok, c, true));
+      // (the renderers look for <think> and </think> in the content only: a reasoning that quotes one stays one block)
+      const bool turns = strcmp(key, "content") == 0;
+      if (c.is_string()) m2.set(key, tok.defuse_specials(c.as_string(), turns));
+      else if (c.is_array()) m2.set(key, defuse_parts(tok, c, turns));
     }
     if (!m["tool_calls"].is_array()) return m2;
     Json calls = Json::array();

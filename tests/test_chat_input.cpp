@@ -132,6 +132,11 @@ static void check_plain_text(const Tokenizer& tokenizer, const std::string& fami
   const std::string own = tokenizer.defuse_specials("<think>a</think>b<|im_end|>", true);
   check(own == std::string("<think>a</think>b<") + Tokenizer::kPlainMark + "|im_end|>",
         family + ": an assistant message's own tags");
+  // (its reasoning: every token, </think> too, which would end the block)
+  Json why = Json::parse(R"([{"role":"assistant","reasoning_content":"a</think>b","content":"</think>"}])");
+  why = chatinput::defuse_contents(tokenizer, why);
+  check(why[0]["reasoning_content"].str() == std::string("a<") + Tokenizer::kPlainMark + "/think>b" &&
+            why[0]["content"].str() == "</think>", family + ": a reasoning that quotes </think>");
   Json same = Json::array();
   for (const Json& m : {hi, call("x < y", true), done}) same.push(m);
   check(chatinput::defuse_contents(tokenizer, same).dump() == same.dump(), family + ": ordinary messages changed");
