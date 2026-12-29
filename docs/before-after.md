@@ -104,6 +104,65 @@ That property is what every speed change is held to:
     memory's speed), `hc_down` 250, `hc_upmix` 241, `gdn_recur` 183. A token, 34.0 ms: its bytes alone take 26.0 at
     108 GB/s. Above that: the mixers `hc_down1` 1.1 ms (63 % of the memory's speed) and `hc_up1` 0.7 (74 %), the experts
     1.3 (77-82 %), `gemm_qkvz` 0.6, `lm_head` 0.5; the small kernels without counted bytes take 1.4 together.
+- **2026-12-29, several chats with a drafter loaded: drafts or one plain pass for all, by measurement**
+  (`src/chats_pace.h`; `Engine::forward_batch` with a drafter loaded, on Qwen4 and Flash Next too, with the float
+  attention, and with weights the CPU computes; after catduckgnaf's PRs #324 and #268). Before, chats that draft shared
+  passes of two (8 rows) or took turns. Which form writes more depends on the card, the model and the text. With
+  experts, two and three chats start with drafts, and while these write 3 or more tokens a step the first try of plain
+  steps waits 16 windows of 16 tokens a chat.
+  - Qwen3.6 35B-A3B UD-IQ4_XS `--mtp`, serverz `--slots 4 --ctx 16384`, 200 tokens a chat, temperature 0, no thinking,
+    Linux (Core Ultra 5 245K), main bbba9e09 / new / new / main, a server start each, two rounds a start; tokens/s of
+    all chats together, lowest-highest of four and the change of the means:
+
+    | Text | Chats | B580, main | B580, new | | A770, main | A770, new | |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | Code | 1 | 113.1-113.5 | 113.3-113.7 | +0.1 % | 117.6-125.1 | 118.0-120.7 | -1.5 % |
+    | | 2 | 112.5-112.6 | 112.6-112.7 | +0.1 % | 132.1-133.2 | 131.7-132.5 | -0.5 % |
+    | | 3 | 110.0-110.8 | 109.7-110.6 | -0.3 % | 122.2-123.0 | 121.5-122.1 | -0.6 % |
+    | | 4 | 104.4-105.6 | 109.9-110.4 | +4.9 % | 115.8-117.3 | 111.7-116.0 | -1.6 % |
+    | Prose | 1 | 104.7-105.4 | 104.6-105.3 | 0.0 % | 96.2-101.0 | 95.3-101.2 | +0.5 % |
+    | | 2 | 106.6-106.8 | 123.4-123.9 | +16.0 % | 94.9-96.5 | 104.6-108.5 | +11.0 % |
+    | | 3 | 105.0-105.3 | 147.7-148.2 | +40.6 % | 95.6-96.7 | 123.6-126.1 | +30.0 % |
+    | | 4 | 102.4-104.0 | 156.2-157.1 | +52.0 % | 93.1-93.9 | 142.9-144.6 | +53.4 % |
+
+  - Every answer equals the same start's answer alone, also for three chats that join one in the middle of its drafts.
+    `runz --bench-batch 4`: logits bit-identical to each slot alone, plain, with `--mtp`, `--attn-f32`, 1 GiB of
+    weights in host memory (`ARC_HOST_CPU=1`) and two simulated GPUs.
+  - Three earlier forms, not taken: at most two chats draft (three code chats on the A770 97-99 against 120-123); the
+    plain figure kept from code (one of two starts on the B580 left prose at 105 in place of ~150); both forms tried at
+    once whenever a chat joins (two code chats -2.6 % on the B580, -3.9 % on the A770).
+  - The dense models, with the first of these forms (at most two draft; the form measured now is not timed on them yet),
+    main -> new: Qwen3.5 4B `--mtp` on the B580, code, 3 / 4 chats 195 / 189 -> 227 / 249, prose 142 / 142 -> 227 / 247;
+    Qwen3.5 9B with MTP and DFlash2, B580, code 117-122 / 116 -> 130 / 147, prose 79 / 79 -> 130 / 146, A770, code
+    108 / 105 -> 119 / 139, prose 75 / 75 -> 120 / 139. One and two chats equal within the runs' spread.
+  - Core Ultra 5 125H, Windows, Qwen3.5 4B `--mtp`, `--ctx 4096`, 192 tokens a chat (2026-12-27, the same first form),
+    1 / 2 / 4 chats: code 38.5 / 42.1 / 39.4 -> 39.6 / 43.4 / 55.3, prose 26.9 / 28.7 / 28.8 -> 27.5 / 29.3 / 55.3.
+  - Not timed yet: Qwen4 with a drafter, the 245K's iGPU.
+- **2026-12-29, layers kept in RAM: several rows on the CPU too, 27B with a drafter +53 %, two chats +87 %.** The CPU has
+  a copy of each matrix kept in host memory (`ARC_HOST_CPU`) and computes one token's product from it. The fused
+  kernels take some matrices as one stacked buffer (Q and Z, the output and the gate + up); one token used the CPU's
+  copy of the stack, but 2 to 8 rows ask for its parts, which the CPU's side did not know, so the GPU read those over
+  PCIe. The parts are now noted where the stacks are built. It concerns discrete cards with part of the weights in RAM.
+  - Qwen3.8 27B GSQ-RCO IQ3_S on a B580 (Core Ultra 5 245K), one other build at a time, main bbba9e09 / new / new /
+    main, both runs of each shown; weights in RAM: 0.68 GiB plain, 1.48 with MTP, 1.15 with 4 chats, 2.21 with both:
+
+    | | before | after |
+    |---|---|---|
+    | one chat, plain, tok/s | 18.59 / 18.64 | 18.66 / 18.67 |
+    | one chat, MTP, tok/s | 15.33 / 15.35 | 23.52 / 23.50 |
+    | 2 chats, ms a step | 141.6 / 141.6 | 76.0 / 75.8 |
+    | 3 chats, ms a step | 145.1 / 145.1 | 82.9 / 82.9 |
+    | 4 chats, ms a step | 150.5 / 150.5 | 92.8 / 93.0 |
+    | 2 chats, room for MTP kept, ms a step | 220.7 / 220.7 | 109.1 / 109.7 |
+    | 4 chats, room for MTP kept, ms a step | 229.2 / 229.2 | 132.3 / 132.6 |
+    | 2 chats with one draft each, ms a step | 243.3 / 243.5 | 144.5 / 144.6 |
+
+  - Accuracy: before, the logits of 2 to 4 chats were up to 0.73 from one token's, the CPU's product in one and the
+    GPU's in the other. Now they are equal bit for bit; one token alone has main's logits and text. The text above is
+    the same in all four runs, the drafts accepted 82 of 146 before and 82 of 147 after.
+  - Bits also checked with 27B MTP and native weights, 4B from RAM, Qwen4's three modes on the B580 and the A770, 35B,
+    9B and 4B with MTP: equal logits and drafts. Inkling's stacks are noted too, but its case is not tested with
+    weights in RAM: with `ARC_HOST_WEIGHTS_GB=1` none went there.
 - **A kernel compiled without the other kernels of its files (2026-12-29, `ARC_KERNEL_TRIM`, on for every GPU kind).** A
   program was a whole file with the parts in front of it, up to 170 kernels of which one is used, and the compiler made
   machine code for all of them. `src/kernel_trim.h` takes the others out of the source; one that does not build that way

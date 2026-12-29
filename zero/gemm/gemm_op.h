@@ -298,7 +298,7 @@ struct Plan {
 inline uint64_t act_bytes(const Plan& p, uint64_t K, uint64_t N, uint64_t T, uint64_t Mp, int acc) {
   uint64_t rows = Mp, outs = acc ? 2 : 1;
   switch (p.route) {
-    case Route::HostCpuGemv:
+    case Route::HostCpuGemv: rows = T; break;
     case Route::Gemv: rows = p.gemv.fused ? 2 : 1; break;
     case Route::GemvMt: rows = p.mt.fused ? 2 * T : T; break;
     case Route::Tile: outs += 2ull * (uint64_t)(p.tile.splits > 1 ? p.tile.splits - 1 : 0); break;
