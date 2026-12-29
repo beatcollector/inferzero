@@ -206,6 +206,10 @@ That property is what every speed change is held to:
     none taken for slow (`ARC_XCHECK=1`) and with 5 GiB by hand; two simulated GPUs, and a layer split over both cards.
     With a piece taken for slow, both checks gave one back, 2 GiB in all. Where every expert was cached (Qwen4
     UD-IQ2_XXS, 9.38 GiB), the layers wait for their experts again after it: 680 waits in 16 tokens, before none.
+  - On the two Pro B60s it came from (Andr010-lang, #283, 2026-12-30, main at 0fe71981, NemoChonk GSQ IQ3_S, Balanced):
+    no piece in system memory and none given back, on one GPU and on two; the cache 16.85 -> 16.82 GiB. The speeds are
+    those with the warning, warm 8K prompt | 64 tokens: one GPU 884 | 44.4 -> 882 | 43.0 tok/s, two GPUs 1,000 | 41.8 ->
+    1,000 | 42.2, one run each. So the first read may have been slow by itself, which the second read now settles.
 - **2026-12-28, one token's q, k, v and gate products of Muse Glimmer and Nemotron in one launch group, bit for bit**
   (`zero/engine_qwen.h` layer_attn). The group was there for models whose gate is part of q; a gate matrix of its own
   (Glimmer) or none (Nemotron) kept the launches one after the other. Groups work where `ARC_ZE_UNORDERED` is on: by
