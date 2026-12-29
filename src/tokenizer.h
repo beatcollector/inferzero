@@ -702,8 +702,8 @@ class Tokenizer {
     if (ignore_merges_) {  // (llama.cpp: a word that is a token as a whole, text_to_token, before the merges)
       std::string whole;
       for (const auto& s : sym) whole += s;
-      const int id = token(whole);
-      if (id >= 0) { out.push_back(id); return; }
+      const auto it = token_id_.find(whole);  // (not a special token: plain text never becomes one)
+      if (it != token_id_.end()) { out.push_back(it->second); return; }
     }
     merge_symbols(sym);
     for (const auto& s : sym) {
