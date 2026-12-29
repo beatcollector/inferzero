@@ -17,7 +17,7 @@ static Run answer(ChatsPace& g, double& now, int chats, int each, double d, doub
   Run r;
   const double t0 = now;
   int left = chats * each;
-  size_t wrote[ChatsPace::kChats] = {};
+  size_t wrote[16] = {};
   while (left > 0) {
     for (int c = 0; c < chats; ++c) {
       r.changes += g.step(chats, quiet, now, wrote[c]);
@@ -52,6 +52,16 @@ int main() {
     const Run f = answer(g, now, 4, 4000, 94, 149);
     printf("long: %.1f and %.1f tokens/s, %d and %d changes\n", e.rate, f.rate, e.changes, f.changes);
     CHECK(e.rate > 122 * 0.985 && f.rate > 149 * 0.985);
+  }
+  {  // plain steps whose speed depends on the text (a B580, experts partly in RAM): code's figure does not hold prose
+    ChatsPace g;
+    for (int k = 0; k < 2; ++k)
+      for (int n = 2; n <= 4; ++n) answer(g, now, n, 200, 110, 104);
+    answer(g, now, 1, 200, 105, 60);
+    const Run a = answer(g, now, 3, 200, 105, 152);
+    const Run b = answer(g, now, 4, 200, 103, 163);
+    printf("prose after code: %.1f and %.1f tokens/s\n", a.rate, b.rate);
+    CHECK(a.rate > 152 * 0.93 && b.rate > 163 * 0.93);
   }
   {  // a text that starts to draft badly in the middle: compared again at once
     ChatsPace g;

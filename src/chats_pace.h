@@ -9,8 +9,9 @@
 //   after twice as many each time it loses again (up to kRetryMax). One that falls behind the other's last figure by
 //   kMargin is compared again at once;
 // - after a change of form or of the number of chats the first step of each chat is not counted;
-// - plain steps cost the same whatever the text, so their figure is kept for each number of chats; the drafted one is
-//   measured afresh when a chat joins or leaves;
+// - both forms are measured afresh when a chat joins or leaves: the drafts depend on the text, and so do plain steps
+//   where experts do not all fit the card (the 35B on a B580, three chats: 104 tokens/s of code, 152 of prose; with
+//   code's figure kept, prose went on drafting at 105);
 // - while a prompt runs beside the chats nothing is measured, and the form stays.
 // No clock and no server in here: tests/test_chats_pace.cpp.
 #pragma once
@@ -18,7 +19,7 @@
 #include <cstddef>
 
 struct ChatsPace {
-  static constexpr int kWindow = 16, kRetry = 16, kRetryMax = 256, kChats = 16;
+  static constexpr int kWindow = 16, kRetry = 16, kRetryMax = 256;
   static constexpr double kMargin = 0.03;
 
   bool draft() const { return draft_; }
@@ -29,8 +30,7 @@ struct ChatsPace {
   bool step(int chats, bool quiet, double now_ms, size_t tokens) {
     if (chats != chats_) {
       chats_ = chats;
-      rate_[1] = 0;
-      rate_[0] = chats < kChats ? plain_[chats] : 0;
+      rate_[0] = rate_[1] = 0;
       trial_ = false;
       wait_ = retry_ = kRetry;
       begin(now_ms);
@@ -49,7 +49,6 @@ struct ChatsPace {
     tokens_ += tokens;
     if (tokens_ < (size_t)(kWindow * chats) || now_ms <= t0_) return false;
     rate_[draft_] = (double)tokens_ / (now_ms - t0_);
-    if (!draft_ && chats < kChats) plain_[chats] = rate_[0];
     t0_ = now_ms;
     tokens_ = 0;
     const double mine = rate_[draft_], other = rate_[!draft_];
@@ -82,6 +81,5 @@ struct ChatsPace {
   bool draft_ = true, trial_ = false;
   double t0_ = 0;
   size_t tokens_ = 0;
-  double rate_[2] = {0, 0};      // [drafted]
-  double plain_[kChats] = {};    // the plain steps' rate at each number of chats
+  double rate_[2] = {0, 0};  // [drafted]
 };
