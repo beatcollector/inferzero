@@ -130,6 +130,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_dflash.cl` | `dfl_attn` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_attn_t` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_conv` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
+| `ops_dflash.cl` | `dfl_conv_quant` | Phase 2 (drafters) | `dfl_conv` and the quantization of its rows (`swiglu_quant`, fused) in one launch, the same bytes (`ARC_DFL_FUSE=1`) | the same drafts as without it | opt-in |
 | `ops_dflash.cl` | `dfl_conv_add` | Phase 2 (drafters) | `dfl_conv` and `dfl_add` in one launch, the same values (`ARC_DFL_FUSE=1`) | the same drafts as without it | opt-in |
 | `ops_dflash.cl` | `dfl_kv_store` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_norm_rope` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |

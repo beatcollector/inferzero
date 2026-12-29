@@ -260,7 +260,8 @@
     D.rv = buf(rb);
     fill(D.rk, rb);
     fill(D.rv, rb);
-    if (D.q.N != dfl_nh_ * 128 || D.k.N != dfl_nkv_ * 128 || D.akp.N != 2 * dfl_K_ * (E / dfl_G_) || D.gate.N != dfl_F_)
+    if (D.q.N != dfl_nh_ * 128 || D.k.N != dfl_nkv_ * 128 || D.akp.N != 2 * dfl_K_ * (E / dfl_G_) ||
+        D.gate.N != (D.up.N ? 1 : 2) * dfl_F_)
       throw std::runtime_error("DFlash: unexpected layer shape");
     clFinish(cl_.queue);
   }
@@ -328,6 +329,24 @@
       r.nbytes = nr * runp * rb;
     }
     return dfl_gw(r);
+  }
+  // ARC_DFL_FUSE: the FFN's gate and up as one matrix w, gate's rows then up's, so one product writes [gate | up].
+  // False (nothing loaded): the switch off, or two shapes or types, whose products stay apart
+  bool dfl_gw_pair(const GgufTensor& g, const GgufTensor& u, GpuWeight& w) {
+    if (!dfl_fuse() || g.type != u.type || g.dims != u.dims || g.nbytes != u.nbytes || g.dims.size() != 2 ||
+        (int)g.dims[1] != dfl_F_ || 2 * dfl_F_ == hp.n_embd_file)  // (the last: dfl_gw_pad would pad the rows)
+      return false;
+    std::vector<uint8_t> both;
+    GgufTensor t = g;
+    t.dims[1] *= 2, t.nbytes *= 2;
+    if (!opt.dry) {  // (a load on paper reads no rows)
+      both.resize(t.nbytes);
+      memcpy(both.data(), g.data, g.nbytes);
+      memcpy(both.data() + g.nbytes, u.data, u.nbytes);
+      t.data = both.data();
+    }
+    w = dfl_gw_pad(t);
+    return true;
   }
   // the GGUF form; returns its layer count. Names (llama.cpp's): fc, enc.output_norm (z-lab's hidden_norm),
   // output_norm, selector_hidden / _predecessor / _successor, blk.N.attn_q / k / v / output, _q_norm / _k_norm,
@@ -440,8 +459,10 @@
       D.k = dfl_gw_pad(d.get(p + "attn_k.weight"));
       D.v = dfl_gw_pad(d.get(p + "attn_v.weight"));
       D.o = dfl_gw_pad(d.get(p + "attn_output.weight"));
-      D.gate = dfl_gw_pad(d.get(p + "ffn_gate.weight"));
-      D.up = dfl_gw_pad(d.get(p + "ffn_up.weight"));
+      if (!dfl_gw_pair(d.get(p + "ffn_gate.weight"), d.get(p + "ffn_up.weight"), D.gate)) {
+        D.gate = dfl_gw_pad(d.get(p + "ffn_gate.weight"));
+        D.up = dfl_gw_pad(d.get(p + "ffn_up.weight"));
+      }
       D.down = dfl_gw_pad(d.get(p + "ffn_down.weight"));
       D.akp = dfl_gw_pad(d.get(p + "attn_conv_proj.weight"), 2 * dfl_K_);
       D.mkp = dfl_gw_pad(d.get(p + "ffn_conv_proj.weight"), 2 * dfl_K_);
@@ -452,8 +473,8 @@
       dfl_base_sides(host(p + "attn_conv_base"), p + "attn_conv_base", D.abase, D.abase1);
       dfl_base_sides(host(p + "ffn_conv_base"), p + "ffn_conv_base", D.mbase, D.mbase1);
       const int QW = dfl_nh_ * 128;
-      if (D.q.K != E || D.o.N != E || D.o.K != QW || D.up.N != dfl_F_ || D.down.N != E || D.down.K != dfl_F_ ||
-          D.mkp.N != D.akp.N)
+      if (D.q.K != E || D.o.N != E || D.o.K != QW || (D.up.N && D.up.N != dfl_F_) || D.down.N != E ||
+          D.down.K != dfl_F_ || D.mkp.N != D.akp.N)
         throw std::runtime_error("DFlash: " + path + ": unexpected layer shape in " + p);
       dfl_layer_rings(D);
     }
@@ -676,17 +697,39 @@
     size_t gws[2] = {(size_t)E, (size_t)rows};
     run("dfl", k, 2, gws, nullptr);
   }
-  // the block's output conv and its add to the residual y: one launch with ARC_DFL_FUSE=1 (2026-12-29, opt-in until
-  // measured; the same values, 2 launches a layer fewer), else dfl_conv through dfl_h_ and dfl_add
+  // ARC_DFL_FUSE=1 (2026-12-29, opt-in until measured; the same values): each conv in one launch with what follows it,
+  // the add (dfl_conv_add) or the next products' quantization (dfl_conv_quant), 4 launches a layer fewer, and a GGUF
+  // drafter's gate and up as one matrix (dfl_gw_pair), 1 more
+  static bool dfl_fuse() {
+    static const bool on = getenv("ARC_DFL_FUSE") && atoi(getenv("ARC_DFL_FUSE")) != 0;
+    return on;
+  }
+  // the block's input conv (x, the normed rows) and the quantization of its rows for the next products
+  void dfl_conv_quant(cl_mem x, cl_mem base, int rows) {
+    const int E = hp.n_embd, M = 16;
+    if (!dfl_fuse() || dfl_G_ % 16) {
+      dfl_conv(x, base, 0, dfl_t_, rows);
+      quant_rows(dfl_t_, E, M, rows, 1);
+      return;
+    }
+    cl_kernel k = kernel("ops", "", "dfl_conv_quant");
+    int ldd = 2 * dfl_K_ * (E / dfl_G_), h = 0, G = dfl_G_, K = dfl_K_;
+    set_args(k, 0, x, dfl_dyn_, ldd, h, base, E, G, K, M, rows, aq_, asc_, absum_);
+    size_t gws[2] = {256, (size_t)M}, lws[2] = {256, 1};
+    run("dfl", k, 2, gws, lws);
+    h8_last_K_ = -1;  // (as quant_rows)
+  }
+  // the block's output conv and its add to the residual y
   void dfl_conv_add(cl_mem x, cl_mem base, cl_mem y, int rows) {
-    static const bool fuse = getenv("ARC_DFL_FUSE") && atoi(getenv("ARC_DFL_FUSE")) != 0;
-    if (!fuse) {
+    if (!dfl_fuse()) {
       dfl_conv(x, base, 1, dfl_h_, rows);
       dfl_add(y, dfl_h_, rows);
       return;
     }
     static std::atomic<bool> said{false};
-    if (!said.exchange(true)) LOG_INF("inferzero: the DFlash2 drafter's conv and add in one launch (ARC_DFL_FUSE)\n");
+    if (!said.exchange(true))
+      LOG_INF("inferzero: the DFlash2 drafter's convs in one launch with what follows them%s (ARC_DFL_FUSE)\n",
+              dfl_l_[0].up.N ? "" : ", gate and up in one product");
     cl_kernel k = kernel("ops", "", "dfl_conv_add");
     int ldd = 2 * dfl_K_ * (hp.n_embd / dfl_G_), h = 1, E = hp.n_embd, G = dfl_G_, K = dfl_K_;
     set_args(k, 0, x, dfl_dyn_, ldd, h, base, E, G, K, y);
@@ -798,8 +841,7 @@
       // attention, wrapped in the conv: prepare (input), finish (output) with the second half of its dynamic kernel
       dfl_norm(dfl_x_, 0, D.in_norm, B, dfl_h_);
       dfl_linear(D.akp, dfl_dyn_, ldd, 0, B);
-      dfl_conv(dfl_h_, D.abase, 0, dfl_t_, B);
-      quant_rows(dfl_t_, E, 16, B, 1);
+      dfl_conv_quant(dfl_h_, D.abase, B);
       dfl_linear(D.q, dfl_q_, QW, 0, B);
       dfl_linear(D.k, dfl_k_, KW, 0, B);
       dfl_linear(D.v, dfl_v_, KW, 0, B);
@@ -837,10 +879,9 @@
       // MLP, wrapped the same way
       dfl_norm(dfl_x_, 0, D.post_norm, B, dfl_h_);
       dfl_linear(D.mkp, dfl_dyn_, ldd, 0, B);
-      dfl_conv(dfl_h_, D.mbase, 0, dfl_t_, B);
-      quant_rows(dfl_t_, E, 16, B, 1);
-      dfl_linear(D.gate, dfl_gu_, 2 * F, 0, B);
-      dfl_linear(D.up, dfl_gu_, 2 * F, F, B);
+      dfl_conv_quant(dfl_h_, D.mbase, B);
+      dfl_linear(D.gate, dfl_gu_, 2 * F, 0, B);  // (with dfl_gw_pair up's rows too)
+      if (D.up.N) dfl_linear(D.up, dfl_gu_, 2 * F, F, B);
       {
         int FF = F, MM = 16, TT = B, a32 = 1, fused = 0;
         set_args(k_swiglu_, 0, dfl_gu_, FF, MM, TT, aq_, asc_, absum_, a32, fused);

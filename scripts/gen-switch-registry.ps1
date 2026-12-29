@@ -456,8 +456,8 @@ $overrides["F32_XMX"] = "KL-checked, not bit for bit: a prompt chunk's f32 produ
 $overrides["GEMV_X"] = "opt-in (the DFlash2 drafter's Q8_0 products over 9-16 rows on XMX; drafts only, the text " +
   "unchanged): an A770 and a B580 to time it, then the default where it wins; =2 / =3 emulated, tests"
 $overrides["GEMV_X_TILE"] = "ARC_GEMV_X's row groups x sub-groups a tile: unset 1x4 on 8 lanes, 2x4 on 16; for tuning"
-$overrides["DFL_FUSE"] = "opt-in (the DFlash2 drafter's conv and add in one launch, the same values): " +
-  "to measure, then the default where it wins"
+$overrides["DFL_FUSE"] = "opt-in (the DFlash2 drafter's convs with what follows them, gate and up as one, the " +
+  "same values): to measure, then the default where it wins"
 $overrides["INK_CTRL3_ROWS"] = "opt-in (Inkling 2's three controllers of 2-8 rows in shared launches, the same " +
   "values; 1 norms and gates, 3 the ctrl_downs too): to measure, then the default where it wins"
 $overrides["F32_XMX_TM"] = "ARC_F32_XMX's tokens a sub-group, 8 / 16 / 32 / 64: unset 16 at 16 lanes, " +

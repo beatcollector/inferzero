@@ -21,6 +21,35 @@ __kernel void dfl_conv_add(__global const float* x, __global const float* dyn, i
     acc += (base[k * E + c] + dyn[(size_t)t * ldd + (half_ * K + k) * N + g]) * x[(size_t)(t - k) * E + c];
   y[(size_t)t * E + c] += acc;
 }
+// dfl_conv, then swiglu_quant's fused form on its rows (the next products' input), in one launch (ARC_DFL_FUSE=1): the
+// same bytes. A lane takes 16 channels in a row, of one group (G a multiple of 16); rows from M_valid on are zeros.
+// grid (256, M), local (256, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void dfl_conv_quant(__global const float* x, __global const float* dyn, int ldd, int half_,
+                             __global const float* base, int E, int G, int K, int M, int M_valid, __global char* aq,
+                             __global float* asc, __global ushort* absum) {
+  const int t = get_group_id(1), N = E / G, lane = get_sub_group_local_id();
+  __global const float* dr = dyn + (size_t)t * ldd + half_ * K * N;
+  for (int s = get_sub_group_id(); s < E / 256; s += get_num_sub_groups()) {
+    const int c0 = s * 256 + 16 * lane, g = c0 / G;
+    float v[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) v[i] = 0.0f;
+    if (t < M_valid) {
+      for (int k = 0; k < K && k <= t; ++k) {
+        const float d = dr[k * N + g];
+        const float16 xk = vload16(0, x + (size_t)(t - k) * E + c0), bk = vload16(0, base + k * E + c0);
+        const float xv[16] = {xk.s0, xk.s1, xk.s2, xk.s3, xk.s4, xk.s5, xk.s6, xk.s7,
+                              xk.s8, xk.s9, xk.sa, xk.sb, xk.sc, xk.sd, xk.se, xk.sf};
+        const float bv[16] = {bk.s0, bk.s1, bk.s2, bk.s3, bk.s4, bk.s5, bk.s6, bk.s7,
+                              bk.s8, bk.s9, bk.sa, bk.sb, bk.sc, bk.sd, bk.se, bk.sf};
+#pragma unroll
+        for (int i = 0; i < 16; ++i) v[i] += (bv[i] + d) * xv[i];
+      }
+    }
+    quant_store16(v, s, t, M, E, aq, asc, absum, 1);
+  }
+}
 // RMS norm (w) + RoPE over all QD dims of each head, in place: rows [rows][ld], heads at h * QD. grid (16 * nh, rows).
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void dfl_norm_rope(__global float* x, int ld, __global const float* w, float eps, int pos0, float theta_scale) {
