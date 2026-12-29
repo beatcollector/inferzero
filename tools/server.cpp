@@ -1048,6 +1048,7 @@ class Server {
     int busy = 0;  // (more than generate: a prompt runs)
     for (const SlotSrv& s : slots_) busy += s.busy;
     const double now = std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
+    pace_.experts = eng_.hp.n_expert > 0;
     if (pace_.step(gen_active_, busy <= gen_active_, now, tokens))
       LOG_DBG("%d chats: %s now (tokens/s of all: %.1f drafting, %.1f plain; 0: not known)\n", gen_active_,
               pace_.draft() ? "drafting" : "plain steps", pace_.rate(true) * 1000, pace_.rate(false) * 1000);
