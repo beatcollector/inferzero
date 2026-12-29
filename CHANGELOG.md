@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A model that does not fit on its card is faster with a drafter and with several chats.** For the layers kept in RAM
+  the CPU now computes a drafted step, or the steps of 2 to 4 chats, as it already did for one token; before, the GPU
+  read them over PCIe. Qwen3.8 27B on a B580: 15.3 -> 23.5 tokens/s with its MTP drafter, 14.1 -> 26.4 for two chats
+  together, 26.6 -> 43.0 for four. One chat without a drafter is as before. The scores now agree with those of one
+  token at a time; before, they were up to 0.73 apart in these cases.
 - **The first start of a model is about 40 % shorter, the first one after an update about 30 %.** Each kernel
   is now compiled without the other kernels of its files. Qwen3.8 27B from an empty kernel cache: 83 -> 52 s on an A770,
   113 -> 68 s on a B580; the first start after an update, which compiles on several threads, 21 -> 15 s and

@@ -80,6 +80,31 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-29, layers kept in RAM: several rows on the CPU too, 27B with a drafter +53 %, two chats +87 %.** The CPU has
+  a copy of each matrix kept in host memory (`ARC_HOST_CPU`) and computes one token's product from it. The fused
+  kernels take some matrices as one stacked buffer (Q and Z, the output and the gate + up); one token used the CPU's
+  copy of the stack, but 2 to 8 rows ask for its parts, which the CPU's side did not know, so the GPU read those over
+  PCIe. The parts are now noted where the stacks are built. It concerns discrete cards with part of the weights in RAM.
+  - Qwen3.8 27B GSQ-RCO IQ3_S on a B580 (Core Ultra 5 245K), one other build at a time, main bbba9e09 / new / new /
+    main, both runs of each shown; weights in RAM: 0.68 GiB plain, 1.48 with MTP, 1.15 with 4 chats, 2.21 with both:
+
+    | | before | after |
+    |---|---|---|
+    | one chat, plain, tok/s | 18.59 / 18.64 | 18.66 / 18.67 |
+    | one chat, MTP, tok/s | 15.33 / 15.35 | 23.52 / 23.50 |
+    | 2 chats, ms a step | 141.6 / 141.6 | 76.0 / 75.8 |
+    | 3 chats, ms a step | 145.1 / 145.1 | 82.9 / 82.9 |
+    | 4 chats, ms a step | 150.5 / 150.5 | 92.8 / 93.0 |
+    | 2 chats, room for MTP kept, ms a step | 220.7 / 220.7 | 109.1 / 109.7 |
+    | 4 chats, room for MTP kept, ms a step | 229.2 / 229.2 | 132.3 / 132.6 |
+    | 2 chats with one draft each, ms a step | 243.3 / 243.5 | 144.5 / 144.6 |
+
+  - Accuracy: before, the logits of 2 to 4 chats were up to 0.73 from one token's, the CPU's product in one and the
+    GPU's in the other. Now they are equal bit for bit; one token alone has main's logits and text. The text above is
+    the same in all four runs, the drafts accepted 82 of 146 before and 82 of 147 after.
+  - Bits also checked with 27B MTP and native weights, 4B from RAM, Qwen4's three modes on the B580 and the A770, 35B,
+    9B and 4B with MTP: equal logits and drafts. Inkling's stacks are noted too, but its case is not tested with
+    weights in RAM: with `ARC_HOST_WEIGHTS_GB=1` none went there.
 - **A kernel compiled without the other kernels of its files (2026-12-29, `ARC_KERNEL_TRIM`, on for every GPU kind).** A
   program was a whole file with the parts in front of it, up to 170 kernels of which one is used, and the compiler made
   machine code for all of them. `src/kernel_trim.h` takes the others out of the source; one that does not build that way
