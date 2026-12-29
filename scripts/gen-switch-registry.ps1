@@ -321,8 +321,8 @@ $overrides["H8_SUMS"] = "the default on Xe-LPG since 2026-12-27 (H8's prompt GEM
   "+6.4 % more), =0 off; =1 on the other GPUs without XMX to try"
 $overrides["KERNEL_TRIM"] = "on for every kind since 2026-12-29 (a kernel compiled without the other kernels of its " +
   "files: a quicker first start, the same calculation); =0 off"
-$overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026-12-25 (bit for bit, the norm's sums " +
-  "of all streams in one loop): =1 on, =0 off; the B70 to measure"
+$overrides["HC_CNORM_ILP"] = "the default on the B-series since 2026-12-25, the B70 since 2026-12-30, and on the " +
+  "iGPUs with 16-lane XMX (bit for bit, the norm's sums of all streams in one loop): =1 on, =0 off"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +

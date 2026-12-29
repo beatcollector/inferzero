@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, the prompt's mixer norm in one loop on a B70 too, bit for bit** (`ARC_HC_CNORM_ILP=1`;
+  `zero/gemm/kind_defaults.h` defaults_for; measured by hibagus, #122). Before: the default on the B-series but not on
+  the B70, where nobody had timed it. After: on every B-series card. Arc Pro B70, Linux, driver 26.40.40196.8, release
+  2026.12.28.01, Qwen4 35B UD-IQ4_XS, 4,096 tokens, then 128 generated, off / on / on / off, four runs each for the
+  speeds and two more with `--prof`:
+
+  | Mode | Prompt off | Prompt on | `hc_cnorm` off | on | Generation |
+  |---|---|---|---|---|---|
+  | Fast | 4,810 tok/s | 4,832 (+0.5 %) | 60.7 ms | 57.4 ms | 117.8 both |
+  | Balanced | 2,318 tok/s | 2,322 (+0.2 %) | 61.0 ms | 57.4 ms | 89.0 both |
+
+  The `--dump-logits` files are the same byte for byte, off and on, in both modes. No memory is taken.
 - **2026-12-30, the size of a server call of the layer split's prompt pipeline, opt-in** (`ARC_PP_PIPE_SEG=n`,
   catduckgnaf, #355, #341). With `ARC_PP_PIPE=1` and several slots a prompt goes in calls of 8 chunks, as before; the
   switch sets 2 to 64. A partial expert cache keeps its calls of 2. A Pro B60 and four Pro B50s, Linux, NemoChonk
@@ -93,6 +105,10 @@ That property is what every speed change is held to:
 
   One run each on the PR's own build: 35.6 -> 27.4 s, the short request 1.0 -> 5.9 s. Not measured on Windows or with
   other models. No other memory is taken.
+  - Two equal cards, two Pro B60s (Andr010-lang, #283, main at 0fe71981, NemoChonk GSQ IQ3_S in Fast, `--slots 2
+    --ctx 65536`, every expert cached), a prompt of 28,967 tokens, one run each, 8 -> 16: 14.8 -> 13.8 s (-6.5 %); a
+    one-token request 4 s into it waited 3.7 -> 9.8 s, until the prompt's end. Between two calls the cards run empty
+    and fill again, about one chunk for every card after the first, so the gain is larger with more cards.
 - **2026-12-29, the Arc 140V measured with the cards' forms: prompts +48 to +96 %, generation +1 to +7 %** (CloudLand12,
   [#128](https://github.com/rizagp/inferzero/issues/128#issuecomment-8176831066); nothing changed here). A Core Ultra 7
   258V with 32 GB, Linux, driver 26.44, Qwen4 35B-A3B without drafting, release 2026.12.25.01 -> 2026.12.28.01, one run
@@ -265,6 +281,10 @@ That property is what every speed change is held to:
     none taken for slow (`ARC_XCHECK=1`) and with 5 GiB by hand; two simulated GPUs, and a layer split over both cards.
     With a piece taken for slow, both checks gave one back, 2 GiB in all. Where every expert was cached (Qwen4
     UD-IQ2_XXS, 9.38 GiB), the layers wait for their experts again after it: 680 waits in 16 tokens, before none.
+  - On the two Pro B60s it came from (Andr010-lang, #283, 2026-12-30, main at 0fe71981, NemoChonk GSQ IQ3_S, Balanced):
+    no piece in system memory and none given back, on one GPU and on two; the cache 16.85 -> 16.82 GiB. The speeds are
+    those with the warning, warm 8K prompt | 64 tokens: one GPU 884 | 44.4 -> 882 | 43.0 tok/s, two GPUs 1,000 | 41.8 ->
+    1,000 | 42.2, one run each. So the first read may have been slow by itself, which the second read now settles.
 - **2026-12-28, one token's q, k, v and gate products of Muse Glimmer and Nemotron in one launch group, bit for bit**
   (`zero/engine_qwen.h` layer_attn). The group was there for models whose gate is part of q; a gate matrix of its own
   (Glimmer) or none (Nemotron) kept the launches one after the other. Groups work where `ARC_ZE_UNORDERED` is on: by
