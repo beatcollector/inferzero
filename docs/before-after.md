@@ -93,6 +93,10 @@ That property is what every speed change is held to:
 
   One run each on the PR's own build: 35.6 -> 27.4 s, the short request 1.0 -> 5.9 s. Not measured on Windows or with
   other models. No other memory is taken.
+  - Two equal cards, two Pro B60s (Andr010-lang, #283, main at 0fe71981, NemoChonk GSQ IQ3_S in Fast, `--slots 2
+    --ctx 65536`, every expert cached), a prompt of 28,967 tokens, one run each, 8 -> 16: 14.8 -> 13.8 s (-6.5 %); a
+    one-token request 4 s into it waited 3.7 -> 9.8 s, until the prompt's end. Between two calls the cards run empty
+    and fill again, about one chunk for every card after the first, so the gain is larger with more cards.
 - **2026-12-29, the Arc 140V measured with the cards' forms: prompts +48 to +96 %, generation +1 to +7 %** (CloudLand12,
   [#128](https://github.com/rizagp/inferzero/issues/128#issuecomment-8176831066); nothing changed here). A Core Ultra 7
   258V with 32 GB, Linux, driver 26.44, Qwen4 35B-A3B without drafting, release 2026.12.25.01 -> 2026.12.28.01, one run
