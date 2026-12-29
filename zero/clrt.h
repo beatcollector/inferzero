@@ -7,6 +7,7 @@
 #include "../src/kcache.h"
 #include "../src/kcache_seal.h"
 #include "../src/kernel_names.h"
+#include "../src/kernel_trim.h"
 #include "../src/kernels_sum.h"
 #include "../src/state_key.h"
 #include "../src/gpu_order.h"

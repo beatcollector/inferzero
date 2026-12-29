@@ -447,6 +447,10 @@ struct GpuDefaults {
   // Xe-LPG since 2026-12-27: a Core Ultra 5 125H, Qwen3.5 4B, pp4096 992 -> 1,039 tok/s (the sums alone 1,004);
   // one sum a token, not two, since 2026-12-28: 1,031 -> 1,098
   bool h8_sums = false;  // (set in defaults_for)
+  // A kernel compiled without the other kernels of its files (src/kernel_trim.h), as ARC_KERNEL_TRIM: a quicker first
+  // start, the same calculation. The compiler may give a kernel other registers then. On for every kind since
+  // 2026-12-29: a B580, an A770 and a 245K gave the same bits, spills and launches (docs/before-after.md)
+  bool kernel_trim = true;
   // Qwen4's fast mode: the mixers' down projection of prompt chunks in one int8 pass with scales per 32 values
   // (ARC_HC_W8_ONE, engine_flashnext.h; KL-checked): on Alchemist since 2026-12-25, every XeHPG card with DPAS
   // since 2026-12-26, Xe-LPG without XMX since 2026-12-27 (set in defaults_for)

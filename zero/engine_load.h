@@ -49,6 +49,9 @@
               rot == 1 ? "V" : rot == 2 ? "q and K" : "q, K and V");
     else if (kv8r_env() > 0 && !rot && first_for_device("kv8r_no"))
       LOG_WRN("inferzero: ARC_KV_V8R=%d ignored: %s\n", kv8r_env(), kv8r_refused());
+    if (getenv("ARC_KERNEL_TRIM") && first_for_device("kernel_trim"))
+      LOG_INF("inferzero: ARC_KERNEL_TRIM: each kernel compiled %s the other kernels of its files\n",
+              kernel_trim() ? "without" : "with");
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);

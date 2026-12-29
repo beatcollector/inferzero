@@ -1,9 +1,8 @@
 # Before and after
 
 Every change that moves speed, memory or accuracy gets a row here with the numbers before and after, measured the
-same way, and the check that the answers did not change. Newest first. The long story is in
-[review.md](tuning.md) and [speed-progress.md](tuning.md); what each finding taught is in
-[lessons-intel-arc-igpu.md](tuning.md).
+same way, and the check that the answers did not change. Newest first. What the findings taught
+is in [tuning.md](tuning.md).
 
 **Test machine:** Intel Core Ultra 5 125H (Arc iGPU, 7 Xe-cores / 112 EUs, no XMX), 32 GB LPDDR5x-6400, Kingston
 NVMe SSD (3.5-4.3 GB/s for 1-4 MB reads), Windows 11, nothing else on the GPU. Pauses between runs (the laptop
@@ -81,6 +80,33 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **A kernel compiled without the other kernels of its files (2026-12-29, `ARC_KERNEL_TRIM`, on for every GPU kind).** A
+  program was a whole file with the parts in front of it, up to 170 kernels of which one is used, and the compiler made
+  machine code for all of them. `src/kernel_trim.h` takes the others out of the source; one that does not build that way
+  is built from the whole files as before. The box, off -> on:
+
+  | Qwen3.8 27B IQ3_S, one run each | A770 | B580 |
+  |---|---|---|
+  | first start, empty kernel cache, the whole run | 83.3 -> 51.6 s | 112.6 -> 67.8 s |
+  | first start after an update (compiled ahead on several threads) | 20.6 -> 15.2 s | 27.5 -> 18.7 s |
+  | a later start | 8.7 -> 8.3 s | 8.7 -> 8.6 s |
+  | kernel cache | 55 -> 24 MB | 69 -> 29 MB |
+
+  | tok/s, 4 turns a side | prompt | generation |
+  |---|---|---|
+  | A770, Qwen4 Fast | 3,321-3,325 -> 3,325-3,328 | 73.9-74.1 -> 74.4-74.5 |
+  | A770, 27B | 1,928-1,938 -> 1,936-1,945 | 24.73-24.76 -> 24.68-24.71 |
+  | B580, Qwen4 | 3,158-3,162 -> 3,155-3,157 | 72.0-72.1 -> 72.4-72.6 |
+  | B580, 27B | level | 11.74-11.77 -> 11.77-11.80 |
+  | B580, 4B | level | 101.6 -> 101.7 |
+  | 245K's iGPU, 4B | level | 20.22-20.24 -> 20.29-20.30 |
+  | 245K's iGPU, Qwen4 | level | 17.53-17.55 -> 17.51-17.62 |
+
+  - Bits: the logits and the greedy text equal in 10 cases: 8 on the A770 and the B580 (the 27B, the 35B, Inkling,
+    DFlash2) and 2 on the 245K's iGPU (the 4B, Qwen4). No kernel had to be built from its whole files.
+  - Spills on the 27B: the A770 256 bytes before and after (240 forms), the B580 none (309).
+  - Launch budget: none over on the three GPUs. The other kinds (B-series beside the B580, 140T, 140V, B390) take it as
+    the same calculation; not measured there.
 - **2026-12-29, the layer split's prompt pipeline with experts not all on the cards** (`ARC_PP_PIPE=1`, opt-in; lact-lab,
   #340, #319). Before: a stage without room for all of its experts read the prompt serially. After: the stages hand over
   whole layer-major segments (8,192 tokens on Flash Next and Qwen4, 16,384 on Tiel-Coder), so no expert is read more

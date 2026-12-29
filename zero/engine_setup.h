@@ -550,15 +550,40 @@
     auto it = kcache_.find(key);
     if (it != kcache_.end()) return it->second;
     std::string opts;
-    auto p = cl_.build(kernel_source(which, defs, name, opts), opts);
-    progs_.push_back(p);
-    cl_kernel k = cl_.kernel(p, name);
+    cl_kernel k = kernel_trim() ? kernel_trimmed(which, defs, name, opts) : nullptr;
+    if (!k) {
+      auto p = cl_.build(kernel_source(which, defs, name, opts, false), opts);
+      progs_.push_back(p);
+      k = cl_.kernel(p, name);
+    }
     if (zrt::kit) kit_meta_[k] = {which, defs, name};  // (runz --kernel-kit: its other forms built from these)
     ahead_note(which, defs, name, opts, k->opts);  // (the list a start after an update compiles, zero/kernel_ahead.h)
     return kcache_[key] = k;
   }
-  // The source and the build options (opts) of a kernel: its file, read when first used, and what goes in front of it
-  std::string kernel_source(const std::string& which, const std::string& defs, const char* name, std::string& opts) {
+  // The kernel from its files without their other kernels (kernel_trim); nullptr where that does not build: the caller
+  // takes the whole files, whose build says what is wrong if they fail too
+  cl_kernel kernel_trimmed(const std::string& which, const std::string& defs, const char* name, std::string& opts) {
+    const std::string src = kernel_source(which, defs, name, opts, true);
+    struct Soft {
+      bool& f;
+      bool was;
+      ~Soft() { f = was; }
+    } soft{cl_.soft_fail, cl_.soft_fail};
+    cl_.soft_fail = true;
+    try {
+      auto p = cl_.build(src, opts);
+      progs_.push_back(p);
+      return cl_.kernel(p, name);
+    } catch (const std::exception& e) {
+      LOG_WRN("inferzero: kernel %s did not build without the other kernels of its files (%s): built with them\n", name,
+              e.what());
+      return nullptr;
+    }
+  }
+  // The source and the build options (opts) of a kernel: its file, read when first used, and what goes in front of it;
+  // trim: without the other kernels
+  std::string kernel_source(const std::string& which, const std::string& defs, const char* name, std::string& opts,
+                            bool trim) {
     if (which == "asr" && asr_src_.empty()) {  // (the Qwen3-ASR encoder's kernels, zero/kernels/asr.cl: read when first used)
       asr_src_ = read_file(opt.kernel_dir + "/asr.cl");
       if (asr_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/asr.cl");
@@ -691,13 +716,21 @@
     //  in front, as bench/pp_kit_moe.h builds it; its own cache key, defs holding -DTILE_EMU)
     const bool temu = (which == "gemm" || which == "gemmw8i") && defs.find("-DTILE_EMU") != std::string::npos;
     opts = "-cl-std=CL3.0 -cl-mad-enable " + defs + q2d + (cl_.sg8 ? "" : " -DNO_SG8");
-    return rot     ? rot_src_ + "\n" + src
-           : gconv ? gdn_conv_src() + "\n" + src
-           : gswq  ? swq_src() + "\n" + src
-           : mrt   ? mroute_src() + "\n" + src
-           : temu  ? tile_src() + src
-                   : src;
+    const std::string whole = rot     ? rot_src_ + "\n" + src
+                              : gconv ? gdn_conv_src() + "\n" + src
+                              : gswq  ? swq_src() + "\n" + src
+                              : mrt   ? mroute_src() + "\n" + src
+                              : temu  ? tile_src() + src
+                                      : src;
+    return trim ? trimmer_.keep(whole, name) : whole;
   }
+  // ARC_KERNEL_TRIM=1 / 0, else the kind's (gemm::GpuDefaults::kernel_trim): a kernel's program without the other
+  // kernels of its files, so the compiler makes the one that is used (src/kernel_trim.h)
+  bool kernel_trim() const {
+    static const int env = getenv("ARC_KERNEL_TRIM") ? (atoi(getenv("ARC_KERNEL_TRIM")) != 0 ? 1 : 0) : -1;
+    return env >= 0 ? env == 1 : gemm_defaults().kernel_trim;
+  }
+  ktrim::Trimmer trimmer_;
   // (experiments: ARC_GEMM_DEFS adds build options, ARC_GEMM_TM sets the tokens per sub-group)
   static const std::string& gemm_extra() {
     // (inside a lambda: MSVC 19.51 leaves a static std::string empty when it is copy-initialized from a ?: whose

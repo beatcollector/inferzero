@@ -117,7 +117,7 @@ $rules = @(
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
   @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL|ZE_UNORDERED|PROMPT_CALL|PROMPT_YIELD_MS)', 'command submission', 'no'),
-  @('^(NO_KCACHE|KCACHE_GB|KERNEL_THREADS|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)',
+  @('^(NO_KCACHE|KCACHE_GB|KERNEL_THREADS|KERNEL_TRIM|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)',
     'the kernels'' build and cache', 'no'),
   # (above: GRF is the register-file sweep's test, KCACHE_GB the kernel cache on disk)
   @('^(DATA_DIR|MODEL_DIRS|JSON_PREFIX|JSON_FREE|JSON_FIRST|TOOL_CONSTRAINT)', 'the server and its files', 'no'),
@@ -319,6 +319,8 @@ $overrides["HC_CNORM_VEC"] = "on on Xe-LPG (the laptop's 125H, Qwen4 4K prompt f
 $overrides["H8_SUMS"] = "the default on Xe-LPG since 2026-12-27 (H8's prompt GEMM on DP4a, bit for bit; " +
   "the laptop's 125H, Qwen3.5 4B pp4096 +4.7 %, one sum a token since 2026-12-28 " +
   "+6.4 % more), =0 off; =1 on the other GPUs without XMX to try"
+$overrides["KERNEL_TRIM"] = "on for every kind since 2026-12-29 (a kernel compiled without the other kernels of its " +
+  "files: a quicker first start, the same calculation); =0 off"
 $overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026-12-25 (bit for bit, the norm's sums " +
   "of all streams in one loop): =1 on, =0 off; the B70 to measure"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +

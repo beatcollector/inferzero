@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **The first start of a model is about 40 % shorter, the first one after an update about 30 %.** Each kernel
+  is now compiled without the other kernels of its files. Qwen3.8 27B from an empty kernel cache: 83 -> 52 s on an A770,
+  113 -> 68 s on a B580; the first start after an update, which compiles on several threads, 21 -> 15 s and
+  28 -> 19 s. The kernel cache is less than half as large. The answers and the speed are the same, but for 0.2 % less
+  generation on the 27B on an A770. The kernels compile once more after this update. `ARC_KERNEL_TRIM=0` turns it off.
+- **The launchers have an option for a more careful Fast mode** ("More careful Fast prompts", `ARC_HC_W8_ONE=0`; off
+  unless picked). Fast normally computes one step of Qwen4's prompts in a single pass on the A-series, the Arc 140T /
+  130T and Meteor Lake / Arrow Lake-S. With the option it takes two, and prompts are about 5 % slower: an A770 2,759 ->
+  2,609 tokens/s (zchef2k, #344). In 480 tool requests it picked the right tool 413 times instead of 402, which is within
+  chance. It can be chosen with Qwen4 in Fast mode on those GPUs.
+- **Launchers: fixes from an audit of both.** Windows:
+  - Start now runs the server with the options set in the window and no others: an option put back to its default, the
+    network one included, restarts a server that still has it (`zero-server start -Exact`).
+  - Stop works while a model loads, and for a server that no longer answers.
+  - Model folders and files with accents, brackets, spaces or a `\` at the end work; so do an install folder with
+    brackets, a model cache on a network share, and `ARC_DATA_DIR` for every file of the launcher.
+  - A server that listens on one address of the PC is found there. A listen address typed by hand shows the same note as
+    the Network box.
+  - Presets keep every switch, the cards, the main card and the split. A server name of one's own no longer restarts the
+    server at every Start.
+  - A damaged `server.json`, a failed model scan and a download that stopped are told as such. The report of `zero-server
+    doctor` holds less about other programs.
+- **Linux launcher, same audit:** the systemd unit is accepted by systemd and gives up after five failed starts; saved
+  Drafting and Images choices apply on the next start; `--gpu-order` with one card no longer splits; numbers in a
+  hand-written `options.json` count, and a damaged one is kept as `.bad`; model folders reached through a link are read;
+  the size is said before a download. In Docker, a port in use is no longer taken for a GPU hang.
 - **`ARC_PP_PIPE=1` (opt-in, layer split) also speeds up long prompts of MoE models whose experts do not all fit on the
   cards** (lact-lab, #340). Two A770s, 16K to 24K tokens: Flash Next 223 -> 273 and 238 -> 300 tokens/s, Qwen4 with a
   4 GB expert cache 1,107 -> 1,312 and 1,096 -> 1,377; a B580 with an A770, Qwen4, 16K: 1,640 -> 1,820. The same

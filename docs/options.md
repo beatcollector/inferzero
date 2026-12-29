@@ -106,7 +106,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 ## Drafts from the common tokens (English and code) (`ARC_MTP_VOCAB=32768`)
 
 - **What it does:** With --mtp or --dflash: each draft reads only the 32,768 most common tokens' rows of the output head, not all of them (Qwen's 248,320; Muse Glimmer's 202,048 since 2026-12-22); the model still checks every draft against the full vocabulary, so the text stays the same.
-- **Default:** 65536 on the B-series and Xe-LPG iGPUs (2026-12-19, --mtp on Qwen4: a B70 +9-10 %, the laptop +11-17 %), Lunar Lake since 2026-12-22 (a 140V +13-22 %); off elsewhere.
+- **Default:** the 65,536 most common tokens on every Arc GPU with XMX and on Meteor Lake / Arrow Lake-S (--mtp on Qwen4: a B70 +9-10 %, a 125H +11-17 %, a 140V +13-22 %); every token on Iris Xe / UHD and Data Center Max.
 - **Best for:** dense, moe.
 - **Cost:** 69 MB of GPU memory (the 4B; more with a wider model); Chinese text drafts less well (the laptop's 4B 31.6 -> 26.7 tok/s), Indonesian about even.
 - **Output:** the same, bit for bit.
@@ -147,6 +147,18 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Note:** needs --gpus 2 or more; every model but DeepSeek; no saved prompts or sessions yet.
 - **Works with:** needs `--gpus 2` or more; not with Multi-GPU sums; not with Attention: sparse (on) or full (off); not with Attention by kv-head (3+ GPUs).
 - **More:** [docs/multi-gpu.md](multi-gpu.md), experimental.
+
+## More careful Fast prompts (`ARC_HC_W8_ONE=0`)
+
+- **What it does:** Qwen4's Fast mode reads the prompt with two int8 passes in one more of its products (the mixers' down projection), as Balanced and Precise do.
+- **Default:** off (one pass, the faster step, on the GPUs named here; the others run two passes already).
+- **Best for:** alchemist, igpu-140t, igpu-xe-lpg, moe.
+- **Cost:** prompts about 5 % slower on Arc A-series.
+- **Output:** slightly different, checked against f32 (KL).
+- **Measured:** two A770s, Qwen4 UD-Q4_K_M, a 4K prompt 2,759 -> 2,609 tok/s, generation level (zchef2k, #344); 40 tool requests, six answers each, one A770: the right tool 402 -> 413 of 480 over two model files, within chance.
+- **Note:** only in the Fast mode.
+- **Works with:** needs fast.
+- **More:** [docs/tuning.md](tuning.md), stable.
 
 ## Attention: sparse (on) or full (off) (`ARC_QSA=1`)
 
