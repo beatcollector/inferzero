@@ -863,7 +863,8 @@
   };
  public:
   // verify() for two slots in one pass: rows[b] = {token, drafts...} of slot slots[b] (drafts from mtp_draft in that
-  // slot). Three or more chats take plain batched steps (forward_batch) instead: tools/server.cpp kDraftChats. Returns the logits rows of one slot after the other's; then each slot settles its own with
+  // slot). Three or more chats take plain batched steps (forward_batch) instead: tools/server.cpp kDraftChats.
+  // Returns the logits rows of one slot after the other's; then each slot settles its own with
   // verify_done() (bound to it, in any order, other slots' passes may run in between). At most batch_verify_rows()
   // rows (8 or fewer keep the single-token kernels: the rows bit-identical to verify() of each slot alone).
   const std::vector<float>& verify_batch(const std::vector<int>& slots, const std::vector<std::vector<int>>& rows) {
