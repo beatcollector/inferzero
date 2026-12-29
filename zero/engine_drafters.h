@@ -676,6 +676,23 @@
     size_t gws[2] = {(size_t)E, (size_t)rows};
     run("dfl", k, 2, gws, nullptr);
   }
+  // the block's output conv and its add to the residual y: one launch with ARC_DFL_FUSE=1 (2026-12-29, opt-in until
+  // measured; the same values, 2 launches a layer fewer), else dfl_conv through dfl_h_ and dfl_add
+  void dfl_conv_add(cl_mem x, cl_mem base, cl_mem y, int rows) {
+    static const bool fuse = getenv("ARC_DFL_FUSE") && atoi(getenv("ARC_DFL_FUSE")) != 0;
+    if (!fuse) {
+      dfl_conv(x, base, 1, dfl_h_, rows);
+      dfl_add(y, dfl_h_, rows);
+      return;
+    }
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) LOG_INF("inferzero: the DFlash2 drafter's conv and add in one launch (ARC_DFL_FUSE)\n");
+    cl_kernel k = kernel("ops", "", "dfl_conv_add");
+    int ldd = 2 * dfl_K_ * (hp.n_embd / dfl_G_), h = 1, E = hp.n_embd, G = dfl_G_, K = dfl_K_;
+    set_args(k, 0, x, dfl_dyn_, ldd, h, base, E, G, K, y);
+    size_t gws[2] = {(size_t)E, (size_t)rows};
+    run("dfl", k, 2, gws, nullptr);
+  }
   // With both drafters: DFlash2 while its drafts are taken (recent accepted drafts per pass >= ARC_DFL_MIN, default 2),
   // else the MTP block, with a DFlash2 pass after 8 steps to see whether that changed (code: DFlash2 takes ~6 of 7
   // drafts; Indonesian prose ~1, where the MTP block does better). Dense models: each probe that does not bring
@@ -722,7 +739,10 @@
   struct Mt16 {
     Engine& e;
     bool was;
-    explicit Mt16(Engine& en, bool on) : e(en), was(en.mt16_) { e.mt16_ = on; }
+    explicit Mt16(Engine& en, bool on) : e(en), was(en.mt16_) {
+      if (on) e.gemv_x_ready();  // (ARC_GEMV_X: gemv_q8x's first-use check)
+      e.mt16_ = on;
+    }
     ~Mt16() { e.mt16_ = was; }
   };
   // (the drafter's attention split over the keys, dfl_attn_t: on by default since 2026-12-21; =0 dfl_attn)
@@ -813,8 +833,7 @@
       }
       quant_rows(dfl_o_, QW, 16, B, 1);
       dfl_linear(D.o, dfl_t_, E, 0, B);
-      dfl_conv(dfl_t_, D.abase1, 1, dfl_h_, B);
-      dfl_add(dfl_x_, dfl_h_, B);
+      dfl_conv_add(dfl_t_, D.abase1, dfl_x_, B);
       // MLP, wrapped the same way
       dfl_norm(dfl_x_, 0, D.post_norm, B, dfl_h_);
       dfl_linear(D.mkp, dfl_dyn_, ldd, 0, B);
@@ -828,8 +847,7 @@
         run_rows_quant("dfl", F, B, 16);
       }
       dfl_linear(D.down, dfl_t_, E, 0, B);
-      dfl_conv(dfl_t_, D.mbase1, 1, dfl_h_, B);
-      dfl_add(dfl_x_, dfl_h_, B);
+      dfl_conv_add(dfl_t_, D.mbase1, dfl_x_, B);
     }
     cur_T_ = saved;
     if (split) {

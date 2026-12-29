@@ -49,7 +49,7 @@ constexpr uint32_t kDense = op_bit(OpKind::Dense), kGateUp = op_bit(OpKind::Gate
   {Route::HostCpuGemv, "the CPU (zero/cpu/engine_hostcpu.h)", kDense, T1},                                             \
   {Route::Gemv, "decode.cl gemv, gemv_v", kDense, T1},                                                                 \
   {Route::GemvGu, "decode.cl gemv / gemv_v -DGU2", kGateUp, T1},                                                       \
-  {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v", kDense, T2_8},                                                       \
+  {Route::GemvMt, "decode.cl gemv_mt, gemv_mt_v; gemv_x.cl gemv_q8x", kDense, T2_8},                                  \
   {Route::ExpertSmall, "decode_moe.cl moe_gateup_q, moe_down_q", kExperts, TAny},                                      \
   {Route::ExpertTile, "moe.cl moe_gateup, moe_down (GSQ experts)", kExperts, TAny},                                    \
   {Route::ExpertCpu, "the CPU (zero/cpu/engine_xcpu.h)", kExperts, TAny},                                              \

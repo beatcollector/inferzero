@@ -438,6 +438,49 @@ bool gemv_g3(const char* name, const GpuWeight* const w[3], cl_mem const aq[3], 
   run(name, k, 1, &g1, &l1);
   return true;
 }
+// The same for the 2-8 rows of a check pass (gemv_mt -DG3, ARC_INK_CTRL3_ROWS bit 2, 2026-12-29): three products of one
+// type and shape in one launch, each row's sums those of its own launch, bit for bit. false (nothing launched) where it
+// does not apply: gemv_mt_v, the two-pass forms, host memory, the output head, or the three planned differently
+bool gemv_g3_rows(const char* name, const GpuWeight* const w[3], cl_mem const aq[3], cl_mem const asc[3],
+                  cl_mem const absum[3], cl_mem const C[3], int ldc, int Mp,
+                  const std::source_location plan_loc = std::source_location::current()) {
+  if (cur_T_ < 2 || cur_T_ > 8 || q2mm_ || q2_fuse_) return false;
+  gemm::GemvMtParams g[3];
+  for (int i = 0; i < 3; ++i) {
+    const GpuWeight& x = *w[i];
+    if (!x.raw || x.host || x.iq3t || &x == &lm_head_ || x.type != w[0]->type || x.N != w[0]->N || x.K != w[0]->K)
+      return false;
+    if (i && x.raw == w[0]->raw) return false;
+    plan_gemv_mt(x, 0, g[i]);
+    if (g[i].vk || g[i].fused || g[i].head || g[i].rows != g[0].rows || g[i].tb != g[0].tb ||
+        g[i].grf256 != g[0].grf256 || g[i].pair64 != g[0].pair64)
+      return false;
+  }
+  const int gr = g[0].rows;
+  int N = w[0]->N, K = w[0]->K, M = Mp, T = cur_T_, ld = ldc, c_off = 0, a = 0;
+  if (N % gr) return false;  // (the second and third matrices' rows start sub-groups of their own)
+  const PlanScope plan_scope(this, w[0], plan_loc);  // (ARC_GEMM_PLAN=1: the first weight stands for the three)
+  const GemmRouteScope rs(*this, gemm::Route::GemvMt);
+  cl_kernel k = kernel("decode", std::string(g[0].grf256 ? "-cl-intel-256-GRF-per-thread " : "") + "-DQT=" +
+                                     std::to_string(w[0]->type) + " -DGROWS=" + std::to_string(gr) + " -DTB=" +
+                                     std::to_string(g[0].tb) + gv_mask_def(*w[0], false) + gv_sgn_def() +
+                                     (g[0].pair64 ? " -DMT_PAIR64" : "") + " -DG3",
+                       "gemv_mt");
+  set_args(k, 0, w[0]->raw, N, K, tabs_, aq[0], asc[0], absum[0], M, T, C[0], ld, c_off, a, w[1]->raw, w[2]->raw, aq[1],
+           asc[1], absum[1], aq[2], asc[2], absum[2], C[1], C[2]);
+  size_t g1 = ((size_t)3 * N / gr * 16 + 255) / 256 * 256, l1 = 256;
+  const uint64_t rb = raw_bytes(*w[0]) + raw_bytes(*w[1]) + raw_bytes(*w[2]);
+  rd_bytes += rb;
+  launch_bytes(3 * gemv_bytes(rb / 3, K, N, T, 0));
+  if (zrt::launch_stats) {  // (the activation-bytes budget, as matmul1 counts each of the three)
+    gemm::Plan p;
+    p.route = gemm::Route::GemvMt, p.mt = g[0];
+    gemm::act_bytes_n.fetch_add(3 * gemm::act_bytes(p, (uint64_t)K, (uint64_t)N, (uint64_t)T, (uint64_t)M, 0),
+                                std::memory_order_relaxed);
+  }
+  run(name, k, 1, &g1, &l1);
+  return true;
+}
 // ARC_GEMV_SPLITK=1 (2026-11-18, PVC; off by default): gemv's rows per sub-group G and split S (decode.cl -DSPLITK:
 // S sub-groups share a row group, each taking every S-th step of its rows; their sums added in a fixed order, so
 // deterministic, but not bit-identical to the unsplit kernel). One sub-group walks its G rows' steps one after the
@@ -855,6 +898,7 @@ void mm_gemv_mt(const char* name, const GpuWeight& w, const gemm::GemvMtParams& 
                 int acc) {
   int a = acc;
   const GemmRouteScope rs(*this, gemm::Route::GemvMt);
+  if (m.lanes) return mm_gemv_x(name, w, m, C, ldc, c_off, a);
   const bool vk = m.vk, fuse = m.fused;
   const int gr = m.rows;
   const bool sp = mt_split_.s1 > 0;  // (ARC_MT_STACK: MtSplitScope armed around the linear call)

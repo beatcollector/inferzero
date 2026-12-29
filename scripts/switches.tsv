@@ -41,6 +41,7 @@ ARC_DBG_QSA	logs, profiles and the KL tools	no	docs	stays hidden: test / log / p
 ARC_DEBUG_JSON	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_DEBUG_TOOLFIX	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_DFL_ATTN	drafting	no	docs	the default since 2026-12-21 (the DFlash2 drafter's attention split over the keys; the drafts only, the answers unchanged; the laptop's Muse Glimmer 186 -> 13 ms a step); =0 the old dfl_attn
+ARC_DFL_FUSE	drafting	no	kind	opt-in (the DFlash2 drafter's conv and add in one launch, the same values): to measure, then the default where it wins
 ARC_DFL_GAPMAX	drafting	no	none	registry row
 ARC_DFL_GEMV	drafting	no	docs	the default since 2026-12-21 (the DFlash2 drafter's 16-row products, where its weights have no resident W8 form, as one pass of the 9-16-row many-row GEMV, each weight read once; the drafts only, the answers unchanged); =2 two passes of 8 rows; =0 the prompt tile
 ARC_DFL_MIN	drafting	no	docs	registry row
@@ -169,6 +170,8 @@ ARC_GEMV_SPLITK_FORCE	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_WAVE	the generation GEMVs and the head	yes	sweep,kind	catalog + tuner
 ARC_GEMV_WAVE_MT	the generation GEMVs and the head	yes	kind	catalog + tuner
 ARC_GEMV_WIDE	the generation GEMVs and the head	yes	kind	opt-in everywhere (bit for bit): the B60 to measure (gemv_probe's wide rows), then the default where it wins
+ARC_GEMV_X	the generation GEMVs and the head	yes	kind	opt-in (the DFlash2 drafter's Q8_0 products over 9-16 rows on XMX; drafts only, the text unchanged): an A770 and a B580 to time it, then the default where it wins; =2 / =3 emulated, tests
+ARC_GEMV_X_TILE	the generation GEMVs and the head	yes	kind	ARC_GEMV_X's row groups x sub-groups a tile: unset 1x4 on 8 lanes, 2x4 on 16; for tuning
 ARC_GPREP_GRF	the prompt GEMMs	yes	docs	catalog GRF setting, the switch retired
 ARC_GPU_FAULT_TEST	the failsafe	no	kind	stays hidden: test / log / profile
 ARC_GPU_MEM_GB	memory and the memory plan	no	kind	registry row
@@ -258,6 +261,7 @@ ARC_INK_ATTN_PP	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-
 ARC_INK_ATTN_PP_TT	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_CHUNK_AUTO	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_CTRL_TILE	a model's own path: Inkling 2	yes	docs	catalog: the kind's (ink_ctrl_rt / ink_ctrl_re); the switch for sweeps
+ARC_INK_CTRL3_ROWS	a model's own path: Inkling 2	yes	kind	opt-in (Inkling 2's three controllers of 2-8 rows in shared launches, the same values; 1 norms and gates, 3 the ctrl_downs too): to measure, then the default where it wins
 ARC_INK_DOWN_RG	a model's own path: Inkling 2	yes	kind	opt-in (16-lane XMX): a B70 and a B60 to measure, then the default where it wins
 ARC_INK_DOWN_TILE	a model's own path: Inkling 2	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_INK_DUMP	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile

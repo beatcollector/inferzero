@@ -121,6 +121,8 @@ struct GemvParams {
 // 2-8 rows' GEMV (gemv_mt / gemv_mt_v)
 struct GemvMtParams {
   bool vk = false;      // gemv_mt_v, else gemv_mt
+  int lanes = 0;        // the DPAS lanes of gemv_q8x in gemv_mt's place (ARC_GEMV_X, strategies/gemv_x.h); 0 not
+  int split = 1;        // ... the sub-groups that share its tile's superblocks
   int rows = 1;         // rows per sub-group
   int tb = 0;           // the rows the kernel is built for (twice the tokens in the two-pass form)
   bool fused = false;   // the two-pass form (-DQ2F, the residuals as TB further rows)

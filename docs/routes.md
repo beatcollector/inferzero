@@ -47,6 +47,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `gdn_x.cl` | `gdn_chunk_x` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | old default |
 | `gdn_x.cl` | `gdn_chunk_x8` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | old default |
 | `f32_x.cl` | `gemm_f32_x` | Phase 2 (the Qwen4 pilot, its blocks) | the `f32_small` strategy of a prompt chunk on XMX, 16 and 8 lanes: each f32 value as two BF16 halves (`strategies/f32.h`, `ARC_F32_XMX`) | its first-use check against `gemv_bf16`, Qwen4's KL | the default on the B-series, opt-in elsewhere |
+| `gemv_x.cl` | `gemv_q8x` | Phase 2 (drafters) | a form of the many-row GEMV on XMX, 8 and 16 lanes: the drafter's Q8_0 products over 9-16 rows (`strategies/gemv_x.h`, `ARC_GEMV_X`) | its first-use check against `gemv_mt`; the text as without a drafter | opt-in |
 | `gemm.cl` | `gemm` | Phase 1 wraps; Phase 2 (27B pilot) | dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms (H8 on DP4a with one running sum a token, `-DH8R_RUN -DH8R_RD2`: Xe-LPG's default, `ARC_H8_SUMS`) | golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors | old default |
 | `gemm_x16.cl` | `act_half` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
 | `gemm_x16.cl` | `gemm_x16` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
@@ -129,6 +130,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_dflash.cl` | `dfl_attn` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_attn_t` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_conv` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
+| `ops_dflash.cl` | `dfl_conv_add` | Phase 2 (drafters) | `dfl_conv` and `dfl_add` in one launch, the same values (`ARC_DFL_FUSE=1`) | the same drafts as without it | opt-in |
 | `ops_dflash.cl` | `dfl_kv_store` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_norm_rope` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_ds41.cl` | `ds_attn` | Phase 3: DeepSeek-V4.1 | its attention, compressor, indexer and Engram stay its own kernels; the mix as prologue | tiny DeepSeek model (make_tiny_deepseek41), contributor | old default |
@@ -214,6 +216,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_inkling.cl` | `ink_ctrl_apply` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_ctrl_fused` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
 | `ops_inkling.cl` | `ink_ctrl_fused3` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |
+| `ops_inkling.cl` | `ink_ctrl_fused3_rows` | item 7 (Inkling) | `ink_ctrl_fused3` for a check pass's 2-8 rows, the same values (`ARC_INK_CTRL3_ROWS`) | the same logits as without it | opt-in |
 | `ops_inkling.cl` | `ink_ctrl_fused_t` | item 7 (Inkling) | opt-in (`ARC_INK_CTRL_TILE=1`; `=RTxRE` its rows and outputs a work-item, by kind: 6 x 4 on the B-series, 8 x 3 on Alchemist and Meteor Lake, else 8 x 2): the controller's gates for prompt chunks as a tiled product, the same values bit for bit; the default once a hash check shows it | golden Inkling with it on and off (bit for bit) | old default |
 | `ops_inkling.cl` | `ink_ctrl_fused_sg` | item 7 (Inkling) | `ink_ctrl_fused` for prompt chunks, the sums in registers (`ARC_INK_SG`) | golden Inkling | both |
 | `ops_inkling.cl` | `ink_expert_mv` | item 7 (Inkling) | Inkling's chain: mixes, norms, convs as prologue / epilogue, attention and controller as their own kernels or GEMMs | golden Inkling | old default |

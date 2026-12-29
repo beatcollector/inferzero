@@ -12,6 +12,15 @@ __kernel void dfl_conv(__global const float* x, __global const float* dyn, int l
     acc += (base[k * E + c] + dyn[(size_t)t * ldd + (half_ * K + k) * N + g]) * x[(size_t)(t - k) * E + c];
   out[(size_t)t * E + c] = acc;
 }
+// dfl_conv, then dfl_add of its rows into y, in one launch (ARC_DFL_FUSE=1): the same values. grid (E, rows).
+__kernel void dfl_conv_add(__global const float* x, __global const float* dyn, int ldd, int half_,
+                           __global const float* base, int E, int G, int K, __global float* y) {
+  const int c = get_global_id(0), t = get_global_id(1), N = E / G, g = c / G;
+  float acc = 0.0f;
+  for (int k = 0; k < K && k <= t; ++k)
+    acc += (base[k * E + c] + dyn[(size_t)t * ldd + (half_ * K + k) * N + g]) * x[(size_t)(t - k) * E + c];
+  y[(size_t)t * E + c] += acc;
+}
 // RMS norm (w) + RoPE over all QD dims of each head, in place: rows [rows][ld], heads at h * QD. grid (16 * nh, rows).
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void dfl_norm_rope(__global float* x, int ld, __global const float* w, float eps, int pos0, float theta_scale) {

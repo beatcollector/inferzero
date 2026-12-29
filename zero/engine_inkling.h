@@ -991,16 +991,24 @@
   //  norms and quantizations (ink_rms2_quant3) into their own cg / int8 rows, the three ctrl_down GEMVs with aq_ /
   //  asc_ / absum_ pointing at each input's rows in turn, then gain, forget and apply of all three (ink_ctrl_fused3).
   //  Each value as ink_control's. False where that form does not apply: the caller runs ink_control three times)
+  // (2026-12-29, ARC_INK_CTRL3_ROWS, opt-in until measured: a check pass's 2-8 rows too, where each input ran its three
+  //  launches alone. A sum of 1 the norms and the gates (ink_ctrl_fused3_rows), 4 launches a pass and layer fewer, and
+  //  2 the ctrl_downs (gemv_g3_rows), 2 fewer: with 1 only. Every value as before)
+  static int ink_ctrl3_rows() {
+    static const int v = getenv("ARC_INK_CTRL3_ROWS") ? atoi(getenv("ARC_INK_CTRL3_ROWS")) : 0;
+    return v == 1 || v == 3 ? v : 0;
+  }
   bool ink_control3(const InkLayer& L, cl_mem const x[3], int T, int Mp) {
     const int E = hp.n_embd;
     static const bool unfused = getenv("ARC_INK_FUSE") && atoi(getenv("ARC_INK_FUSE")) == 0;
-    if (unfused || T != 1 || Mp > kInkQ2Rows || (2 * E) % 256) return false;
+    if (unfused || T > (ink_ctrl3_rows() ? 8 : 1) || Mp > kInkQ2Rows || (2 * E) % 256) return false;
     if (x[0] == x[1] || x[1] == x[2] || x[0] == x[2]) return false;
     const int KR = L.ctrl_gain[0].K;
     for (int c = 0; c < 3; ++c)
       if (L.ctrl_down[c].f || !L.ctrl_gain[c].f || !L.ctrl_forget[c].f || L.ctrl_gain[c].K != KR ||
           L.ctrl_forget[c].K != KR)
         return false;
+    if (T > 1 && KR % 16) return false;  // (ink_ctrl_fused3_rows)
     cl_mem cg[3] = {ink_cg_, ink_cg2_, ink_cg3_}, lo[3] = {ink_lo_, ink_lo2_, ink_lo3_};
     cl_mem* sets[3] = {&ink_aq2_, &ink_aq3_, nullptr};  // (inputs 1 and 2's rows, swapped into aq_ in turn)
     cl_mem* scs[3] = {&ink_asc2_, &ink_asc3_, nullptr};
@@ -1018,7 +1026,9 @@
     const GpuWeight* dw[3] = {&L.ctrl_down[0].w, &L.ctrl_down[1].w, &L.ctrl_down[2].w};
     cl_mem daq[3] = {aq_, ink_aq2_, ink_aq3_}, dsc[3] = {asc_, ink_asc2_, ink_asc3_},
            dab[3] = {absum_, ink_absum2_, ink_absum3_};
-    if (!gemv_g3("ink_ctrl_down", dw, daq, dsc, dab, lo, Mp))
+    if (!(T == 1 ? gemv_g3("ink_ctrl_down", dw, daq, dsc, dab, lo, Mp)
+                 : (ink_ctrl3_rows() & 2) &&
+                       gemv_g3_rows("ink_ctrl_down", dw, daq, dsc, dab, lo, L.ctrl_down[0].w.N, Mp)))
       for (int c = 0; c < 3; ++c) {
         std::optional<InkRowsIn> rows;
         if (c > 0) rows.emplace(*this, *sets[c - 1], *scs[c - 1], *sbs[c - 1]);
@@ -1026,8 +1036,19 @@
         ink_mm("ink_ctrl_down", L.ctrl_down[c], cg[c], lo[c], T, Mp, true);
       }
     ink_q_x_ = cg[0], ink_q_k_ = 2 * E;  // (aq_ holds input 0's rows again)
-    cl_kernel kf = ink_k("ink_ctrl_fused3");
     int mst = 4 * E, EE = E, KK = KR;
+    if (T > 1) {
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        LOG_INF("inferzero: Inkling's three controllers of 2-8 rows in shared launches (ARC_INK_CTRL3_ROWS=%d)\n",
+                ink_ctrl3_rows());
+      cl_kernel kr = ink_k("ink_ctrl_fused3_rows", T > 4 ? " -DCT=8" : T > 2 ? " -DCT=4" : " -DCT=2");
+      set_args(kr, 0, x[0], x[1], x[2], L.ctrl_forget[0].f, L.ctrl_gain[0].f, L.ctrl_forget[1].f, L.ctrl_gain[1].f,
+               L.ctrl_forget[2].f, L.ctrl_gain[2].f, lo[0], lo[1], lo[2], ink_msgs_, mst, EE, KK, T);
+      ink_run1("ink_ctrl_fused", kr, (size_t)3 * E);  // (the same profile name)
+      return true;
+    }
+    cl_kernel kf = ink_k("ink_ctrl_fused3");
     set_args(kf, 0, x[0], x[1], x[2], L.ctrl_forget[0].f, L.ctrl_gain[0].f, L.ctrl_forget[1].f, L.ctrl_gain[1].f,
              L.ctrl_forget[2].f, L.ctrl_gain[2].f, lo[0], lo[1], lo[2], ink_msgs_, mst, EE, KK);
     ink_run1("ink_ctrl_fused", kf, (size_t)3 * E);  // (the same profile name)

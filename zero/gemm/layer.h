@@ -229,6 +229,7 @@ gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32) const {
   } else if (cur_T_ > 1 && (cur_T_ <= 8 || (mt16_ && cur_T_ <= 16))) {
     p.route = gemm::Route::GemvMt, p.why = cur_T_ <= 8 ? "2-8 rows" : "the drafter's 9-16 rows (mt16_)";
     plan_gemv_mt(w, acc, p.mt);
+    plan_gemv_x(w, Mp, acc, p.mt);
   } else if (h8_takes(w, Mp)) {
     p.route = gemm::Route::H8, p.why = "h8_takes";
   } else {
@@ -268,6 +269,11 @@ static std::string plan_params_text(const gemm::Plan& p) {
                p.gemv.pair64 ? " pair64" : "", p.gemv.gdn_conv ? " gdn-conv epilogue" : "");
       return b;
     case gemm::Route::GemvMt:
+      if (p.mt.lanes) {
+        snprintf(b, sizeof b, "gemv_q8x lanes %d rows %d split-K %d%s", p.mt.lanes, p.mt.rows, p.mt.split,
+                 p.mt.grf256 ? " grf256" : "");
+        return b;
+      }
       snprintf(b, sizeof b, "%s rows %d tb %d%s%s%s", p.mt.vk ? "gemv_mt_v" : "gemv_mt", p.mt.rows, p.mt.tb,
                p.mt.fused ? " Q2F" : "", p.mt.grf256 ? " grf256" : "", p.mt.pair64 ? " pair64" : "");
       return b;
@@ -337,6 +343,7 @@ void gemm_note_outside(const char* role, cl_kernel k) {
 std::set<std::string> gemm_outside_;
 
 #include "strategies/gemv.h"  // (the GEMV strategies: one token, 2-8 rows, gate + up; zero/gemm/strategies/)
+#include "strategies/gemv_x.h"  // (the drafter's Q8_0 products over 9-16 rows on XMX: gemv_q8x)
 #include "strategies/tile.h"  // (the W8 tile strategy of prompt chunks)
 #include "strategies/f32.h"  // (the f32 / BF16 strategy: f32_small)
 #include "strategies/f16.h"  // (the f16 strategy: the encoders' products, f16_encoder)

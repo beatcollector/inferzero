@@ -3034,13 +3034,24 @@ __kernel void gemv_mt_v(__global const uchar* raw, int N, int K, __global const 
 // Matrix x few-tokens product on the padded raw rows (TB tokens share every weight read): used for small
 // batches such as speculative-decoding verification. Same structure as gemv; activations of token t are row t
 // (stride M) of the int8 layout. C[t * ldc + c_off + n] (+)= ... grid (ceil(N/GROWS)*16 rounded to 256), local 256.
+// (-DG3: three matrices of N rows in one launch, as gemv's: rows [N, 2N) of the grid the second, [2N, 3N) the third)
 #ifndef TB
 #define TB 2
+#endif
+#ifdef G3
+#if defined(Q2F) || defined(MT_SPLIT)
+#error "G3: the plain many-row GEMV only"
+#endif
+#define MT_G3_ARG GU2_ARG
+#define MT_G3_SWITCH(r0) GU2_SWITCH(r0)
+#else
+#define MT_G3_ARG
+#define MT_G3_SWITCH(r0)
 #endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const uint* tabs, __global const char* aq,
                       __global const float* asc, __global const ushort* absum, int M, int T, __global float* C,
-                      int ldc, int c_off, int accumulate MT_SPLIT_ARG) {
+                      int ldc, int c_off, int accumulate MT_SPLIT_ARG MT_G3_ARG) {
   // Token-outer form (as gemv_mt_v): the GROWS rows are staged and decoded first, then each token's activations
   // are loaded once for all rows, half a block ahead of their use, without per-token branches (tokens t >= T
   // read token T - 1, results not stored; lanes past the last superblock read a valid block and get a zero scale).
@@ -3088,7 +3099,9 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
   const uint* aux = tabs;
 #endif
   barrier(CLK_LOCAL_MEM_FENCE);
-  const int lane = get_sub_group_local_id(), r0 = (get_global_id(0) / 16) * GROWS;
+  const int lane = get_sub_group_local_id();
+  int r0 = (get_global_id(0) / 16) * GROWS;
+  MT_G3_SWITCH(r0)
   const int nsb = K / 256, K4 = K / 4;
   float acc[GROWS][TB];
 #pragma unroll
@@ -3253,6 +3266,8 @@ __kernel void gemv_mt(__global const uchar* raw, int N, int K, __global const ui
 #undef MT_TOK
 #endif
 }
+#undef MT_G3_ARG
+#undef MT_G3_SWITCH
 #undef MT_SPLIT_ARG
 #undef MT_SPLIT_USE
 

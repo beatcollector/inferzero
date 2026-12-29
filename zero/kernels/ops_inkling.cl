@@ -502,6 +502,58 @@ __kernel void ink_ctrl_fused3(__global float* x0, __global float* x1, __global f
   else if (c == 1) ink_cf_one(i, x1, Wf1, Wg1, lo1, m, E, mstride, E, K);
   else ink_cf_one(i, x2, Wf2, Wg2, lo2, m, 2 * E, mstride, E, K);
 }
+// The same for a check pass's 2-8 rows (ARC_INK_CTRL3_ROWS, 2026-12-29): a sub-group takes 16 outputs of one input,
+// one a lane, and all T rows, so each weight is read once for the rows, not once a row. Each output's two sums over
+// k run in ink_cf_one's order: the same values. -DCT=2 / 4 / 8: the rows built for (from T on: row T - 1 again, not
+// stored).
+// E and K multiples of 16. x 16-byte aligned (its block writes). grid (3 E, rounded up), local a multiple of 16
+#ifndef CT
+#define CT 8
+#endif
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void ink_ctrl_fused3_rows(__global float* x0, __global float* x1, __global float* x2,
+                                   __global const float* Wf0, __global const float* Wg0, __global const float* Wf1,
+                                   __global const float* Wg1, __global const float* Wf2, __global const float* Wg2,
+                                   __global const float* lo0, __global const float* lo1, __global const float* lo2,
+                                   __global const float* m, int mstride, int E, int K, int T) {
+  const int u = get_global_id(0) / 16, nu = E / 16, c = u / nu, e0 = (u % nu) * 16;
+  if (u >= 3 * nu) return;
+  __global float* x = c == 0 ? x0 : c == 1 ? x1 : x2;
+  __global const float* lo = c == 0 ? lo0 : c == 1 ? lo1 : lo2;
+  const size_t we = (size_t)(e0 + get_sub_group_local_id()) * K;
+  __global const float* wf = (c == 0 ? Wf0 : c == 1 ? Wf1 : Wf2) + we;
+  __global const float* wg = (c == 0 ? Wg0 : c == 1 ? Wg1 : Wg2) + we;
+  float f[CT], g[CT];
+#pragma unroll
+  for (int t = 0; t < CT; ++t) f[t] = g[t] = 0.0f;
+  for (int k = 0; k < K; k += 16) {
+    float l[CT];
+#pragma unroll
+    for (int t = 0; t < CT; ++t)
+      l[t] = as_float(intel_sub_group_block_read((__global const uint*)(lo + (size_t)min(t, T - 1) * K + k)));
+#pragma unroll
+    for (int h = 0; h < 16; h += 8) {
+      const float8 fv = vload8(0, wf + k + h), gv = vload8(0, wg + k + h);
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+#pragma unroll
+        for (int t = 0; t < CT; ++t) {
+          const float xv = sub_group_broadcast(l[t], h + j);
+          f[t] += fv[j] * xv;
+          g[t] += gv[j] * xv;
+        }
+    }
+  }
+#pragma unroll
+  for (int t = 0; t < CT; ++t)
+    if (t < T) {
+      __global uint* xp = (__global uint*)(x + (size_t)t * E + e0);
+      const float v = as_float(intel_sub_group_block_read(xp));
+      __global const uint* mp = (__global const uint*)(m + (size_t)t * mstride + c * E + e0);
+      const float mv = as_float(intel_sub_group_block_read(mp));
+      intel_sub_group_block_write(xp, as_uint(v - tanh(f[t]) * v + tanh(g[t]) * mv));
+    }
+}
 // (2026-11-29, prompt chunks: the laptop's 125H spent 12.8 % of Inkling's 512-token prompt in ink_ctrl_fused, 10.2 ms a
 // launch, each output reading its 2 x 64 weights and its row's 64 lo values from global memory; oneDNN does the same
 // 512 x 64 x 2,304 product in 0.06 ms) ink_ctrl_fused as a tiled product: a work-group of 16 rows x 16 outputs, the

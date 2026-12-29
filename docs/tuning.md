@@ -1324,6 +1324,10 @@ user's log could not show whether it ran).
 | `ARC_TEST_DRIVER=x.y.z.w` | the driver-version warning checked as if the driver were that one (a test of the warning) |
 | `ARC_HW_THREADS=N` | a developer-only setting on any GPU: `zrt::hw_threads()` reports N GPU threads (EUs x threads per EU), e.g. 1,024 for an A380 on an A750, to the defaults and launch grids that depend on it. It changes no EU, clock, memory or work the GPU runs, so its times are not another card's. Unset, or not a positive integer (a warning line): the GPU's own count. One line says the override |
 | `ARC_DS_LM=n` | DeepSeek-V4.1: the layer-major segment's length (0: the default) |
+| `ARC_GEMV_X=1` | the DFlash2 drafter's Q8_0 products over 9-16 rows on XMX (`gemv_x.cl gemv_q8x`): the weights read as the file has them, 8 or 16 rows a sub-group for one read of the activations, where `gemv_mt` reads them for each row. Checked against `gemv_mt` at its first use. Another sum order: the drafts only, the text is unchanged. Off until an A770 and a B580 have timed it; `=2` / `=3` emulated at 16 / 8 lanes, tests |
+| `ARC_GEMV_X_TILE=RGxKS` | its groups of 8 rows a sub-group (1, 2) and the sub-groups that share a tile's superblocks (1, 2, 4, 8): unset 1x4 on 8 lanes, 2x4 on 16. On 8 lanes 2 takes 256 registers (128 spill) |
+| `ARC_DFL_FUSE=1` | the DFlash2 drafter's output conv and its add in one launch, 2 launches a layer fewer; the same values. Off until measured |
+| `ARC_INK_CTRL3_ROWS=1/3` | Inkling 2: a check pass's 2-8 rows run the three controllers of a layer in shared launches, as one token does: 1 the norms and the gates (4 launches a layer pass fewer), 3 the `ctrl_down` products too (2 more). The same values. Off until measured |
 | `ARC_HCF_NB=1/2/4` | Flash Next's f32 HC GEMM: output columns a work-item; bit-identical at any value |
 | `ARC_XSPLIT_TAB=0/1/2` | MoE: the split-layer expert table's host wait (1, the default on every GPU since 2026-11-21; 2 only that wait; 0 as before) |
 | `ARC_XLIST_SYNC=1` | MoE: the expert hit / miss lists, and the split layer's expert table (since 2026-12-03), written with a blocking write (a test) |
