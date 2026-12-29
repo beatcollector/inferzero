@@ -96,8 +96,14 @@ That property is what every speed change is held to:
 
   - The first token of the prose prompt, UD-IQ4_XS: 8.3 -> 5.0 s Balanced, 5.0 -> 3.1 s Fast.
   - The logs: every XMX form of the prompt is on, with no refused check. A token reads its weights at 60-76 % of the
-    measured 106-108 GB/s. `decode_w8_one` (the experts' decode in one scale) spills about 3 KB there at 256 registers;
-    its time is not known yet.
+    measured 106-108 GB/s. `decode_w8_one` (the experts' decode in one scale) spills about 3 KB there at 256 registers,
+    for Q4_K, as on a B580.
+  - The kernels, Fast, UD-IQ4_XS, from CloudLand12's two profiles
+    ([#128](https://github.com/rizagp/inferzero/issues/128#issuecomment-8177065286)). A 4K prompt, 3,145 ms of GPU time:
+    the experts 1,010 ms (products 640, their decode 370, of it Q4_K's 137), the mixers' `hc_cnorm` 297 (at 92 % of the
+    memory's speed), `hc_down` 250, `hc_upmix` 241, `gdn_recur` 183. A token, 34.0 ms: its bytes alone take 26.0 at
+    108 GB/s. Above that: the mixers `hc_down1` 1.1 ms (63 % of the memory's speed) and `hc_up1` 0.7 (74 %), the experts
+    1.3 (77-82 %), `gemm_qkvz` 0.6, `lm_head` 0.5; the small kernels without counted bytes take 1.4 together.
 - **A kernel compiled without the other kernels of its files (2026-12-29, `ARC_KERNEL_TRIM`, on for every GPU kind).** A
   program was a whole file with the parts in front of it, up to 170 kernels of which one is used, and the compiler made
   machine code for all of them. `src/kernel_trim.h` takes the others out of the source; one that does not build that way
