@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, the prompt's mixer norm in one loop on a B70 too, bit for bit** (`ARC_HC_CNORM_ILP=1`;
+  `zero/gemm/kind_defaults.h` defaults_for; measured by hibagus, #122). Before: the default on the B-series but not on
+  the B70, where nobody had timed it. After: on every B-series card. Arc Pro B70, Linux, driver 26.40.40196.8, release
+  2026.12.28.01, Qwen4 35B UD-IQ4_XS, 4,096 tokens, then 128 generated, off / on / on / off, four runs each for the
+  speeds and two more with `--prof`:
+
+  | Mode | Prompt off | Prompt on | `hc_cnorm` off | on | Generation |
+  |---|---|---|---|---|---|
+  | Fast | 4,810 tok/s | 4,832 (+0.5 %) | 60.7 ms | 57.4 ms | 117.8 both |
+  | Balanced | 2,318 tok/s | 2,322 (+0.2 %) | 61.0 ms | 57.4 ms | 89.0 both |
+
+  The `--dump-logits` files are the same byte for byte, off and on, in both modes. No memory is taken.
 - **2026-12-30, the size of a server call of the layer split's prompt pipeline, opt-in** (`ARC_PP_PIPE_SEG=n`,
   catduckgnaf, #355, #341). With `ARC_PP_PIPE=1` and several slots a prompt goes in calls of 8 chunks, as before; the
   switch sets 2 to 64. A partial expert cache keeps its calls of 2. A Pro B60 and four Pro B50s, Linux, NemoChonk
