@@ -728,7 +728,7 @@
     return t == 2 ? " -DTP=8" : t == 3 ? " -DTP=8 -DDBG_NOBCAST" : " -DXMX -DTP=8";
   }
   // The 140T preset's XMX form (gemm_x8.cl, 32 tokens, 2 column groups): its register file per layout, 1 = 128, 0 =
-  // 256. 128 only for H8R (111), the layout its 2026-11-08 sweep measured at 128 (docs/xe2-tuning.md: the other
+  // 256. 128 only for H8R (111), the layout its 2026-11-08 sweep measured at 128 (docs/tuning.md: the other
   // layouts spilled there at 32 tokens). ocloc 26.40 arl-h / dg2-g10, 2026-12-09, scratch messages at 128 / 256: 111
   // 0 / 0; 110 297 / 0; 100-103 133-677 / 0, with or without -DACT32, the same or fewer instructions at 256 (a 140T's
   // driver 26.44 printed the same forms spilling 1,568-9,984 bytes a thread: tof06, #127). Bit for bit either way

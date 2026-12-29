@@ -4,7 +4,7 @@
 //
 // Work-group sizes: every kernel here with local memory takes an explicit local size, INK_LS work-items (a power of
 // two, at most 256; ink_attn: exactly INK_D), and every barrier is reached by all work-items in the same control flow
-// (loop counts uniform across the group; AGENTS.md, docs/lessons-intel-arc-igpu.md 2026-11-23). The element-wise
+// (loop counts uniform across the group; AGENTS.md, docs/tuning.md section 14). The element-wise
 // kernels (ink_ctrl_apply, ink_conv, ink_conv_state, ink_kv_store) take any size.
 
 #ifndef INK_LS
@@ -1167,8 +1167,8 @@ __kernel void ink_attn_pt(__global const float* q, __global const float* r, __gl
 // not bit for bit.
 // Registers, 128 GRF (the user: "I want it to fit GRF 128"): per lane q 8, acc 8, the K and V words 8 + 8, m and z:
 // ~34 live floats, ~68 registers on Xe-HPG's 32-byte ones (a SIMD16 float is 2), ~34 on Xe2's; nothing private
-// indexed at run time. Local: the bias, IAD_G x 1,025 floats (12.3 KB for 3 heads). Run and KL-checked on the laptop's
-// 125H, 2026-12-01 (engine_inkling.h ink_attn_dec_env)
+// indexed at run time. Local: the bias, IAD_G x tn floats (sized at the launch, below). Run and KL-checked on the
+// laptop's 125H, 2026-12-01 (engine_inkling.h ink_attn_dec_env)
 #if INK_D == 128
 #ifndef IAD_G
 #define IAD_G 3  // (query heads a KV head: H / HKV, -DIAD_G from engine_inkling.h; Inkling 2 Mini's 24 / 8)
@@ -1186,12 +1186,14 @@ __kernel void ink_attn_pt(__global const float* q, __global const float* r, __gl
 // part[((t H + h) nch + c) (INK_D + 2) + ...]: chunk c's m, z, then acc[INK_D] (unnormalized), for its keys lo + c ck ..
 // min(pos, lo + (c + 1) ck - 1); an empty chunk m -inf, z 0.
 // grid (IAD_SG IAD_G nch, T HKV), local (IAD_SG IAD_G, 1): sub-group g the KV head's query head g
+// ltab: the bias at this chunk's distances, from d_lo, tn = min(ck, ext) a head (a chunk's keys have no more): up to
+// 4,096 keys 768 bytes a work-group. Before 2026-12-29 a fixed 1,025 a head, 12.3 KB, which can limit how
+// many work-groups run at once
 __attribute__((intel_reqd_sub_group_size(IAD_SG)))
 __kernel void ink_attn_dec(__global const float* q, __global const float* r, __global const float* sink,
                            __global const half* kc, __global const half* vc, __global const float* bias, int ext,
                            int NREL, int H, int HKV, int pos0, int window, int cap, int ck, int nch,
-                           __global float* part) {
-  __local float ltab[IAD_G][INK_EXT + 1];  // (the bias at this chunk's distances, from d_lo: at most ext of them)
+                           __global float* part, __local float* ltab, int tn) {
   const int c = get_group_id(0), tk = get_group_id(1), t = tk / HKV, kvh = tk % HKV;
   const int g = get_sub_group_id(), lane = get_sub_group_local_id(), lid = get_local_id(0), nl = get_local_size(0);
   const int h = kvh * IAD_G + g;
@@ -1204,7 +1206,7 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
     __global const float* rr = r + ((size_t)t * H + kvh * IAD_G + gg) * NREL;
     float b = 0.0f;
     for (int j = 0; j < NREL; ++j) b += bias[(size_t)e * NREL + j] * rr[j];
-    ltab[gg][e - d_lo] = b;
+    ltab[gg * tn + e - d_lo] = b;
   }
   barrier(CLK_LOCAL_MEM_FENCE);
   const float inv = rsqrt((float)INK_D), sk = sink[(size_t)t * H + h];
@@ -1227,7 +1229,7 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
     pd += qv[2] * kv.s2;                                                                              \
     pd += qv[3] * kv.s3;                                                                              \
     const int dist = pos - (u);                                                                       \
-    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g * tn + dist - d_lo] : 0.0f) - sk; \
     const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
     z = z * corr + e;                                                                                 \
     acc[0] = acc[0] * corr + e * vv.s0;                                                               \
@@ -1260,7 +1262,7 @@ __kernel void ink_attn_dec(__global const float* q, __global const float* r, __g
     pd += qv[7] * kv.s7;                                                                              \
     const int dist = pos - (u);                                                                       \
     /* (ink_attn's table: bias[dist] . r - sink inside ext, - sink past it) */                        \
-    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g][dist - d_lo] : 0.0f) - sk; \
+    const float s = sub_group_reduce_add(pd) * inv + (dist < ext ? ltab[g * tn + dist - d_lo] : 0.0f) - sk; \
     const float mn = fmax(m, s), corr = exp(m - mn), e = exp(s - mn);                                 \
     z = z * corr + e;                                                                                 \
     acc[0] = acc[0] * corr + e * vv.s0;                                                               \

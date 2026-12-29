@@ -1118,7 +1118,8 @@
           const int ch = dg.add(dg_drafted, std::chrono::duration<double, std::milli>(dg_t1 - dg_t0).count(), gen.size() - dg_g0);
           if (ch == 1)
             LOG_INF("[%s] slot %d: drafting off (%.1f ms a token drafted, %.1f plain); tried again in %d steps "
-                    "(ARC_MTP_AUTO=0: always drafts)\n", id.c_str(), my_slot, dg.d_per(), dg.p_per(), dg.plain_left);
+                    "(set ARC_MTP_AUTO=0 to always draft)\n",
+                    id.c_str(), my_slot, dg.d_per(), dg.p_per(), dg.plain_left);
           if (ch == 2) LOG_INF("[%s] slot %d: drafting on again (%.1f ms a token plain)\n", id.c_str(), my_slot, dg.p_per());
         }
         dg_have = false;

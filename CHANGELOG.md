@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **`ARC_PP_PIPE=1` (opt-in, layer split) also speeds up long prompts of MoE models whose experts do not all fit on the
+  cards** (lact-lab, #340). Two A770s, 16K to 24K tokens: Flash Next 223 -> 273 and 238 -> 300 tokens/s, Qwen4 with a
+  4 GB expert cache 1,107 -> 1,312 and 1,096 -> 1,377; a B580 with an A770, Qwen4, 16K: 1,640 -> 1,820. The same
+  answers. A prompt that is stopped takes longer to end than without the switch.
+- **Inkling 2 Mini generates 12 % faster on a Core Ultra 5 245K's iGPU, and up to 0.7 % faster on the A-series and the
+  B-series.** Its attention for one token reserves only the shared local memory it uses. After 2,048 tokens: the 245K
+  11.6 -> 13.0 tokens/s, a B580 46.3 -> 46.6, an A770 39.8 -> 39.9. The answers are the same. Every GPU uses it.
+- **Fixed: a wrong "DIFFERS ... (please report)" line at the first prompt of Flash Next on the A-series.** The mixers'
+  one-launch down projection was tried there and always refused, as its last bits differ on rows that wide. It is no
+  longer tried. Speed and answers are as before: the two launches ran either way.
+- **MoE models: a part of the expert cache that lands in system memory is given back at load** (discrete cards). On a
+  nearly full card the driver can place a piece of the cache in the PC's memory without saying so: 1.00 of 16.85 GiB on a
+  Pro B60 with NemoChonk (#283). Its experts were then read over PCIe at every use, and the load only warned. Where the
+  cache's size is automatic, the load now frees such pieces and goes on with the smaller cache, and says so. A size
+  given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
 - **Three or more conversations at once answer faster with a drafter loaded** (`--slots`). They now share one plain pass
   instead of drafting in turns; one or two conversations draft as before. Four chats together, Qwen3.5 4B with MTP on a
   Core Ultra 5 125H: code 39 -> 55 tokens/s, prose 29 -> 55. Each answer is the same as when its conversation runs alone.
@@ -38,6 +53,8 @@
   same. Precise and the Arc 140T and 130T use it too, without a timing there yet.
 - **The first start after an update is shorter**, by up to 15 seconds on a Core Ultra 125H laptop. The small kernels that
   pick the next token no longer compile the engine's whole set of general kernels with them. The answers do not change.
+- **One tuning page.** `docs/tuning.md` holds the defaults per GPU, every switch, how to measure a GPU and what we learned.
+  It replaces four pages: the lessons, the Xe2 tuning notes, the speed log and the review.
 
 ## 2026-12-28: released as 2026.12.28.01
 
@@ -234,7 +251,7 @@
   9B, whose automatic context on 16 GB with drafting goes from 94,208 to 81,920 tokens (`ARC_MTP_VOCAB=0` turns it
   off). Without drafting, Qwen4 UD-IQ2_XXS takes 1.2 GiB less there and its automatic context goes from 36,864 to
   61,440. Each switch, and the value that turns it off:
-  [docs/xe2-tuning.md](docs/xe2-tuning.md#the-igpus-with-xmx-take-the-cards-forms-2026-12-26). In every mode Qwen4's
+  [docs/xe2-tuning.md](docs/tuning.md). In every mode Qwen4's
   text can differ from the last release's: its experts and larger products take the forms whose KL was measured on the
   cards.
 - **Qwen4's faster prompts on every Alchemist card, not on the A770 alone.** In the default and precise modes the A750,
@@ -11158,7 +11175,7 @@ b3da0bf by default; f16 fallback equal to f32; the server's wait fault, OOM fall
 - `serverz --act256` (as in `runz`): one activation scale per 256 values; less accurate (35B: KL 0.009-0.026 against
   the default), a switch to measure, not a default.
 - `bench\gemm_sweep.ps1` sweeps `GRF`, `CG` and `ACT` too; new `bench\decode_try.ps1` (generation plain, MTP,
-  DFlash2, GEMV switches); what to run on a B-series card: [docs/xe2-tuning.md](docs/xe2-tuning.md).
+  DFlash2, GEMV switches); what to run on a B-series card: [docs/xe2-tuning.md](docs/tuning.md).
 
 ## 2026-11-01 (evening): XMX check at 32 tokens per sub-group
 

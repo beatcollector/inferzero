@@ -36,7 +36,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Output:** the same, bit for bit.
 - **Measured:** an Alchemist card under Linux, the 4B's 128-token prompt 1,161 -> 2,030 tok/s (skipzx-lab, PR #61).
 - **Note:** needs room for the weights twice.
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), experimental.
+- **More:** [docs/tuning.md](tuning.md), experimental.
 
 ## Exact prompts on Lunar Lake / Panther Lake (`ARC_H8_MIN=100000`)
 
@@ -46,7 +46,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Cost:** 256-1,023-token prompts 1.4-1.8x slower.
 - **Output:** slightly different, checked against f32 (KL).
 - **Measured:** the 27B's top token 473 against 470 of 480 against f32 (the laptop, the B390 / 140V path).
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), stable.
+- **More:** [docs/tuning.md](tuning.md), stable.
 
 ## More precise prompt reading (`ARC_H8_Q2=1`)
 
@@ -57,7 +57,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Output:** slightly different, checked against f32 (KL).
 - **Measured:** the laptop (no XMX), the 27B on 480 tokens against f32: KL 0.00112 -> 0.00061 (plain 0.00056), top token 467 -> 474 of 480; its 4K prompt 117 -> 62 tok/s.
 - **In the model list:** as a variant of the models it fits, `-precise-prompt`.
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), experimental.
+- **More:** [docs/tuning.md](tuning.md), experimental.
 
 ## Resident weights (`--budget <GiB>`)
 
@@ -124,7 +124,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Cost:** none.
 - **Output:** the same, bit for bit.
 - **Measured:** an A750 on Linux (i915): the 4B 46.0 -> 66.6 tok/s, with MTP 68.4 -> 88.5 (hakangit, #72); an A770 on Linux (xe): no change (skipzx-lab, #45); two A770s on Windows 12.7 -> 21.6; a 125H on Linux (i915, in a VM): Qwen3.6 35B 10.7 -> 20.7 tok/s (pyjabox, #129).
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), stable.
+- **More:** [docs/tuning.md](tuning.md), stable.
 
 ## Gate and up in one launch (`ARC_GEMV_GU=1`)
 
@@ -134,7 +134,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Cost:** none.
 - **Output:** the same, bit for bit.
 - **Measured:** an A750: the 4B's generation +4.6 % alone, +2.5 % on top of ARC_BATCH (hakangit, #72).
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), experimental.
+- **More:** [docs/tuning.md](tuning.md), experimental.
 
 ## Multi-GPU by layers (`--split layer`)
 
@@ -179,7 +179,7 @@ On Windows: `zero-server start -Opt <id>` turns one on (kept for later starts), 
 - **Cost:** long prompts 2-5 % slower.
 - **Output:** slightly different, checked against f32 (KL).
 - **Measured:** a Core Ultra 5 125H, 4K prompt: the 4B 852-896 -> 841-867 tok/s, KL against f32 0.0017 -> 0.0122 (one markdown position flipped); the 9B 462-476 -> 455-461, under 1K tokens 16-29 % faster, KL 0.00168 -> 0.00109. jac2424's Arrow Lake-S (#97): H8 on 4K +3.9 %, 512 +4.1 %.
-- **More:** [docs/xe2-tuning.md](xe2-tuning.md), stable.
+- **More:** [docs/tuning.md](tuning.md), stable.
 
 ## Expert file through the OS file cache (`ARC_XBUF=1`)
 

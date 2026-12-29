@@ -2,8 +2,8 @@
 
 Every change that moves speed, memory or accuracy gets a row here with the numbers before and after, measured the
 same way, and the check that the answers did not change. Newest first. The long story is in
-[review.md](review.md) and [speed-progress.md](speed-progress.md); what each finding taught is in
-[lessons-intel-arc-igpu.md](lessons-intel-arc-igpu.md).
+[review.md](tuning.md) and [speed-progress.md](tuning.md); what each finding taught is in
+[lessons-intel-arc-igpu.md](tuning.md).
 
 **Test machine:** Intel Core Ultra 5 125H (Arc iGPU, 7 Xe-cores / 112 EUs, no XMX), 32 GB LPDDR5x-6400, Kingston
 NVMe SSD (3.5-4.3 GB/s for 1-4 MB reads), Windows 11, nothing else on the GPU. Pauses between runs (the laptop
@@ -81,6 +81,68 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-29, the layer split's prompt pipeline with experts not all on the cards** (`ARC_PP_PIPE=1`, opt-in; lact-lab,
+  #340, #319). Before: a stage without room for all of its experts read the prompt serially. After: the stages hand over
+  whole layer-major segments (8,192 tokens on Flash Next and Qwen4, 16,384 on Tiel-Coder), so no expert is read more
+  often than before; a prompt of one segment or less stays serial. The same logits bit for bit in every case, on both
+  machines. Two A770s (PCIe 4.0 x16 and 3.0 x4), Windows 11, driver 32.0.101.9261, real text, off / on / on / off, tok/s:
+
+  | Model | Prompt | Off | On | |
+  |---|---|---|---|---|
+  | Flash Next (51 GB) | 8,202 | 221.5 | 237.2 | +7.1 % |
+  | | 16,384 | 223.3 | 272.8 | +22.2 % |
+  | | 24,576 | 237.7 | 300.3 | +26.4 % |
+  | the same, experts from the SSD (`ARC_XRAM_GB=0 ARC_XBUF=0`) | 16,384 | 254.5 | 292.3 | +14.8 % |
+  | Qwen4, `ARC_XCACHE_GB=4` | 8,202 | 973.5 | 1,029.6 | +5.8 % |
+  | | 16,384 | 1,107.2 | 1,312.4 | +18.5 % |
+  | | 24,576 | 1,096.4 | 1,377.2 | +25.6 % |
+  | the same, experts from the SSD | 16,384 | 1,096.7 | 1,323.9 | +20.7 % |
+  | Tiel-Coder 35B-A3B, `ARC_XCACHE_GB=4` | 32,768 | 1,851.8 | 2,164.4 | +16.9 % |
+  | the same, experts from the SSD | 32,768 | 1,916.8 | 2,338.1 | +22.0 % |
+
+  Our B580 with an A770, Linux, Qwen4 UD-IQ4_XS, `ARC_XCACHE_GB=4`, 16,384 tokens, off / off / on / on / off, warm
+  runs: 1,635-1,647 off, 1,774-1,855 on (+11 %).
+
+  - Memory: 640 MiB of host RAM for the pipeline's buffers with Flash Next, 512 MiB with Qwen4 (`serverz` after a 20K
+    prompt of Flash Next: 49.10 -> 49.77 GiB). No VRAM.
+  - The cost is waiting. With several slots a call holds two segments at most: a short request that came 10 s into a
+    20K prompt of Flash Next had its first token after 54.0 s, not 32.2 (the long prompt took 91.1 s, not 104.7).
+    After a client left 4 s into a long Qwen4 prompt on our cards, the next answer came after 5.5-5.6 s, not 1.3-1.5:
+    the segments begun run to their end.
+  - Not measured: three or more cards, two B-series cards.
+- **2026-12-29, Inkling 2: the one-token attention's local memory sized for its keys** (`ink_attn_dec`,
+  `zero/kernels/ops_inkling.cl`; every GPU, no switch). Before: the bias table took 1,025 distances a head, 12.3 KB a
+  work-group, whatever the context. After: the distances one chunk of keys has, 768 bytes up to 4,096 keys, so more
+  work-groups fit side by side. The same sums: equal logits on both cards after 2,048 and 16,384 tokens and with DSpark
+  after 2,048, on the 245K's iGPU after 2,048. Linux, Inkling 2 Mini UD-IQ4_XS, 128 tokens, in turns, tok/s, the mean of
+  four runs each on the cards and of three on the 245K:
+
+  | GPU | After tokens | Before | After | |
+  |---|---|---|---|---|
+  | A770 | 2,048 | 39.78 | 39.94 | +0.4 % |
+  | A770 | 4,096 | 35.70 | 35.80 | +0.3 % |
+  | A770 | 16,384 | 34.39 | 34.43 | +0.1 % |
+  | B580 | 2,048 | 46.29 | 46.57 | +0.6 % |
+  | B580 | 4,096 | 34.39 | 34.53 | +0.4 % |
+  | B580 | 16,384 | 35.74 | 35.98 | +0.7 % |
+  | 245K's iGPU | 2,048 | 11.57 | 13.01 | +12.4 % |
+
+  The 245K's median step went from 86.4 to 76.8 ms. Other iGPUs, with XMX or without: not timed.
+
+  Tried and left out: the whole groups of keys in a loop of their own, without the tail's tests. Slower everywhere: A770
+  38.41 / 34.60 / 33.56, B580 45.06 / 33.66 / 34.39.
+- **2026-12-28, an automatic expert cache gives back what the driver placed in system memory** (`zero/xcache.h`
+  `drop_piece`, `xcache_placement_check`; `ARC_XPLACE=0`: not checked). NemoChonk on two Pro B60s had 1.00 of its 16.85
+  GiB of cached experts there (#283): every use of them went over PCIe, and a warning was all that happened. Now such a
+  piece is read a second time, and if it is still slow it is freed; its experts come from the RAM tier as other misses
+  do. Checked at load, before and after the cache is filled. A size set by hand is kept, with the warning.
+  - No speed measured: no piece was ever slow by itself on the box's B580 and A770. `ARC_XPLACE_SLOW_TEST=N` takes
+    piece N for a slow one, a real gigabyte of the card's own memory, so the cost of a smaller cache is all it shows.
+  - The logits of a text of 6,000 characters and 16 tokens equal the untouched cache's in 18 of 18 cases, Linux: Qwen4
+    UD-IQ2_XXS and UD-IQ4_XS and Qwen3.6 35B UD-IQ4_XS on the A770, Qwen4 UD-IQ4_XS on the B580, each with piece 0, 2 and
+    none taken for slow (`ARC_XCHECK=1`) and with 5 GiB by hand; two simulated GPUs, and a layer split over both cards.
+    With a piece taken for slow, both checks gave one back, 2 GiB in all. Where every expert was cached (Qwen4
+    UD-IQ2_XXS, 9.38 GiB), the layers wait for their experts again after it: 680 waits in 16 tokens, before none.
 - **2026-12-27, three or more chats with a drafter loaded: one plain pass for all** (`kDraftChats`, tools/server.cpp;
   `Engine::forward_batch` with a drafter loaded, on Qwen4 and Flash Next too, with the float attention, and with weights
   the CPU computes; after catduckgnaf's PRs #324 and #268). Before, chats that draft shared passes of two (8 rows) or
@@ -176,6 +238,10 @@ That property is what every speed change is held to:
   `--gpus 2 --split layer --ctx 32768`, all experts on the cards, 16,384 tokens of real text, off / on / on / off, the
   two warm runs of each: 1,522 and 1,515 tok/s off, 2,374 and 2,365 on (+56 %). The first B-series cards measured, and
   the first run on Linux with two equal cards; two A770s gained as much on Windows.
+  - Two A770s on Linux (zchef2k, #125; the same release, `--tensor-split 19,21`): Qwen4 UD-Q4_K_M in Fast, 16,384 tokens
+    of real text, all experts on the cards, off / on / on / off, the two warm runs of each: 2,909-2,928 tok/s off,
+    4,246-4,256 on (+45 %); generation the same (58.2-59.2). In the server, prompts of 13.5K / 26.9K / 44.6K / 58.6K
+    tokens: 2,581 / 2,678 / 2,528 / 2,397 off, 3,682 / 4,243 / 3,932 / 3,888 on, the answers right.
 - **2026-12-28, one token's Q8_0 and IQ4_NL products with their weights read straight into registers, bit for bit**
   (`ARC_GV_REGS`, `GpuDefaults::gv_regs`; the default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX;
   `zero/gemm/strategies/gemv.h`). They ran `gemv`, which copies each step's weights into local memory between two
@@ -200,6 +266,12 @@ That property is what every speed change is held to:
     else.
   - The logits of a prompt and 16 tokens are the same with it on and off: Qwen3.5 4B, the 35B and Nemotron on all three
     GPUs, Qwen4 in its three modes on both cards, Glimmer and Qwen4 with its drafter on the A770.
+  - Inkling 2 Mini UD-IQ4_XS, measured on 2026-12-28 (Linux, off, on, `=2`, `=2`, on, off, twice a card, the mean in
+    tok/s; the logits the same): A770 39.29, 39.58 with it on (+0.7 %) and 39.65 with `=2`; B580 39.30, 39.59 (+0.7 %)
+    and 39.64.
+  - NemoChonk UD-Q4_K_XL over a Pro B60 and four Pro B50s with its drafter (catduckgnaf, #283; one server start each,
+    two runs a reply, off and on, tok/s; the same texts): prose, mostly plain tokens, 52.7 and 52.8 -> 53.4 and 53.5
+    (+1 %); code 69.7 and 69.9 -> 69.6 and 70.1; a file returned with changes 92.1 and 92.1 -> 91.6 and 92.0.
   - A third form, Q8_0 in `gemv` without the window and a row ahead, was as fast on the A770 (63.74 against 63.83 at
     4 rows) and is not kept: the kernel alone was faster only on the 245K. `ARC_GEMV_TALL` (3 rows for tall Q8_0
     matrices, +3.1 % on the A770) has no matrix left and was not merged.
@@ -1122,7 +1194,7 @@ That property is what every speed change is held to:
 
 - **2026-12-26, the iGPUs with XMX take the cards' forms by default** (the Arc 140T / 130T Alchemist's, the Arc 140V /
   130V and the B390 / B370 the B-series'; `zero/gemm/kind_defaults.h`, the list in
-  [xe2-tuning.md](xe2-tuning.md#the-igpus-with-xmx-take-the-cards-forms-2026-12-26)). Set by architecture, **no speed
+  [xe2-tuning.md](tuning.md)). Set by architecture, **no speed
   measured on these laptops**. What an owner had timed slower with today's very kernel stays off (`fz=1` of `ARC_ATTN_PLAN`
   on the 140T, `ARC_GDN_AHEAD` on the B390).
   - Memory, `serverz --plan-for 16`, automatic context, main 3b6fa38e -> this change. "Weights" are the model and its
@@ -10562,9 +10634,9 @@ That property is what every speed change is held to:
 | 11-07 | **Arc 140T (Arrow Lake H, issue #5, measured by the owner), package 911b6fa:** `gemm_x8.cl` on real DPAS, then XMX turned off again on 8-lane GPUs (`ARC_XMX_FORCE=1` to take it). 27B IQ3_S, `--bench-pp 2048 --n 16 --prof`, two runs each | DP4a (`ARC_NO_XMX=1`): 178-182 tok/s, gate / up / down 2.25-2.30 s each | XMX (picked by the start-time speed check): 113-120 tok/s, gate / up / down 3.54-3.70 s; with H8 106-112. Now the default is DP4a again, as in the left column | logits of a short prompt bit-identical with and without XMX (`fc`), the same greedy text; generation 5.9-6.0 tok/s either way |
 | 11-07 | MoE expert GEMM (`moe_gemm`, gemm.cl MOE_TILES): work-groups of several sub-groups, `ARC_MOE_CG` (column groups of a tile) x `ARC_MOE_WY` (tiles), default 1 x 1 unchanged. Laptop, 35B-A3B UD-IQ4_XS, `--bench-pp 4096 --n 4 --prof`, best of 3 passes, two runs each | 1 x 1: 745 / 760 tok/s (gate / up 1,051 / 1,059 ms, down 531 / 518 ms) | 2 x 2: 765 / 766; 4 x 4: 766 / 720; 1 x 8: 751 / 756 (gate / up 1,134 ms); 2 x 8: 759 / 754. All within the laptop's noise: default kept, the B60 to measure (gemm_sweep rows MOECG / MOEWY) | logits bit-identical for all five shapes (~6,000-token prompt in 2048-token chunks, `--dump-logits`, SHA-256); the start-time XMX check also runs a 2 x 2 shape |
 | 11-07 | **Pro B60, commit 515f416 (measured by the owner):** the default with 2D loads and H8 per column and token. 27B, `--bench-pp 4096 --n 16 --prof`, three runs each | 2026-11-06: default 608 tok/s; per-256 H8 570; over 4 cards 1,232 (per-256 H8) | default **764**, H8 **918**; over 2 cards 1,097 (default); over 4 cards 1,501 (default), **1,570** (H8) | 2D loads: logits bit-identical on a short prompt (`fc`); H8: KL against the default path 0.00144, max 0.027, perplexity 6.6371 -> 6.6501 |
-| 11-07 | **H8 (opt-in): activations rotated from f32, no random signs** (Qwen models; `ARC_H8_INT=1`, `ARC_H8_D=1`; [xe2-tuning.md](xe2-tuning.md) section 8). Laptop iGPU, 27B, `--bench-pp 4096`, alternated with the default; KL against f32, 480 tokens | from int8 with signs: 121.2-122.5 tok/s; KL 27B 0.00141, 4B 0.00274 | **115.8-117.2 tok/s** (+285 MB), **KL 27B 0.00113, 4B 0.00195**; the default 138-142 tok/s, KL 0.00054, 0.00100 | the default path's logits bit-identical (4B, 27B); `ARC_TP_SIM` 2 / 4 shards: 27B greedy text as one GPU; not yet run on an XMX GPU |
-| 11-06 | **H8 (opt-in, `ARC_H8=1`): one scale per column and per token, the rotation in registers, random signs** (gemm.cl QTYPE 111, h8.cl `h8r_*`; [xe2-tuning.md](xe2-tuning.md) section 8). Laptop iGPU, 27B, `--bench-pp 4096 --n 16 --prof`, best of 3, alternated | H8 111.9 tok/s, rotations 6.64 s; KL against the default path 27B 0.00100, 4B 0.00403 (max 2.41) | **H8 121.2-122.5 tok/s**, rotations 4.3 s; KL 27B 0.00148, 4B 0.00243 (max 0.072). The default stays faster: 139.9-140.3 | the default path's logits bit-identical (4B, 27B); `ARC_TP_SIM` 2 / 4 shards work; not yet run on an XMX GPU |
-| 11-06 | **Pro B60: 2D block loads with a prefetch for the XMX prompt GEMM, on by default on discrete cards** (`gemm.cl -DX2D -DX2D_PF`; `ARC_GEMM_2D=0` off; [xe2-tuning.md](xe2-tuning.md) section 8). The owner's B60, 27B IQ3_S, `--bench-pp 4096 --n 16 --prof`, three runs each, switched by hand before the default changed | 607-609 tok/s | 752-753 with 2D; **762-764** with the prefetch (+25 %) | start-time check against DP4a bit for bit (random data) passes; **logits on a real model on a B60 not yet compared, and not yet run over several GPUs**; laptop iGPU (not on these kernels): 4B logits bit-identical |
+| 11-07 | **H8 (opt-in): activations rotated from f32, no random signs** (Qwen models; `ARC_H8_INT=1`, `ARC_H8_D=1`; [xe2-tuning.md](tuning.md) section 8). Laptop iGPU, 27B, `--bench-pp 4096`, alternated with the default; KL against f32, 480 tokens | from int8 with signs: 121.2-122.5 tok/s; KL 27B 0.00141, 4B 0.00274 | **115.8-117.2 tok/s** (+285 MB), **KL 27B 0.00113, 4B 0.00195**; the default 138-142 tok/s, KL 0.00054, 0.00100 | the default path's logits bit-identical (4B, 27B); `ARC_TP_SIM` 2 / 4 shards: 27B greedy text as one GPU; not yet run on an XMX GPU |
+| 11-06 | **H8 (opt-in, `ARC_H8=1`): one scale per column and per token, the rotation in registers, random signs** (gemm.cl QTYPE 111, h8.cl `h8r_*`; [xe2-tuning.md](tuning.md) section 8). Laptop iGPU, 27B, `--bench-pp 4096 --n 16 --prof`, best of 3, alternated | H8 111.9 tok/s, rotations 6.64 s; KL against the default path 27B 0.00100, 4B 0.00403 (max 2.41) | **H8 121.2-122.5 tok/s**, rotations 4.3 s; KL 27B 0.00148, 4B 0.00243 (max 0.072). The default stays faster: 139.9-140.3 | the default path's logits bit-identical (4B, 27B); `ARC_TP_SIM` 2 / 4 shards work; not yet run on an XMX GPU |
+| 11-06 | **Pro B60: 2D block loads with a prefetch for the XMX prompt GEMM, on by default on discrete cards** (`gemm.cl -DX2D -DX2D_PF`; `ARC_GEMM_2D=0` off; [xe2-tuning.md](tuning.md) section 8). The owner's B60, 27B IQ3_S, `--bench-pp 4096 --n 16 --prof`, three runs each, switched by hand before the default changed | 607-609 tok/s | 752-753 with 2D; **762-764** with the prefetch (+25 %) | start-time check against DP4a bit for bit (random data) passes; **logits on a real model on a B60 not yet compared, and not yet run over several GPUs**; laptop iGPU (not on these kernels): 4B logits bit-identical |
 | 11-04 | **Codebook GEMVs (IQ1 / IQ2 / IQ3_XXS) 4 rows per sub-group** where other types take 2 (one generated token; `Engine::gemv_v_rows`, `ARC_GV4=0` off). `runz --bench-pp 128 --n 64`, ms per generated token, 4 alternated runs | 27B 181.8 / 182.0 (best / median); 35B 46.4 / 46.5 | **27B 179.2 / 179.25** (-1.4 %, every run faster); 35B 46.5 / 46.5 (no such matrices); bench/gemv_bench 27B IQ2_XS gate 62.9 -> 69.1 GB/s | logits bit-identical (27B, 35B, Flash Next, 4B; MTP on 27B and 4B) |
 | 11-04 | **DeltaNet: two launches fewer per layer** (`gdn_conv -DCONV_UPD` stores the conv history for one token, `gdn_recur -DFUSE_GATES` computes the gates; not in verification passes; `ARC_GDN_FUSE=0` off). `runz --bench-pp 128 --n 64`, median ms per generated token, alternated runs | 4B 48.8 (4 runs), 27B 200.3 (3 runs); launches per 4B token 474 | 4B 48.7, 27B 198.0 (noise: the iGPU's time per token is the kernels', the gaps between launches hidden); 4B 426 launches a token | logits bit-identical (4B, 9B, 27B, 35B a short and a 2.5K-token prompt, Flash Next short, MTP on 4B and 27B, ARC_TP_SIM 2 / 4 shards on 4B and 27B) |
 | 11-03 | **Kernel arguments not set again when unchanged** (`clSetKernelArg`, zero/clrt.h; `ARC_ARG_CACHE=0` off). `ARC_LAUNCH_STATS=1 runz --bench-pp 128 --n 64`, host time per generated token, best of two | setting arguments 4B 0.82, 27B 1.02, 35B 0.67, E4B 0.79 ms | **0.65, 0.92, 0.65, 0.66 ms**; appending unchanged (2.3-2.8 ms 27B, noise); the GPU's time per token unchanged (the host's share is hidden behind it on the iGPU; it matters where the host waits, as between a split model's sums) | logits bit-identical |
@@ -10716,7 +10788,7 @@ That property is what every speed change is held to:
     nothing is saved. The 140T's DP4a chunks are in the same position.
   - Where it could pay: an XMX version (`gemm.cl -DXMX`, with H8's rotation), where DPAS runs on the matrix engine
     while the vector units decode. Not built; only a B-series card can measure it.
-- More in [lessons-intel-arc-igpu.md](lessons-intel-arc-igpu.md#5-tried-and-not-kept).
+- More in [lessons-intel-arc-igpu.md](tuning.md).
 
 ## Adding a row
 

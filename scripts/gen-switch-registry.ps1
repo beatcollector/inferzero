@@ -12,7 +12,7 @@
 #            tests, the failsafe); a switch no rule matches is **none** and fails -Check: add a rule
 #   steers   yes when it picks a GEMM, GEMV, expert or attention form (the shared layer's catalog takes those over)
 #   lists    where it is listed today: user (scripts/options.tsv), best (scripts/best-setups.tsv), sweep
-#            (bench/gpu_sweep.ps1 / .sh), kind (docs/xe2-tuning.md's defaults per GPU kind), docs (another doc or the
+#            (bench/gpu_sweep.ps1 / .sh), kind (docs/tuning.md's defaults per GPU kind), docs (another doc or the
 #            CHANGELOG), or none (named only in the code)
 #   fate     what the migration does with it:
 #            - "stays: a user option": in options.tsv; the launcher's rows come from the registry later (plan step 1)
@@ -59,7 +59,7 @@ foreach ($b in @(Import-Csv scripts\best-setups.tsv -Delimiter "`t" -Encoding UT
   }
 }
 $sweep = Get-Names @("bench\gpu_sweep.ps1", "bench\gpu_sweep.sh")
-$kindL = Get-Names @("docs\xe2-tuning.md")
+$kindL = Get-Names @("docs\tuning.md")
 # (userdoc: what users read or run to set a switch: the usage page, the launchers, the install and log pages; a switch
 #  named there is never "hidden" or "retire" (-Check fails on one), or Phase 1 would drop a switch users set)
 $userdoc = Get-Names @("USAGE.md", "README.md", "zero-launcher.sh", "scripts\zero-server.ps1",
@@ -75,6 +75,7 @@ $rules = @(
   @('^(SELFTEST_|SELF_CHECK|TEST_DRIVER|FAKE_OOM|FAIL_PASS|XBUILD_TEST_|XBUILD_STALL_TEST|TP_SIM|TP_LINKS_SIM|TP_OOM|SPEECH_OOM|DSP_ORACLE|DSP_CHECK|DSP_CMP|EXPERTS_CHECK|PACK_CHECK|XCHECK|XVERIFY|XBUILD_VERIFY|GV_PROBE|GEMM_XW_DIAG|H8_E2E|ATTN_XEMU|GDN_XEMU|MOE_RG_XEMU|XMX_Q8_TEST|MOE_XW8_TEST|XFILL_OOM_TEST|PLE_CHECK|CHECK_ROUTES)', 'tests', 'no'),
   @('^PP_PIPE_FAULT_TEST$', 'tests', 'no'),
   @('^WDDM_BUDGET_TEST$', 'tests', 'no'),
+  @('^XPLACE_SLOW_TEST$', 'tests', 'no'),
   @('^ZE_GROUP_(CHECK|H8_TEST)$', 'tests', 'no'),
   @('^ZE_GUARD$', 'tests', 'no'),  # (clrt.h: the buffers' guard zones, a write past an end)
   @('^MOE_XEMU$', 'tests', 'no'),  # (the B-series' expert tiles, DPAS emulated: gemm/strategies/expert.h)
