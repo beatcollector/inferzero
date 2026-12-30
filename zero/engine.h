@@ -2942,7 +2942,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       if (hp.hc_lin) stream_read(out_hcl_, normw, r0, n, 16, 1, hco_);
       else  // (after the last FFN combine)
         hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0, 2 * hp.n_layer - 1);
-      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
+      else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
@@ -2954,7 +2955,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
-    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
+    else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }
@@ -2969,4 +2971,5 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 };
 
 #include "mgpu/engine_tp.h"  // (multi-GPU: TpEngine)
+#include "mgpu/engine_lend.h"  // (ARC_HYBRID=1: a layer split's large dense products over all its GPUs)
 #include "mgpu/engine_pp.h"  // (multi-GPU by layers: PpEngine, --split layer)
