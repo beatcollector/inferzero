@@ -80,8 +80,8 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2026-12-31, one token's rows a sub-group by rounds of the threads, the default on the B-series below 2,048 threads
-  and on Lunar and Panther Lake** (`ARC_GEMV_ROUND=2`; `zero/gemm/kind_defaults.h` `one_round_rows`,
+- **2026-12-31, one token's rows a sub-group by rounds of the threads, the default on the B-series and on Lunar
+  and Panther Lake** (`ARC_GEMV_ROUND=2`; `zero/gemm/kind_defaults.h` `one_round_rows`,
   `round_rule_rows`; `zero/gemm/strategies/gemv.h`). Before (`=0`): the rows by weight type and height, which left a
   part-filled last round on matrices of 1 to 4 times the thread count; such a round costs most of a full one. Now those
   take the fewest rows that need one round, and the output head 4 rows instead of 2. Q8_0 stays as it was.
@@ -104,8 +104,12 @@ That property is what every speed change is held to:
   - Kernels: the 9B builds 11 one-token GEMV forms instead of 10 (Q6_K at 4 rows is new, the head's 4-row form takes
     the place of its 2-row one), Nanbeige4.3 4 as before; none is built and not used. No more memory.
   - The default itself, on the same B580: the rows above, the logits of `=0`, the launch budget unchanged.
-  - Not timed: the other B-series cards and the iGPUs (set by architecture), and one-token IQ types, which none of these
-    models has where the rule changes the rows. A B70 and Alchemist keep the old rows until they are timed.
+  - A Pro B70 (hibagus, #122; Linux 26.40, 2,048 threads, a9e0b055, the same command, `=0` against `=2`, four runs each
+    in turns, no two ranges overlapping): Nanbeige4.3 68.37 -> 73.20 (+7.1 %), the 9B 82.96 -> 83.47 (+0.6 %, at the
+    card's 230 W limit), the 35B 139.39 -> 140.14 (+0.5 %), Qwen4 98.29 -> 98.58 (+0.3 %); prompts level. On there by
+    default since that run, which did not compare logits: the rows change no sum (the B580's were compared).
+  - Not timed: the B60, B570, B50 and the iGPUs (set by architecture), and one-token IQ types, which none of these
+    models has where the rule changes the rows. Alchemist keeps the old rows until it is timed.
 
 - **2026-12-30, the DFlash2 drafter's attention on the shared float attention, the default on every GPU**
   (`zero/engine_drafters.h` dfl_attn; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).

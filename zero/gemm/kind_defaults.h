@@ -984,9 +984,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.gv_regs = k == Kind::XeLPG || x8 || x16;
   d.gv_regs_nl = x16 ? 2 : 4;
   // (2026-12-31, bit for bit, a B580: Nanbeige4.3 Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4;
-  //  docs/before-after.md. The B-series below a B70's 2,048 threads, which waits for an owner's timing; Lunar and
-  //  Panther Lake by architecture. Alchemist, and the 140T with it, wait for an A770's run)
-  d.gemv_round = (k == Kind::Xe2HPG ? threads > 0 && threads < 2048 : x16) ? 2 : 0;
+  //  docs/before-after.md. A Pro B70 (#122): 68.4 -> 73.2, 83.0 -> 83.5. The other B-series cards, Lunar and Panther
+  //  Lake by architecture. Alchemist, and the 140T with it, wait for an A770's run)
+  d.gemv_round = (k == Kind::Xe2HPG ? threads > 0 : x16) ? 2 : 0;
   d.h8_rows = !d.norm_one;
   // (2026-12-23, #284's approach on 16 lanes, bit for bit: a B580's Qwen4 pp4096, UD-IQ2_XXS / UD-IQ4_XS: hc_upmix fast
   //  127.7 -> 70.5 / 114.3 -> 67.0 ms, precise 101.7 -> 70.1 / 97.2 -> 67.8 ms. The B-series; Lunar Lake

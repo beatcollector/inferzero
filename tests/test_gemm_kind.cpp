@@ -428,11 +428,11 @@ int main() {
   def("one_round_rows: full rounds, N <= T, N > 4T, no thread count: as they were",
       one_round_rows(5120, 2, 1280) == 2 && one_round_rows(2560, 1, 1280) == 1 && one_round_rows(1024, 1, 1280) == 1 &&
           one_round_rows(8192, 2, 1280) == 2 && one_round_rows(5121, 2, 1280) == 2 && one_round_rows(3072, 2, 0) == 2);
-  def("one token's rows by rounds on a B580 / B60, a B50 and a B570, Lunar and Panther Lake (2026-12-31)",
+  def("one token's rows by rounds on a B580 / B60, a B50, a B570 and a B70, Lunar and Panther Lake (2026-12-31)",
       d(K::Xe2HPG, 1280).gemv_round == 2 && d(K::Xe2HPG, 1024).gemv_round == 2 && d(K::Xe2HPG, 1152).gemv_round == 2 &&
-          d(K::Xe2LPG, 512).gemv_round == 2 && d(K::Xe3LPG, 960).gemv_round == 2);
-  def("... not on a B70 or an unknown thread count, Alchemist, the 140T, Xe-LPG, a Max or Xe-LP",
-      d(K::Xe2HPG, 2048).gemv_round == 0 && d(K::Xe2HPG, 0).gemv_round == 0 && d(K::XeHPG, 4096).gemv_round == 0 &&
+          d(K::Xe2HPG, 2048).gemv_round == 2 && d(K::Xe2LPG, 512).gemv_round == 2 && d(K::Xe3LPG, 960).gemv_round == 2);
+  def("... not with an unknown thread count, on Alchemist, the 140T, Xe-LPG, a Max or Xe-LP",
+      d(K::Xe2HPG, 0).gemv_round == 0 && d(K::XeHPG, 4096).gemv_round == 0 &&
           d(K::XeLPGPlus, 1024).gemv_round == 0 && d(K::XeLPG, 896).gemv_round == 0 &&
           d(K::XeHPC, 4096).gemv_round == 0 && d(K::XeLP, 672).gemv_round == 0);
   // (the rows the box's runs printed, before and after: {matrix rows, before, after} on 1,280 threads)
