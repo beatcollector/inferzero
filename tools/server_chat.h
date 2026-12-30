@@ -507,7 +507,7 @@
         }
       }
     }
-    auto feed = [&](size_t upto) {
+    auto feed_part = [&](size_t upto) {
       if (inline_media && done < upto) {
         eng_.set_media(P.data(), P.size(), &media_rows, ink_ || glim_ ? nullptr : &media_pos);
         struct Clear { Engine& e; ~Clear() { e.clear_media(); } } clear{eng_};
@@ -547,6 +547,16 @@
       }
       eng_.rope_shift = shift_at(done);
       return true;
+    };
+    // (an error inside a call: the layers that ran have moved their recurrent states on while the position may still be
+    //  the call's start, so the next request would go on from there on wrong states: this conversation starts over)
+    auto feed = [&](size_t upto) {
+      try {
+        return feed_part(upto);
+      } catch (const std::exception&) {
+        drop_conversation(my_slot);
+        throw;
+      }
     };
     bool ok = true;  // the prompt was processed up to where the stage aimed
     if (sys_cut > done && sys_cut < gen_cut) {

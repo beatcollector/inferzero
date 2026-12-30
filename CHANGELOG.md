@@ -57,6 +57,9 @@
   still given its part of the prompt; a second error there ended the program. That step is left out now after an error,
   and a stopped prompt still hands over the part it has read. A driver error ends the program as before. Found by
   reading the code; nobody has reported it (by lact-lab, #362).
+- **After an error inside a prompt the conversation starts over.** The recurrent states of the layers that had run were
+  already moved on, and the next request of that conversation could go on from them. Now its prompt is read again from
+  the start.
 - **Several GPUs with `--split layer`: the large dense products of an answer computed by all the cards at once**
   (`ARC_HYBRID=1`, off by default; by catduckgnaf, #360, issue #341). On a Pro B60 and four Pro B50s: NemoChonk
   UD-Q4_K_XL 30.8 -> 49.2 tokens/s, a dense 9B in Q8_0 27.3 -> 44.4, a Qwen4 35B with MTP 91.9 -> 98.1. The same
