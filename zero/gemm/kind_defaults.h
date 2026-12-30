@@ -654,6 +654,8 @@ struct GpuDefaults {
   bool moe_lean_dn2d = false;
   // a 2-8 row pass's stacked matrices in one gemv_mt launch (-DMT_SPLIT, ARC_MT_STACK; set in defaults_for)
   bool mt_stack = false;
+  // transpose MoE activation scales (asc_transpose) for T <= 8 tiles (ARC_MOE_ASCT overrides; set in defaults_for)
+  bool moe_asct_small = true;
   // NemoChonk's stream_read of a 1-8 token pass in one work-group a row (ARC_STREAM_WIDE=0 / 1; set in defaults_for)
   bool stream_row_wg = false;
   // qsa_select over many work-groups in a 1-8 token pass that sees at least this many blocks (0: never; ARC_QSA_PAR;
@@ -1042,6 +1044,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  Pro B70s with Qwen4 --mtp, 256 tokens, off / on / on / off: 172.6 / 177.6 / 177.7 / 173.8 tok/s (Chief-Parrott)
   //  and 167.0 / 168.9 / 169.3 / 167.8 (WitcherWanderer), the same text and drafts, #122)
   d.mt_stack = x8 || x16;
+  // (2026-12-29, bit for bit: skip asc_transpose for T <= 8 MoE tiles on B-series; prompt chunks T > 8 stay on.
+  //  1x Pro B60, Preview UD-IQ2_XXS, B=2..8 A B B A: moe_gateup -0.7 % to -1.5 %, steady in every pair, #295)
+  d.moe_asct_small = !x16;
   // (2026-12-27, not bit for bit, the sum's order is a prompt row's: NemoChonk on four B50s and a B60, layer split, a
   //  plain token 35.0-35.3 -> 33.5 ms on prose, 35.7-35.9 -> 34.0-34.3 on code; KL to f32 at most 0.0025 on three
   //  texts, before 0.0024. The iGPUs with 16-lane XMX by architecture; the other kinds until measured)
