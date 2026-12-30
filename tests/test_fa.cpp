@@ -519,6 +519,7 @@ int main(int argc, char** argv) {
                            BlkCase{"Spark-X", 256, " -DPREP_HD=256 -DROPE_HALVES -DGATE_HEAD", false},
                            BlkCase{"Qwen3.5", 256, "", false}, BlkCase{"Qwen3.5 table", 256, "", true}}) {
     for (int sb : {1, 2, 4}) {
+      if (sb > 1 && c.defs.find("8R") != std::string::npos) continue;  // (a rotation: one scale block a row)
       for (int ring = 0; ring < (c.defs.empty() ? 1 : 2); ++ring) {
         const std::string o = "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + c.defs +
                               (c.table ? " -DROPE_TAB" : "") + (ring ? " -DPREP_RING" : "");
