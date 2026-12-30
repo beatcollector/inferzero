@@ -5,8 +5,10 @@
 // that was already well formed is sampled exactly as without the constraint.
 //
 // Qwen 3.x: after <tool_call>: <function=NAME> then <parameter=KEY> VALUE </parameter> blocks, </function>
-// </tool_call>; a string value is the raw text, other types are JSON (checked with jcon against the schema).
+// </tool_call>; a string value is the raw text, other types are JSON (checked with jcon against the schema). Spark-X's
+// calls likewise with their own tags (src/call_tags.h).
 #pragma once
+#include "../src/call_tags.h"
 #include "../src/chat_nemochonk.h"
 #include "../src/json.h"
 #include "json_constraint.h"
@@ -48,6 +50,11 @@ class ToolCon {
   // that a check costs the part being written and not the whole call; no verdict changes.
   virtual void set_prefix(const std::string& /*call*/) {}
   bool empty() const { return tools_.empty(); }
+  // Calls to tool `name` alone (before the first check). For a forced call whose format has no sign of its own after
+  // the name: "get" could go on as "get_all"
+  void only(const std::string& name) {
+    std::erase_if(tools_, [&](const auto& t) { return t.first != name; });
+  }
 
   // The text after the last open marker when that call is still open, else npos.
   size_t open_call(const std::string& text) const {
@@ -83,12 +90,20 @@ class ToolCon {
 // other types are JSON values of their schema.
 class QwenCall : public ToolCon {
  public:
-  explicit QwenCall(const Json& tools) : ToolCon(tools) {}
+  explicit QwenCall(const Json& tools, const CallTags& tags = kQwenTags)
+      : ToolCon(tools), g_(tags), kend_(tags.value_end), closing_((tags.newlines ? "\n" : "") + kend_) {}
   const char* open() const override { return "<tool_call>"; }
   const char* close() const override { return "</tool_call>"; }
+  // (the tags, where a model has them as tokens of their own)
+  bool special_ok(const std::string& piece) const override {
+    if (piece == close()) return true;
+    for (const char* t : {g_.param, g_.param_end, g_.value, g_.value_end})
+      if (*g_.value && piece == t) return true;
+    return false;
+  }
   size_t closed(const std::string& text, size_t call, size_t from) const override {
     const size_t e = text.find(close(), std::max(call, from));
-    return e == std::string::npos ? e : chat::call_end(text, call, false);  // (not one that a value quotes)
+    return e == std::string::npos ? e : chat::call_end(text, call, false, g_);  // (not one that a value quotes)
   }
 
   // The call so far (ToolCon::set_prefix). A parameter block that is closed inside it (its </parameter> read) is
@@ -110,8 +125,8 @@ class QwenCall : public ToolCon {
   Res check(const std::string& s) const override { return check(s, false); }
   bool may_stop(const std::string& call) const override {
     // (the first call checked; what may follow it by then, further whole calls, was read as its open value's text)
-    const size_t e = chat::call_end(call, 0, true);
-    return e != std::string::npos && chat::call_end(call, 0, false) == std::string::npos &&
+    const size_t e = chat::call_end(call, 0, true, g_);
+    return e != std::string::npos && chat::call_end(call, 0, false, g_) == std::string::npos &&
            check(call.substr(0, e + strlen(close())), true) == DONE;
   }
 
@@ -129,16 +144,18 @@ class QwenCall : public ToolCon {
       params = at_.params;
       seen = at_.seen;
     } else {
-      if ((r = ws_lit(s, i, "<function=")) != DONE) return r;
+      if (*g_.func && (r = ws_lit(s, i, g_.func)) != DONE) return r;
       const size_t n0 = i;
-      while (i < s.size() && s[i] != '>' && s[i] != '\n') ++i;
+      while (i < s.size() && s[i] != g_.name_end && s[i] != '\n') ++i;
       const std::string name = s.substr(n0, i - n0);
       bool prefix = false;
       params = find(name, &prefix);
       if (i >= s.size()) return prefix ? PARTIAL : FAIL;
-      if (s[i] != '>' || !params) return FAIL;
-      ++i;
-      if (live && i <= base_) at_ = At{i, params, {}};
+      if (s[i] != g_.name_end || !params) return FAIL;
+      if (g_.eat_name_end) ++i;
+      // (a name that ends where the next tag starts: ended inside the prefix only when that sign is in it too. After
+      //  "get" a candidate "<" ends the name, "_all" goes on with it)
+      if (live && i + (g_.eat_name_end ? 0 : 1) <= base_) at_ = At{i, params, {}};
     }
     const Json& props = (*params)["properties"];
     const Json& addl = (*params)["additionalProperties"];
@@ -148,7 +165,7 @@ class QwenCall : public ToolCon {
       size_t j = i;
       skip_ws(s, j);
       if (j >= s.size()) return PARTIAL;
-      static const std::string kp = "<parameter=", kf = "</function>";
+      const std::string kp = g_.param, kf = g_.func_end;
       const std::string rest = s.substr(j);
       auto starts = [](const std::string& a, const std::string& b) { return a.compare(0, b.size(), b) == 0; };
       const bool full_p = starts(rest, kp), pre_p = rest.size() < kp.size() && starts(kp, rest);
@@ -159,14 +176,14 @@ class QwenCall : public ToolCon {
         for (const Json& q : (*params)["required"].items())
           if (std::find(seen.begin(), seen.end(), q.str()) == seen.end()) return FAIL;
         i = j;
-        if ((r = literal(s, i, "</function>")) != DONE) return r;
-        if ((r = ws_lit(s, i, "</tool_call>")) != DONE) return r;
+        if ((r = literal(s, i, g_.func_end)) != DONE) return r;
+        if (kf != close() && (r = ws_lit(s, i, close())) != DONE) return r;
         return i == s.size() ? DONE : FAIL;
       }
       i = j;
-      if ((r = literal(s, i, "<parameter=")) != DONE) return r;
+      if ((r = literal(s, i, g_.param)) != DONE) return r;
       const size_t k0 = i;
-      while (i < s.size() && s[i] != '>' && s[i] != '\n') ++i;
+      while (i < s.size() && s[i] != g_.param_end[0] && s[i] != '\n') ++i;
       const std::string key = s.substr(k0, i - k0);
       auto key_ok = [&](bool pre) {
         if (std::find(seen.begin(), seen.end(), key) != seen.end() && !pre) return false;
@@ -179,16 +196,17 @@ class QwenCall : public ToolCon {
         return false;
       };
       if (i >= s.size()) return key_ok(true) ? PARTIAL : FAIL;
-      if (s[i] != '>' || !key_ok(false)) return FAIL;
+      if (s[i] != g_.param_end[0] || !key_ok(false)) return FAIL;
       seen.push_back(key);
-      ++i;
-      if (i < s.size() && s[i] == '\n') ++i;
+      if ((r = literal(s, i, g_.param_end)) != DONE) return r;
+      if ((r = literal(s, i, g_.value)) != DONE) return r;
+      if (g_.newlines && i < s.size() && s[i] == '\n') ++i;
       // the value, up to </parameter>
-      static const std::string kend = "</parameter>";
-      chat::ValueEnd ve = chat::value_end(s, i);
-      while (ve.tag == chat::ValueEnd::CALL) ve = chat::value_end(s, ve.at + 1);  // (a lone </tool_call>: text here)
+      const std::string &kend = kend_, &closing = closing_;
+      chat::ValueEnd ve = chat::value_end(s, i, g_);
+      while (ve.tag == chat::ValueEnd::CALL) ve = chat::value_end(s, ve.at + 1, g_);  // (a lone one: text here)
       if (ve.tag == chat::ValueEnd::NEXT) return FAIL;
-      const size_t e = ended && ve.tag == chat::ValueEnd::OPEN ? chat::last_calls(s, i, false) : ve.at;
+      const size_t e = ended && ve.tag == chat::ValueEnd::OPEN ? chat::last_calls(s, i, false, g_) : ve.at;
       static const Json any = Json::object();
       // (a $ref followed first, to its type and enum: a parameter that is one, pydantic's nested models, had no
       //  "type" here and took any text)
@@ -205,7 +223,6 @@ class QwenCall : public ToolCon {
       if (e == std::string::npos) {
         if (!opts.empty()) {
           const std::string sofar = s.substr(i);
-          static const std::string closing = "\n" + kend;
           for (const std::string& o : opts) {
             if (o.compare(0, sofar.size(), sofar) == 0) return PARTIAL;  // (the value being written)
             if (sofar.compare(0, o.size(), o) == 0) {  // (written, its </parameter> coming)
@@ -219,7 +236,6 @@ class QwenCall : public ToolCon {
         // a JSON value so far, possibly followed by the start of "\n</parameter>"
         std::string v = s.substr(i);
         const size_t n = v.size(), tail_max = kend.size() + 1;
-        static const std::string closing = "\n" + kend;
         jcon::Checker& ck = checker(vs, params);
         // (the call so far: the value's text without the characters a cut below may take off is in every text
         //  checked until the next step)
@@ -234,7 +250,7 @@ class QwenCall : public ToolCon {
         return FAIL;
       }
       std::string v = s.substr(i, e - i);
-      if (!v.empty() && v.back() == '\n') v.pop_back();
+      if (g_.newlines && !v.empty() && v.back() == '\n') v.pop_back();
       if (!opts.empty() && std::find(opts.begin(), opts.end(), v) == opts.end()) return FAIL;
       // (checked as a value that has ended: a number at the text's end is PARTIAL to jcon, "12" may become "123", which
       //  refused every token after an integer's </parameter> to the call's end, each draw a scan of the whole
@@ -254,6 +270,8 @@ class QwenCall : public ToolCon {
     const Json* params = nullptr;
     std::vector<std::string> seen;
   };
+  CallTags g_;
+  std::string kend_, closing_;  // (the value's end, and with the newline the format puts before it)
   std::string prefix_;
   size_t base_ = 0;
   bool priming_ = false;

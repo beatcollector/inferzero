@@ -210,6 +210,9 @@ TUI_KEYS=(qwen4); TUI_SEL=0; TUI_FOC=0; GL_WHY=""; tui_toggle; a=${TUI_MODE[qwen
 tui_item_line_v qwen4 mode; TUI_MODE=(); tui_mem_load; mode_ready qwen4
 [ $? = 0 ] && [ "$a ${TUI_MODE[qwen4]}" = "fast balanced" ] && [[ "$TUI_LINE" == *"(Balanced)"* ]]
 ok $? "Space steps the mode, and it is kept ($TUI_LINE)"
+TUI_KEYS=(nb3b); a=""; for i in 1 2 3; do tui_toggle; a+=" ${TUI_MODE[nb3b]}"; done; tui_item_line_v nb3b mode
+[ "$a" = " balanced precise balanced" ] && [[ "$TUI_LINE" != *Fast* ]]
+ok $? "a model with two modes: Space goes between them ($a | $TUI_LINE)"
 YES=1; mode_pick qwen4 > "$T/o"; a=$MODE; TUI_MODE=(); MODE=""; mode_pick flash >> "$T/o" < /dev/null; b=$MODE; YES=0
 [ "$a" = balanced ] && [ -z "$b" ] && grep -q "the model's default" "$T/o"
 ok $? "a start without a terminal never waits"
@@ -260,6 +263,13 @@ OUT=$(bash "$root/zero-launcher.sh" --dspark nope --check 2>&1); rc=$?
   [[ "$c" == *"--dspark $own"* ]] && [[ "$e" != *"--dspark $drf"* ]] && [[ "$e" == *"--dspark /x/dspark-y.gguf"* ]] &&
   [[ "$d" == *--mtp* ]] && [[ "$d" != *--dspark* ]] && [ $r = 1 ] && [ $rc = 2 ] && [[ "$OUT" == *"--dspark: auto, off"* ]]
 ok $? "--dspark in the command (auto: $a | off: $b | file: $c | after --: $e | other model: $d, file refused $r, bad value $rc)"
+# (Spark-X2.6: a drafter file goes in as --dflash, off leaves --mtp out, auto is --mtp alone: the server finds it)
+MTP=1; DSPARK=$own; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; a="${CMD[*]}"
+DSPARK=auto; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; b="${CMD[*]}"
+DSPARK=off; dspark_pick "$T/q/Spark-X2.6-4B-Q4_K_M.gguf"; server_cmd /m.gguf "$MTP"; c="${CMD[*]}"
+[[ "$a" == *"--dflash $own"* ]] && [[ "$a" != *--dspark* ]] && [[ "$b" == *--mtp* ]] && [[ "$b" != *--dflash* ]] &&
+  [[ "$c" != *--mtp* ]] && [[ "$c" != *--dflash* ]]
+ok $? "Spark-X's drafter (file: $a | auto: $b | off: $c)"
 # (the catalog's inkling by its key: the menu offers Off / DSpark; its drafter passed, left out with Off, no --mtp;
 #  Qwen4 by its key: --mtp and no --dspark)
 mk() { CMD=(); OUT=$( model_path() { printf '%s' "$MP"; }; run_server() { printf '%s' "${CMD[*]}"; }; best_auto() { :; }

@@ -900,7 +900,8 @@ the keys a loaded session holds are read in 4 bits, and the new tokens' keys go 
 
 `ARC_KV_V8R` rotates the 8-bit cache's rows the same way without making them smaller, to lose less to rounding: `1` the
 values, `2` queries and keys, `3` all of them, `0` none. `3` is the default of Qwen4's balanced mode on
-GPUs with matrix units (XMX) since 2026-12-27: long prompts then use them for the attention. Saved
+GPUs with matrix units (XMX) since 2026-12-27: long prompts then use them for the attention. `2` is the
+default of Nanbeige4.3 on every GPU. Saved
 sessions remember it: one saved by an earlier version is not loaded, and its prompt is read again.
 
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left

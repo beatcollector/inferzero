@@ -107,6 +107,7 @@ class PpEngine {
       GgufFile g(path);
       const std::string a = g.get_str("general.architecture");
       NL = (int)g.get_int(a + ".block_count", 0) - (int)g.get_int(a + ".nextn_predict_layers", 0);  // (not the MTP layer)
+      if (a == "nanbeige") NL *= std::max(1, (int)g.get_int(a + ".num_loops", 1));  // (Hparams::loop_layers)
       l = loop_of(g);
     }
     std::vector<int> c = cut_layers(NL, n, shares.empty() ? auto_shares(n) : shares);

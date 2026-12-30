@@ -1020,6 +1020,67 @@ That property is what every speed change is held to:
     with 0 too.
   - With a drafter a step does not wait. Two chats in one pass (8 rows) write no more than one chat alone: 78 / 78-79 on
     a B580 and 63 / 63 on an A770 (Qwen4 UD-IQ2_XXS, balanced, MTP); with the wait the A770 wrote 46-59 in one start.
+- **2026-12-25, Spark-X2.6's DSpark drafter in Q4_0 rows, not Q8_0, by default (`ARC_DFL_Q4`).** Generation of 256
+  tokens, tok/s, Linux, in the order plain, Q8_0, Q4_0, Q4_0, Q8_0, plain (lower, higher reading); every
+  text is the same as without the drafter.
+
+  | | A770 plain | A770 Q8_0 | A770 Q4_0 | B580 plain | B580 Q8_0 | B580 Q4_0 |
+  |---|---|---|---|---|---|---|
+  | IQ4_XS, code | 84.8 | 127.6, 139.8 | 140.3, 145.9 | 111.7 | 162.9, 166.6 | 170.0, 171.5 |
+  | IQ4_XS, prose | 84.8 | 105.1, 112.6 | 113.1, 115.2 | 111.6 | 139.2, 141.9 | 147.4, 147.9 |
+  | Q4_K_M, code | 75.4 | 129.8, 133.8 | 139.1, 140.7 | 101.4 | 210.0, 213.1 | 223.0, 223.5 |
+  | Q4_K_M, prose | 74.3, 75.5 | 77.3, 82.2 | 82.5, 82.9 | 99.6, 101.4 | 117.1, 119.6 | 123.2, 123.4 |
+
+  The slower Q8_0 run was the first of its two each time,
+  so the higher one is the fair comparison: Q4_0 is 0.9-5 % faster by it. GPU memory 0.25-0.26 GiB less. The share of
+  drafts taken moves by 4 points at most. Not measured on the iGPUs.
+- **2026-12-27, Nanbeige4.3's prompt attention on XMX by default on 16-lane cards** (`attn_fx`, flash attention, at its
+  128-dim heads; `zero/gemm/attn_plan.h` `AttnIn::fx_sized`). Before: `attn_q8` on DP4a, whatever the kind's default,
+  as every model on the sized prep. Nanbeige4.3 3B Q6_K on a B580 under Linux (2026-12-26, its int8 cache with q and K
+  rotated, `ARC_KV_V8R=2`), three runs each:
+
+  | B580 | before | after |
+  |---|---|---|
+  | prompt of 2,048 tokens, tok/s | 5,201-5,231 | 6,505-6,621 |
+  | prompt of 4,096 tokens, tok/s | 3,801-3,947 | 5,743-5,785 |
+  | attention in the 4,096-token prompt | 548 ms | 217 ms |
+  | KL, 480 tokens of code | 0.00708, 97.6 % the same top token | 0.00672, 96.9 % |
+
+  Again on 2026-12-27, in the default mode, in turns there and back:
+
+  | B580 | before | after |
+  |---|---|---|
+  | prompt of 4,096 tokens, tok/s | 3,733-3,946 | 5,787-5,810 |
+  | prompt of 32,768 tokens, tok/s | 847.9-849.0 | 1,933-1,934 |
+  | KL, 2,048 tokens of prose: mean, largest, same top token | 0.01070, 1.417, 97.2 % | 0.01073, 1.565, 96.8 % |
+  | KL, 2,048 tokens of code | 0.01297, 2.995, 97.3 % | 0.01255, 1.855, 97.2 % |
+
+  Not bit for bit; the same top token without the reference's near-ties. No extra GPU memory. `ARC_ATTN_FX=0` turns it
+  off. The A770 (8 lanes) keeps `attn_q8`. Muse Glimmer and Spark-X2.6 keep it opt-in: no KL yet.
+- **2026-12-25, Nanbeige4.3: fewer launches a layer, with H8 too (`ARC_DENSE_FOLD`, on; feat/nanbeige-h8-fold).** One
+  token takes 10 launches a layer instead of 14: 619 -> 445 a token on the 3B Q6_K. Default mode, `runz --bench-pp 2048
+  --n 128`, off / on / on / off, Linux:
+
+  | | Generation, off | Generation, on | Prompt, off | Prompt, on | GPU memory |
+  |---|---|---|---|---|---|
+  | B580 | 45.42, 45.57 | 46.71, 46.73 (+2.7 %) | 5,244-5,269 | 5,248-5,270 | 7.36 GiB, both |
+  | A770 | 53.38, 53.48 | 54.61, 54.52 (+2.1 %) | 4,952-4,994 | 4,947-4,986 | 4.22 GiB, both |
+
+  Bit for bit: every logit of 480 tokens and 32 steps equal off and on, on both cards, in the default form and with H8
+  on gate and up only and the head on two passes, and over two simulated shards. The loader change behind it leaves
+  Qwen3.5 9B and Qwen3.8 27B equal too.
+- **2026-12-25, Nanbeige4.3: H8 with q and K rotated by default, two passes in its precise mode.** Nanbeige4.3 3B Q6_K,
+  one B580 and one A770 under Linux, `runz --bench-pp 4096 --n 64`, the forms in turns there and back; KL against the
+  f32 reference at 2,048 positions, prose / code, the top token without near-ties.
+
+  | | A770 prompt | B580 prompt | KL, A770 | KL, B580 | Same top token, A770 / B580 |
+  |---|---|---|---|---|---|
+  | before: H8, not rotated | 4,340-4,382 | 3,948 | 0.0154 (simulated) / 0.0209 | - / 0.0158 | 96.0 % (simulated) / 97.0 %; - / 97.0 % |
+  | after: q and K rotated | 4,351-4,378 | 3,941 | 0.0114 / 0.0114 | 0.0107 / 0.0130 | 96.7 / 97.8 %; 97.2 / 97.3 % |
+
+  Generation is the same (A770 50.4-51.3, B580 44.3-44.7 tok/s). The precise mode's two passes read 0.0078, 98.7 % on
+  code before the rotation; its speed is not measured. The forms between are in
+  [design-three-modes.md](design-three-modes.md), section 4.
 - **2026-12-27, one token's expert choice reads all its values at once** (`moe.cl` `moe_route1_sg`: `moe_route1` and
   the routing in the router's launch). The loop over the choices went back to memory for each one's logit (a sigmoid
   router) and scale, each read waiting for the last. Now lane k keeps choice k, and all lanes read together after the
