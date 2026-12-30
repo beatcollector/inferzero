@@ -5,8 +5,10 @@
 // input, so the same bits: compared at load, product by product, and a product that differs on any GPU stays with its
 // owner. Prompts, experts, K / V and recurrent states stay as in the layer split.
 //
-// The owner keeps its whole weights, so a GPU that fails or hangs as a helper costs no request: the owner runs the
-// product itself, and nothing is lent from then on.
+// The owner keeps its whole weights, so a helper that throws, or gives no answer in time, costs no request: the owner
+// runs the product itself, and nothing is lent from then on. A driver error does: ZE_CHECK / CL_CHECK end the process.
+// The GPUs share host memory and events, so all have to be on one Level Zero driver: with an A-series and a B-series
+// card on two, nothing is lent.
 // ARC_HYBRID_SHARES=a,b,...: GPU g's share of the rows (default: equal ones; 0: it lends nothing and helps nobody).
 #pragma once
 #include <immintrin.h>
@@ -443,6 +445,9 @@ struct Engine::Lend {
       Engine& e = *es[r];
       zrt::Dev* const d = zrt::devs[gpu[r]];
       if (d->zctx_iso) throw std::runtime_error("ARC_PP_XRAM=1: the GPUs share no host memory");
+      // (buffers() makes the host memory and the events in zrt::ctx: another driver's GPU knows neither)
+      if (zrt::ctx_of(*d) != zrt::ctx)
+        throw std::runtime_error("the GPUs are on different drivers: no shared host memory");
       // (H8's float copy of the activations is for passes of 9 rows and more, h8_takes: never read here)
       if (e.q2mm_) throw std::runtime_error("two-pass activations (Precise mode): not yet");
       if (e.hp.moe && e.stream_ && !e.all_experts_cached()) throw std::runtime_error("a GPU streams experts");
