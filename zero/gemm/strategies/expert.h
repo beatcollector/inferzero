@@ -366,7 +366,8 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                   expert_gu2_defs(x).c_str());
   // (prompt tiles: the activation scales transposed first, a token's 80 scales then one coalesced read instead of
   //  16 lanes in 16 rows; Flash Next 4K prompt: gate / up 8.6 -> 7.0 s with the scales left out entirely)
-  static const bool asct_on = !getenv("ARC_MOE_ASCT") || atoi(getenv("ARC_MOE_ASCT")) != 0;
+  static const int asct_e = getenv("ARC_MOE_ASCT") ? (atoi(getenv("ARC_MOE_ASCT")) != 0 ? 1 : 0) : -1;
+  const bool asct_on = asct_e >= 0 ? asct_e != 0 : (T > 8 || gd.moe_asct_small);
   x.asct = asct_on && tm > 1 && !q2f;
   // (the per-tile kernels' register file, ARC_MOE_GRF=256 (an A/B; read once: every MoE layer of every token). Gate /
   //  up: the fused two passes at 256 always (tiles of more than one slot). Down: two passes fused at 256, as gate / up;
