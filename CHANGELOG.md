@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed: NemoChonk on an Arc A770 or A750 read the wrong earlier tokens when writing answers in long chats.** Without a
+  drafter, the queries of its trained sparse attention were left over from the prompt instead of being computed for each
+  new token. Other cards and other models are not affected.
 - **Qwen4 on an Arc Pro B70: 4K prompts 0.2-0.5 % faster**, the same results bit for bit: the mixers' norm in one loop, as
   on the other B-series cards since 25 December (measured by hibagus, #122).
 - **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With
