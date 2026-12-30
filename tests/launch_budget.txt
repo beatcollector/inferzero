@@ -196,10 +196,10 @@ flashnext-tiny.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	97	-	164	-	-	1021312	1
 @row	dflash-check-4	Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	647
 @row	dflash-draft	Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	122
 @row	dflash-check-8	Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	751
-@row	dspark-check-2	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1860
-@row	dspark-check-4	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1860
+@row	dspark-check-2	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1812
+@row	dspark-check-4	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1812
 @row	dspark-draft	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	89
-@row	dspark-check-8	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1860
+@row	dspark-check-8	Inkling-2-Mini-UD-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	1812
 @row	layers-card-0	Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	215
 @row	layers-card-1	Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	213
 @row	tensors-card-0	Qwen3.5-4B-UD-Q4_K_XL.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	-	491
