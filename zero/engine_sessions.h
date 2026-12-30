@@ -155,6 +155,7 @@
     att_hi_ = swh;  // (the shared attention's rings, engine_rings.h)
     att_lo_ = slo;
     pend_toks_.clear();
+    dfl_pend_ = 0;
     last_drafts_.clear();
     mtp_tier_.reset();
     rt_pos_ = -1;
@@ -273,6 +274,7 @@
   struct SlotHost {
     int pos = 0, rope_shift = 0, written_hi = 0, swa_lo = 0, att_hi = 0, att_lo = 0, ple_prev[2] = {-1, -1};
     std::vector<int> pend;
+    int dfl_pend = 0;
     std::vector<Snap> snaps;
     HostSnap hsnap;
     std::vector<HostSnap> ckpts;

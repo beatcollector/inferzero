@@ -255,8 +255,7 @@
     }
     // (and the CPU's copy of a matrix in host memory, zero/cpu/engine_hostcpu.h: a later buffer at the same address
     //  took it for its own before 2026-12-03, gemm_check's cases freeing and making weights one after another)
-    host_mat_.erase(m);
-    host_raw_.erase(m);
+    host_forget(m);
     auto it = std::find(mems_.begin(), mems_.end(), m);
     if (it != mems_.end()) mems_.erase(it);
     gpu_bytes -= std::min<size_t>(gpu_bytes, m->size);
@@ -810,6 +809,7 @@
     cl_mem m = clCreateSubBuffer(s.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
     CL_CHECK(err);
     mems_.push_back(m);
+    host_view_note(m, s.raw, row0);  // (a stack in host memory: the CPU's rows of it)
     return m;
   }
   // whether matrices can be loaded as views of one stack: one type and row length, every view starting at a multiple

@@ -1176,21 +1176,40 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     auto feed = [&](int s) -> const std::vector<float>& {
       tp.bind(s);
       tp.reset();
+      for (int r = 0; r < gpus; ++r) tp.shard(r).reset_drafter_choice();
       return tp.forward(prompt.data(), (int)prompt.size() - s);
     };
     std::vector<std::vector<uint64_t>> alone(NS), batched(NS);
+    // (with a drafter: a drafted step of each slot before the batched ones and one after, as on one GPU)
+    using Drafted = std::pair<std::vector<int>, std::vector<uint64_t>>;  // the drafts, their verified rows
+    std::vector<Drafted> before[2], after[2];
+    auto draft_step = [&](int t, std::vector<Drafted>& to) {
+      if (!tp.mtp_drafting()) return t;
+      Drafted d;
+      bool copied = false;
+      const std::vector<float>& l = tp.draft_verify(t, e0.opt.mtp_drafts, nullptr, d.first, copied);
+      const int nd = (int)d.first.size();
+      for (int k = 0; k <= nd; ++k) d.second.push_back(fnv(&l[k * V]));
+      int acc = 0;
+      while (acc < nd && argmax(&l[acc * V]) == d.first[acc]) ++acc;
+      t = argmax(&l[acc * V]);
+      tp.verify_done_all(acc);
+      to.push_back(d);
+      return t;
+    };
     std::vector<int> sl(NS), tk(NS);
     for (int s = 0; s < NS; ++s) {  // each slot alone, K greedy steps
-      int t = argmax(feed(s).data());
+      int t = draft_step(argmax(feed(s).data()), before[0]);
       for (int k = 0; k < K; ++k) {
         const std::vector<float>& l = tp.forward(&t, 1);
         alone[s].push_back(fnv(l.data()));
         t = argmax(l.data());
       }
+      draft_step(t, after[0]);
     }
     for (int s = 0; s < NS; ++s) {
       sl[s] = s;
-      tk[s] = argmax(feed(s).data());
+      tk[s] = draft_step(argmax(feed(s).data()), before[1]);
     }
     for (int k = 0; k < K; ++k) {  // the same K steps, every slot in one pass
       const std::vector<float>& l = tp.forward_batch(sl, tk);
@@ -1199,8 +1218,18 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
         tk[s] = argmax(&l[s * V]);
       }
     }
-    const bool same = alone == batched;
+    bool same = alone == batched;
     printf("batched vs each slot alone, %d slots x %d steps: logits %s\n", NS, K, same ? "bit-identical" : "DIFFER");
+    if (tp.mtp_drafting()) {
+      for (int s = 0; s < NS; ++s) {
+        tp.bind(s);
+        draft_step(tk[s], after[1]);
+      }
+      const bool ok = before[0] == before[1] && after[0] == after[1];
+      printf("drafted steps before and after them, %d slots: drafts %s, verified rows %s\n", NS,
+             ok ? "the same" : "DIFFER", ok ? "bit-identical" : "DIFFER");
+      same = same && ok;
+    }
     const int reps = 16;
     for (int B = 1; B <= std::min(NS, tp.batch_rows()); ++B) {
       double best = 1e30, one = 1e30, wait = 0;
@@ -1774,7 +1803,7 @@ static int run_main(int argc, char** argv) {
           {!ppl_file.empty(), "--perplexity"}, {ckpt_check, "--ckpt-check"}, {sample_check, "--sample-check"},
           {feed_step > 0, "--feed-step"},
           {layers && !kl_ref.empty(), "--kl-ref"}, {layers && kl_decode, "--kl-decode"},
-          {layers && slots_check, "--slots-check"}, {layers && bench_batch > 1, "--bench-batch"}};
+          {layers && bench_batch > 1, "--bench-batch"}};
       for (const auto& [on, name] : one)
         if (on) {
           zlog::eprintf("%s does not run on a model split %s\n", name, layers ? "by layers" : "over GPUs");
@@ -1965,10 +1994,12 @@ static int run_main(int argc, char** argv) {
     return 0;
   }
   warn_gpu_neighbours();
-  if (gpus > 1 && split_mode == "layer" && snap_test) {  // (the last stage drives the split, its calls mirrored)
+  // (the last stage drives the split, its calls mirrored)
+  if (gpus > 1 && split_mode == "layer" && (snap_test || slots_check)) {
+    if (slots_check) eo.slots = 2;
     PpEngine pp(model, eo, gpus, split_shares);
     pp.serve();
-    return run_snap_test(pp.last(), toks, true);
+    return slots_check ? run_slots_check(pp.last(), toks, n_gen) : run_snap_test(pp.last(), toks, true);
   }
   if (gpus > 1 && split_mode == "layer") {
     return run_pp(model, eo, gpus, split_shares, toks, n_gen, bench_pp, dump_logits, show, prof || prof_gen, prof_gen,
@@ -2240,7 +2271,9 @@ static int run_main(int argc, char** argv) {
     if (!eng.batch_ok()) { zlog::eprintf("--bench-batch: no batched decoding for this model\n"); return 1; }
     bool tops_same = true;
     {  // (2026-11-19) the check the split model's form has: K greedy steps of every slot in one pass against each
-       // slot alone, logits compared bit for bit; where they differ, the largest difference and the top tokens
+       // slot alone, logits compared bit for bit; where they differ, the largest difference and the top tokens.
+       // With a drafter each slot drafts one step before them and one after, as a chat does that others join and leave:
+       // the drafts and their verified rows are compared too
       const int K = 8;
       std::vector<std::vector<std::vector<float>>> alone(NS);
       auto argmax = [](const std::vector<float>& l, size_t off, size_t V) {
@@ -2250,18 +2283,40 @@ static int run_main(int argc, char** argv) {
       auto feed = [&](int s) -> const std::vector<float>& {
         eng.bind(s);
         eng.reset();
+        eng.reset_drafter_choice();  // (as the server does for a conversation that starts over)
         return eng.forward(toks.data(), (int)toks.size() - s);
       };
       size_t V = 0;
+      struct Drafted { std::vector<int> drafts; std::vector<float> rows; };
+      std::vector<Drafted> before[2], after[2];  // [0] each slot alone, [1] around the batched steps
+      // the bound slot drafts after token t, its accepted drafts settled; returns the token to go on with
+      auto draft_step = [&](int t, std::vector<Drafted>& to) {
+        if (!eng.has_mtp) return t;
+        Drafted d;
+        d.drafts = eng.mtp_draft(t, eng.opt.mtp_drafts);
+        if (d.drafts.empty()) {
+          d.rows = eng.forward(&t, 1);
+          to.push_back(d);
+          return argmax(d.rows, 0, V);
+        }
+        d.rows = eng.verify(t, d.drafts);
+        d.rows.resize((1 + d.drafts.size()) * V);
+        int acc = 0;
+        while (acc < (int)d.drafts.size() && argmax(d.rows, acc * V, V) == d.drafts[acc]) ++acc;
+        eng.verify_done(acc);
+        to.push_back(d);
+        return argmax(d.rows, acc * V, V);
+      };
       for (int s = 0; s < NS; ++s) {
         const std::vector<float>& l0 = feed(s);
         V = l0.size();
-        int t = argmax(l0, 0, V);
+        int t = draft_step(argmax(l0, 0, V), before[0]);
         for (int k = 0; k < K; ++k) {
           const std::vector<float>& l = eng.forward(&t, 1);
           alone[s].push_back(l);
           t = argmax(l, 0, V);
         }
+        draft_step(t, after[0]);
       }
       // the slots of a pass: all of them, then from three slots on sets as a server's chats leave them: every other one
       // (a chat between two has ended), and three out of order
@@ -2275,7 +2330,9 @@ static int run_main(int argc, char** argv) {
       for (const std::vector<int>& sl : sets) {
         const int B = (int)sl.size();
         std::vector<int> tk(B);
-        for (int b = 0; b < B; ++b) tk[b] = argmax(feed(sl[b]), 0, V);
+        before[1].clear();
+        after[1].clear();
+        for (int b = 0; b < B; ++b) tk[b] = draft_step(argmax(feed(sl[b]), 0, V), before[1]);
         int diff_rows = 0, top_same = 0;
         double max_d = 0;
         for (int k = 0; k < K; ++k) {
@@ -2302,10 +2359,22 @@ static int run_main(int argc, char** argv) {
           printf("batched vs each slot alone, %d slots x %d steps%s: logits DIFFER in %d of %d rows (largest "
                  "difference %.4f), top token the same in %d / %d\n",
                  B, K, which.c_str(), diff_rows, B * K, max_d, top_same, B * K);
+        if (!eng.has_mtp) continue;
+        int bad_d = 0, bad_r = 0;
+        for (int b = 0; b < B; ++b) {
+          eng.bind(sl[b]);
+          draft_step(tk[b], after[1]);
+          const Drafted &b0 = before[0][sl[b]], &a0 = after[0][sl[b]];
+          bad_d += b0.drafts != before[1][b].drafts || a0.drafts != after[1][b].drafts;
+          bad_r += b0.rows != before[1][b].rows || a0.rows != after[1][b].rows;
+        }
+        printf("drafted steps before and after them, %d slots%s: drafts %s, verified rows %s\n", B, which.c_str(),
+               bad_d ? "DIFFER" : "the same", bad_r ? "DIFFER" : "bit-identical");
+        tops_same = tops_same && bad_d == 0;
       }
       if (NS >= 3) {  // (slots that join and leave between steps: every third step without each, one alone after four)
         std::vector<int> tk(NS), at(NS, 0);
-        for (int s = 0; s < NS; ++s) tk[s] = argmax(feed(s), 0, V);
+        for (int s = 0; s < NS; ++s) tk[s] = draft_step(argmax(feed(s), 0, V), before[1]);  // (as alone[s] began)
         int diff_rows = 0, rows = 0, passes = 0;
         for (int k = 0; *std::min_element(at.begin(), at.end()) < K; ++k) {
           std::vector<int> sl, in;
@@ -2380,42 +2449,43 @@ static int run_main(int argc, char** argv) {
           if (ms > 0.2 || a[n] > 0.2) printf("    %-20s alone %7.2f  batched %7.2f  (%.2fx)\n", n.c_str(), a[n], ms, a[n] > 0 ? ms / a[n] : 0.0);
       }
     }
-    if (eng.has_mtp)  // with drafts (as many as B slots' rows fit one pass; none accepted, the same work every step)
-      for (int B = 2; B <= NS && 2 * B <= eng.batch_verify_rows(); ++B) {
-        const int nd = std::min(eng.opt.mtp_drafts, eng.batch_verify_rows() / B - 1);
-        double alt = 1e30, bat = 1e30;
-        for (int round = 0; round < 3; ++round) {
-          auto t0 = std::chrono::steady_clock::now();
-          for (int r = 0; r < reps / 2; ++r)
-            for (int b = 0; b < B; ++b) {  // each slot alone, in turn
-              eng.bind(b);
-              eng.verify(toks[b], eng.mtp_draft(toks[b], nd));
-              eng.verify_done(0);
-            }
-          alt = std::min(alt, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
-          t0 = std::chrono::steady_clock::now();
-          for (int r = 0; r < reps / 2; ++r) {  // the drafts of every slot, one verification pass, each settled
-            std::vector<int> sl;
-            std::vector<std::vector<int>> rows;
-            for (int b = 0; b < B; ++b) {
-              eng.bind(b);
-              std::vector<int> row{toks[b]};
-              for (int d : eng.mtp_draft(toks[b], nd)) row.push_back(d);
-              sl.push_back(b);
-              rows.push_back(row);
-            }
-            eng.verify_batch(sl, rows);
-            for (int b = 0; b < B; ++b) {
-              eng.bind(b);
-              eng.verify_done(0);
-            }
+    // two slots with drafts (as many as fit one pass; none accepted, the same work every step), where the model takes
+    // two slots' drafts in one pass (Qwen4 and Flash Next do not)
+    if (const int B = 2; eng.batch_verify_ok() && NS >= B && 2 * B <= eng.batch_verify_rows()) {
+      const int nd = std::min(eng.opt.mtp_drafts, eng.batch_verify_rows() / B - 1);
+      double alt = 1e30, bat = 1e30;
+      for (int round = 0; round < 3; ++round) {
+        auto t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < reps / 2; ++r)
+          for (int b = 0; b < B; ++b) {  // each slot alone, in turn
+            eng.bind(b);
+            eng.verify(toks[b], eng.mtp_draft(toks[b], nd));
+            eng.verify_done(0);
           }
-          bat = std::min(bat, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
+        alt = std::min(alt, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
+        t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < reps / 2; ++r) {  // the drafts of every slot, one verification pass, each settled
+          std::vector<int> sl;
+          std::vector<std::vector<int>> rows;
+          for (int b = 0; b < B; ++b) {
+            eng.bind(b);
+            std::vector<int> row{toks[b]};
+            for (int d : eng.mtp_draft(toks[b], nd)) row.push_back(d);
+            sl.push_back(b);
+            rows.push_back(row);
+          }
+          eng.verify_batch(sl, rows);
+          for (int b = 0; b < B; ++b) {
+            eng.bind(b);
+            eng.verify_done(0);
+          }
         }
-        eng.bind(0);
-        printf("B %d with %d drafts each: %.1f ms per step of every slot in turn, %.1f ms batched: %.2fx\n", B, nd, alt, bat,
-               alt / bat);
+        bat = std::min(bat, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (reps / 2));
       }
+      eng.bind(0);
+      printf("B %d with %d drafts each: %.1f ms per step of every slot in turn, %.1f ms batched: %.2fx\n", B, nd, alt, bat,
+             alt / bat);
+    }
     return tops_same ? 0 : 1;  // (another token than the slot alone: a failure; rounding in the logits is only said)
   }
   if (sample_check) {

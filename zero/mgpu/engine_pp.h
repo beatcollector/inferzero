@@ -1043,6 +1043,9 @@ inline size_t pp_pipe_seg_for(const Engine& last) {
   const size_t step = (size_t)std::max(1, last.pp_front_->pipe_plan_step());
   // (several slots: a request that arrives waits for the call's end; partial expert cache uses large segments, so
   //  two pieces keep overlap without multi-minute waits, #319)
-  if (last.opt.slots > 1) return (last.pp_front_->pipe_partial_cache() ? 2 : 8) * step;
+  // (ARC_PP_PIPE_SEG=n: calls of n pieces, 8 unset, where every expert is cached; more keep the GPUs busier between
+  //  two calls, and a request that arrives meanwhile waits longer)
+  static const int seg = getenv("ARC_PP_PIPE_SEG") ? std::clamp(atoi(getenv("ARC_PP_PIPE_SEG")), 2, 64) : 8;
+  if (last.opt.slots > 1) return (size_t)(last.pp_front_->pipe_partial_cache() ? 2 : seg) * step;
   return std::max<size_t>(4 * step, ((size_t)std::max(0, last.ctx) + step - 1) / step * step);
 }

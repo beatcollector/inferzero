@@ -2125,6 +2125,23 @@ inline cl_int clEnqueueWriteBuffer(cl_command_queue, cl_mem b, cl_bool, size_t o
   zrt::sync();
   return CL_SUCCESS;
 }
+namespace zrt {
+// rows of n bytes, one after the other at host, to b at off, off + stride, ..: one wait for all of them
+inline cl_int write_rows(cl_mem b, size_t off, size_t stride, size_t n, size_t rows, const void* host) {
+  gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (as clEnqueueWriteBuffer counts it)
+  if (rows == 0 || out_of_bounds("write", b, off, (rows - 1) * stride + n)) return -30;
+  const WhyDefault why("write");
+  const std::lock_guard<std::mutex> lk(D().stage_mu);
+  char* s = staging(rows * n);
+  sync();  // (the bounce buffer may still be read by an earlier copy)
+  memcpy(s, host, rows * n);
+  if (stride == n) n *= rows, rows = 1;
+  for (size_t r = 0; r < rows; ++r)
+    ZE_CHECK(zeCommandListAppendMemoryCopy(imm(), b->ptr + off + r * stride, s + r * n, n, nullptr, 0, nullptr));
+  sync();
+  return CL_SUCCESS;
+}
+}  // namespace zrt
 inline cl_int clEnqueueFillBuffer(cl_command_queue, cl_mem b, const void* pattern, size_t ps, size_t off, size_t n,
                                   cl_uint, const cl_event*, cl_event* ev) {
   zrt::gpu_writes.fetch_add(1, std::memory_order_relaxed);  // (a GPU buffer may change: the host CPU path's input copy is stale, engine_hostcpu.h)

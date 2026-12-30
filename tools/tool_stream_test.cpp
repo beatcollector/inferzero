@@ -198,7 +198,12 @@ int main(int argc, char** argv) {
     const std::string q2 = "s = \"<tool_call>\\n<function=read>\\n<parameter=path>\\nx\\n</parameter>\\n"
                            "</function>\\n</tool_call>\";";
     const std::string q3 = "<function=read><parameter=path>x</parameter></function>";
-    for (const std::string& v : {q1, q2, q3, "a\n" + q1 + "\nb " + q3 + "\n" + q2, q1 + "\n" + q1 + "\n\n",
+    // (qn: a quoted call whose own value quotes a call)
+    const std::string qn = "<tool_call>\n<function=write>" + par + "content>\n" + q1 + "\nb " + q3 + end;
+    const std::string qnn = "<tool_call>\n<function=write>" + par + "content>\n" + qn + "\nc" + end;
+    for (const std::string& v : {q1, q2, q3, "a\n" + q1 + "\nb " + q3 + "\n" + q2, q1 + "\n" + q1 + "\n\n", qn,
+                                 "x " + qn + "\n" + q1 + " y", qnn,
+                                 std::string("a </function> b"), q1 + "\n</function>\n" + q3,
                                  std::string("open = \"<function=\" + name;"), std::string("<function=x> alone")}) {
       const std::string t =
           "<tool_call>\n<function=write>" + par + "path>\no\n</parameter>" + par + "content>\n" + v + end;
@@ -220,6 +225,29 @@ int main(int argc, char** argv) {
         if (c.size() != 1 || c[0].arguments["content"].str() != v)
           fail("a quoted call never closed", t, t.size(), c.empty() ? "none" : c[0].arguments.dump());
       }
+    // (and one that is never closed with further real calls after the call: they run, the value stops before them;
+    //  quoted calls in the value itself are no such run, as text follows them)
+    for (const std::string& v : {s1, s2, q1 + "\n" + s1, s1 + "\n" + q1, s1 + "\n" + q1 + "\n" + q1,
+                                 q1 + "\n" + q1 + "\n" + s1, "see <tool_call>\n" + s1 + "\nb", qn + "\n" + s1,
+                                 "a </function> b\n" + s1})
+      for (const std::string& more : {std::string(), "\n" + q1, "\n" + q1 + "\n" + q1 + "\n"}) {
+        const std::string t = "<tool_call>\n<function=write>" + par + "content>\n" + v + end + more;
+        check(t, qp, qw);
+        const auto c = qw(t);
+        const size_t want = more.empty() ? 1 : more.back() == '\n' ? 3 : 2;
+        if (c.size() != want || c[0].arguments["content"].str() != v || c.back().name != "write")
+          fail("a quoted call never closed, then real calls", t, t.size(), c.empty() ? "none" : c[0].arguments.dump());
+      }
+    // (whole parts of calls in any order: what is streamed stays the start of what the whole response gives)
+    std::mt19937 mix(7);
+    const std::vector<std::string> parts = {q1, q3, qn, s1, end, end, "\n", "x", "</function>", qnn,
+                                            "<tool_call>\n", "</parameter>",
+                                            "<tool_call>\n<function=write>" + par + "content>\n", "\n</function>"};
+    for (int it = 0; it < iters / 10 && failures <= 10; ++it) {
+      std::string t = "<tool_call>\n<function=write>" + par + "content>\n";
+      for (int n = mix() % 9; n > 0; --n) t += parts[mix() % parts.size()];
+      check(t, qp, qw);
+    }
     const auto lone = qw("<tool_call>\n<function=write>\n<parameter=content>\na</tool_call>");
     if (lone.size() != 1 || lone[0].arguments["content"].str() != "a") fail("a lone </tool_call>", "", 0, "");
   }

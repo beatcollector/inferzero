@@ -974,8 +974,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   // (Qwen4's one-token mixers in their faster forms since 2026-12-25. The B-series, generation: a B70 +2.0-2.7 %
   //  (#299), a B60 +2.5-3.5 % and a B50 +0.6-1.8 % (#302), a B580 +1.8-2.2 % on Windows (#302) and Linux. Alchemist
   //  with hc_up1's form alone: an A770 +0.2-0.9 %; hc_down1's spills there, -2.1 to -2.9 % (#125). The prompt's mixer
-  //  norm in one loop: a B60 +1.2 %, a B580 +0.4-0.9 %, a B50 +0.4 % (#302); a B70 (2,048 threads) is not measured)
-  if (x16 && dpas) d.hc_dec = 3, d.hc_cnorm_ilp = threads <= 1280;
+  //  norm in one loop: a B60 +1.2 %, a B580 +0.4-0.9 %, a B50 +0.4 % (#302), a B70 +0.2-0.5 % (#122))
+  if (x16 && dpas) d.hc_dec = 3, d.hc_cnorm_ilp = true;
   if (x8) d.hc_dec = 2;
   // (the W8 decode with its header first and none for experts without tokens, since 2026-12-25, bit for bit. 4K
   //  prompts: an A770 Qwen4 fast +1.2-2.1 % and Tiel-Coder +3.4 % (#125), a B70 +2.6-4.4 % (#304), a B580 +1.5 %

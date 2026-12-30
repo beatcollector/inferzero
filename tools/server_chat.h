@@ -820,6 +820,7 @@
         s.turn_cv_.notify_all();  // (a prompt that gives way to the steps: none left, yield_to_steps)
       }
     } gen_leave{*this};
+    size_t pace_g0 = 0;  // (tokens written at the last step: pace_step)
     for (int i = 0; i < max_tokens; ++i) {
       int t;
       // (every token the reasoning used, line breaks included. Sparing tokens of spaces / line breaks alone (against a
@@ -1114,10 +1115,13 @@
       const clk::time_point dg_t1 = clk::now();  // (the last step's tokens are out: its end, before any wait for turns)
       take_turns(lock, my_slot);  // (--slots; the drafts are settled here)
       eng_.cancel = nullptr;      // (another request's prompt may have set its own)
+      if (eng_.has_mtp || eng_.copy_on()) pace_step(gen.size() - pace_g0);
+      pace_g0 = gen.size();
       GenStep st;
       st.slot = my_slot;
       st.tok = t;
-      st.max_drafts = spec && (int)cached_.size() + 4 < eng_.ctx && i + 1 < max_tokens ? std::min(eng_.opt.mtp_drafts, max_tokens - i - 1) : 0;
+      const bool drafts_now = spec && may_draft() && (int)cached_.size() + 4 < eng_.ctx && i + 1 < max_tokens;
+      st.max_drafts = drafts_now ? std::min(eng_.opt.mtp_drafts, max_tokens - i - 1) : 0;
       DraftGuard& dg = slots_[my_slot].dg;
       if (spec) {  // (the last step measured to now; drafting off for this step while it loses: DraftGuard)
         if (dg_have) {

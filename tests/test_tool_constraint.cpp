@@ -155,6 +155,11 @@ int main(int argc, char** argv) {
           qwen.closed(open.substr(0, n), 0, 0) != std::string::npos)
         ++mismatches, printf("MISMATCH qwen quoted call never closed at %zu of %zu\n", n, open.size());
     }
+    // (with a further whole call behind it: the response may stop there too, not inside that call)
+    const std::string more = open + "\n<tool_call>" + head + "ls" + tail;
+    for (size_t n = open.size(); n <= more.size(); ++n)
+      if (qwen.may_stop(more.substr(0, n)) != (n <= open.size() + 1 || n == more.size()))  // (+ 1: the line break)
+        ++mismatches, printf("MISMATCH qwen may stop, a call behind an open one, at %zu of %zu\n", n, more.size());
     const std::string part = "\n<function=patch>\n<parameter=path>\n<function=x>\n<parameter=y>" + tail;
     for (const std::string& c : {part, call})
       if (qwen.may_stop(c)) ++mismatches, printf("MISMATCH qwen may stop: %s\n", c.c_str());

@@ -1319,9 +1319,18 @@
     CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hfin_, hlast_, (size_t)T * E4, 0, E4, 0, nullptr, nullptr));
     mtp_rows(toks, hfin_, T, p0, false);
   }
-  // The rows of accepted drafts (their MTP KV entries, now with the main model's hidden states) are processed
-  // lazily, together with the next draft.
+  // room for one more waiting row of each drafter (keep_draft_rows, engine_slots.h)
+  bool draft_room() const { return (int)pend_toks_.size() < kMaxDrafts && (!dfl_ || dfl_pend_ < dfl_vrows_rows_); }
+  // DFlash2's context rows that wait since batched steps, into its rings
+  void flush_dfl_pending() {
+    const int n = dfl_pend_;
+    dfl_pend_ = 0;
+    if (n > 0) dfl_commit(0, 0, n, pos - n, dfl_vrows_);
+  }
+  // The rows of accepted drafts and of batched steps (their MTP KV entries, with the main model's hidden states) are
+  // processed lazily, together with the next draft or before anything else reads or moves the conversation's state.
   void flush_mtp_pending() {
+    flush_dfl_pending();
     if (pend_toks_.empty()) return;
     const std::vector<int> t = pend_toks_;
     pend_toks_.clear();
@@ -1548,6 +1557,7 @@
       tp_bcast0(&u, 1);
       dfl_used_ = u != 0.0f;
     }
+    flush_dfl_pending();
     if (dfl_used_) {
       if (mtp_block_) mtp_sync_rows(tok);
       max_drafts = std::clamp(max_drafts, 1, std::clamp(opt.mtp_drafts, 1, std::min(kMaxDrafts, dfl_nd())));

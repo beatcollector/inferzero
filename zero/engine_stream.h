@@ -1665,6 +1665,9 @@
             w.raw = clCreateSubBuffer(L.rgu.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
             CL_CHECK(err);
             mems_.push_back(w.raw);
+            // (a stack in host memory: the CPU's rows of it, as one token's GEMV of the whole stack takes. Not with a
+            //  BF16 router, whose one token takes gu_sh, a part, on the GPU: 2-8 rows stay there with it)
+            if (!L.router_bf16) host_view_note(w.raw, L.rgu.raw, row0);
           }
           return w;
         };

@@ -278,7 +278,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `whisper.cl` | `wh_layernorm` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_qkv_split` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_self_attn` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
-| `engine_hostcpu.h (CPU)` | `host_cpu_gemv` | Phase 2 | the `host_cpu` strategy: one token's GEMV of a matrix kept in host memory, computed by the CPU (`ARC_HOST_CPU`, the discrete default) | golden with host weights (`ARC_HOST_WEIGHTS_GB`), gemm_check | old default |
+| `engine_hostcpu.h (CPU)` | `host_cpu_gemv` | Phase 2 | the `host_cpu` strategy: the GEMV of 1-8 rows of a matrix kept in host memory, computed by the CPU (`ARC_HOST_CPU`, the discrete default) | golden with host weights (`ARC_HOST_WEIGHTS_GB`), gemm_check | old default |
 | `engine_npu.h (NPU)` | `npu_qkv_start` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy for q / k / v, overlapped with the GPU | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_npu.h (NPU)` | `npu_rows` | Phase 2 (the 27B's `mtl-npu` setup) | the `npu` strategy: a dense product's rows on the Meteor Lake NPU | laptop (Meteor Lake NPU), golden with the NPU on | old default |
 | `engine_xcpu.h (CPU)` | `xcpu_run` | item 7 | ExpertTiles' `cpu_experts` strategy: the experts the GPU cache misses, computed by the CPU (`ARC_XCPU`) | golden 35B with `ARC_XCPU=1`, gemm_check experts | old default |

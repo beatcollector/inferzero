@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 
 static void check(bool ok, const std::string& what) {
   if (!ok) throw std::runtime_error(what);
@@ -142,6 +143,31 @@ static void check_plain_text(const Tokenizer& tokenizer, const std::string& fami
   check(chatinput::defuse_contents(tokenizer, same).dump() == same.dump(), family + ": ordinary messages changed");
 }
 
+// Every special token of the vocabulary made plain, and mixes of whole and cut ones with the mark: none is encoded as
+// a special token, and the text reads back as it was
+static void check_defused(const Tokenizer& tokenizer) {
+  const std::string mark = Tokenizer::kPlainMark;
+  const auto plain = [&](const std::string& s) {
+    const std::vector<int> ids = tokenizer.encode(tokenizer.defuse_specials(s), true);
+    for (int id : ids) check(!tokenizer.is_special(id), "a special token made plain is one again: " + s);
+    return tokenizer.decode(ids);
+  };
+  std::vector<std::string> parts = {"<", "|", ">", "<|", "|>", "im_start", "\n", " ", "x"};
+  for (const auto& [s, id] : tokenizer.special) {
+    check(plain(s) == s, "a special token made plain reads differently: " + s);
+    if (parts.size() > 400) continue;
+    parts.push_back(s);
+    for (size_t k = 1; k < s.size(); k += 3) parts.push_back(s.substr(0, k)), parts.push_back(s.substr(k));
+  }
+  for (size_t k = 1; k <= mark.size(); ++k) parts.push_back(mark.substr(0, k)), parts.push_back(mark.substr(k - 1));
+  std::mt19937 rng(7);
+  for (int it = 0; it < 20000; ++it) {
+    std::string s;
+    for (int n = 1 + rng() % 9; n > 0; --n) s += parts[rng() % parts.size()];
+    plain(s);
+  }
+}
+
 static void check_small() {
   check(chat::whole_utf8("caf\xC3\xA9") == "caf\xC3\xA9" && chat::whole_utf8("caf\xC3") == "caf" &&
             chat::whole_utf8("a\xF0\x9F\x98") == "a" && chat::whole_utf8("").empty(), "whole_utf8");
@@ -155,6 +181,7 @@ int main(int argc, char** argv) try {
   const GgufFile model(argv[1]);
   const Tokenizer tokenizer(model);
   check_part_seams(tokenizer);
+  check_defused(tokenizer);
   check_small();
   check_prompts(tokenizer, "q35", {});
   check_prompts(tokenizer, "q38", {.qwen38 = true});
