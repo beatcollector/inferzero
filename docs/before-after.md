@@ -115,9 +115,16 @@ That property is what every speed change is held to:
   - Launches: no more a pass on any model (the 27B on the A770, a token: 252 -> 243). `tests/launch_budget.txt`: nothing
     over; the rows that were under now hold what was counted (Muse Glimmer's drafts and checks 896 -> 647 and
     1,000 -> 751, the 4B's two and four chats 498 -> 450 and 642 -> 498; earlier work).
-  - A 245K's iGPU (no XMX), Nanbeige4.3 and the 9B: not measured yet. Nor the 140T, 140V and B390, nor
-    the removal itself: it also frees the old output buffer, 16 rows of the q heads (128 KB on Qwen4, 256 KB on the 27B
-    and 35B).
+  - A 245K's iGPU (no XMX; 2026-12-31, 128 tokens of code, in turns 1 2 2 1, the same text and the same passes in all
+    four runs of a model):
+
+    | Model | tok/s | Drafting, ms a pass | Accepted of drafted |
+    |---|---|---|---|
+    | Nanbeige4.3 Q6_K | 18.12 -> 19.11 (+5.5 %) | 46.4 -> 36.0 | 91 of 137 -> 91 of 139 |
+    | Qwen3.5 9B | 18.31 -> 20.02 (+9.3 %) | 44.2 -> 27.0 | 93 of 117 -> 93 of 118 |
+
+  - Not measured: the 140T, 140V and B390, nor the removal itself. It also frees the old output buffer, 16 rows of the
+    q heads (128 KB on Qwen4, 256 KB on the 27B and 35B).
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
   a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it
