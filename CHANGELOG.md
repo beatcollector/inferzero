@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **NemoChonk UD-Q4_K_XL generates about 4 % faster** on four Pro B50s and a B60 (25.8 -> 26.9 tokens/s), the same results
+  bit for bit: four products of a layer in one. On for B-series cards and the iGPUs with 16-lane XMX, with files that
+  hold those four matrices in one type (by catduckgnaf, #356).
+- **MoE models with 2-8 chats at once, or with a drafter: the experts' gate / up 0.7-1.5 % faster** on B-series cards
+  and the iGPUs with 16-lane XMX, the same results bit for bit (by catduckgnaf, #357; measured on a Pro B60).
 - **Fixed: NemoChonk on an Arc A770 or A750 read the wrong earlier tokens when writing answers in long chats.** Without a
   drafter, the queries of its trained sparse attention were left over from the prompt instead of being computed for each
   new token. Other cards and other models are not affected.
