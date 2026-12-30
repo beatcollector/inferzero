@@ -766,11 +766,13 @@ class Server {
       wipe_bound();
     }
   }
-  // the bound slot's engine state from scratch: no position, no recurrent-state snapshots
+  // the bound slot's engine state from scratch: no position, no recurrent-state snapshots (nor the host's: the next
+  // prompt writes its keys over the ones they belong to)
   void wipe_bound() {
     try {
       eng_.reset();
       for (int k = 0; k < kSnaps; ++k) eng_.drop_snapshot(k);
+      eng_.drop_host_snapshot();
     } catch (...) {
     }
   }
