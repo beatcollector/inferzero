@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-30: released as 2026.12.30.01
+
 - **NemoChonk UD-Q4_K_XL generates about 4 % faster** on four Pro B50s and a B60 (25.8 -> 26.9 tokens/s), the same results
   bit for bit: four products of a layer in one. On for B-series cards and the iGPUs with 16-lane XMX, with files that
   hold those four matrices in one type (by catduckgnaf, #356).
