@@ -80,6 +80,51 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, the DFlash2 drafter's attention on the shared float attention, the default on every GPU**
+  (`zero/engine_drafters.h` dfl_attn; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).
+  Before (`ARC_DFL_ATTN=1`): a kernel of its own, `dfl_attn_t`, on an A770 in four work-groups a KV head; it, `dfl_attn`
+  and their switches are removed. Now the split form the other
+  models' tokens use, which also quantizes the output. The drafts only: the main model decides every token.
+  The box (Linux, compute runtime 26.44), `runz`, greedy, 256 tokens of code / of a story, context 4,096. One counted
+  run before (the first, colder one left out) against two after; the rows with * in turns, two or four runs of each:
+
+  | Model | A770 tok/s, code | A770, story | B580, code | B580, story |
+  |---|---|---|---|---|
+  | Qwen4 35B-A3B | 106.4 -> 106.6 * | 68.0 -> 68.8 | 107.1 -> 110.6 | 81.5 -> 84.8 |
+  | Qwen3.5 9B | 106.7 -> 111.5 | 51.7 -> 54.7 | 119.6 -> 119.7 | 58.9 -> 58.9 |
+  | Qwen3.6 35B-A3B | 139.8 -> 147.4 | 83.4 -> 89.7 * | 59.7 -> 59.3 * | 136.3 -> 136.8 |
+  | Qwen3.8 27B | 62.4 -> 64.8 | 36.7 -> 37.7 | 28.3 -> 27.0 (28.8, 25.2) | 15.7 -> 15.6 |
+  | Muse Glimmer | 43.7 -> 44.6 | 25.2 -> 25.9 | does not fit | does not fit |
+  | Spark-X2.6 (DSpark) | 145.4 -> 156.2 | 81.3 -> 86.0 | 176.1 -> 174.6 * | 121.8 -> 121.7 * |
+
+  - **The cost on a B580: the 35B's drafting takes 2.7 % longer a pass** (2.88 -> 2.96 ms), about 0.1 % of its time.
+    Spark-X2.6's drafter takes the same 2.54 ms of GPU time a step.
+  - The B580's two rows in turns that are 0.8 % lower had 155 drafts accepted instead of 156 and 199 instead of 201, so
+    one and two passes more of the main model: the two forms round differently. Over all 24 pairs of runs (Muse
+    Glimmer on the B580 too) neither accepts more: 3,691 drafts and 2,443 passes with both (the B580 1,230 -> 1,232
+    passes, the A770 1,213 -> 1,211).
+  - The 27B has 2.4 GiB of its weights in RAM on the B580, set by hand for both, and its runs lie further apart than the
+    forms. The 35B's code runs there each started from the same cached experts.
+  - Where the gain comes from on the A770: Spark-X2.6's drafter 4.56 -> 3.69 ms of GPU time a step.
+  - Answers: the same text with both on both cards, every model. The 27B's story on the B580 first differed: the
+    form's own 2.1 MB buffer had moved one more matrix to RAM (2.30 instead of 2.29 GiB), whose products round
+    differently on the CPU.
+  - Memory: that buffer is gone, the partial sums use one that is idle while a block is drafted. Expert slots, GPU
+    buffers and weights in RAM are then the same on Qwen4, the 9B, 35B and 27B. With prompt chunks too short for it
+    (Qwen4 at 1,024) it keeps 1.1 MB of its own: one expert slot of 8,432 on the B580.
+  - Launches: no more a pass on any model (the 27B on the A770, a token: 252 -> 243). `tests/launch_budget.txt`: nothing
+    over; the rows that were under now hold what was counted (Muse Glimmer's drafts and checks 896 -> 647 and
+    1,000 -> 751, the 4B's two and four chats 498 -> 450 and 642 -> 498; earlier work).
+  - A 245K's iGPU (no XMX; 2026-12-31, 128 tokens of code, in turns 1 2 2 1, the same text and the same passes in all
+    four runs of a model):
+
+    | Model | tok/s | Drafting, ms a pass | Accepted of drafted |
+    |---|---|---|---|
+    | Nanbeige4.3 Q6_K | 18.12 -> 19.11 (+5.5 %) | 46.4 -> 36.0 | 91 of 137 -> 91 of 139 |
+    | Qwen3.5 9B | 18.31 -> 20.02 (+9.3 %) | 44.2 -> 27.0 | 93 of 117 -> 93 of 118 |
+
+  - Not measured: the 140T, 140V and B390, nor the removal itself. It also frees the old output buffer, 16 rows of the
+    q heads (128 KB on Qwen4, 256 KB on the 27B and 35B).
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
   a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it
@@ -1711,6 +1756,19 @@ That property is what every speed change is held to:
 
   Qwen4 fast at 2 rows with computed signs: 54.41, 54.65 tok/s (+0.8 %), less than the 64 values. Prompts and memory:
   unchanged.
+- **2026-12-25, the DFlash2 drafter's attention in four work-groups a KV head on Alchemist, bit for bit**
+  (`dfl_attn_t`, two heads a group, `zero/kernels/ops_dflash.cl`; `GpuDefaults::dfl_attn_p`; `ARC_DFL_ATTN_P=1`: as before). One
+  group held the queries and sums of a KV head's 8 query heads, more than its registers: 7,392 bytes a thread spilled
+  at 128 registers and 2,880 at 256. Four groups of two heads spill none at 128. An A770 (Linux, xe), Qwen4
+  UD-IQ2_XXS with DFlash2, 300 tokens, both runs of each form, the same text in every run:
+
+  | Text | Drafting ms, before | after | Generation tok/s, before | after |
+  |---|---|---|---|---|
+  | long | 515, 433 | 325, 324 | 107.2, 112.5 | 116.5, 116.4 |
+  | code | 400, 396 | 300, 300 | 100.6, 100.3 | 103.8, 104.4 |
+
+  Two groups took 434 and 456 ms on the long text, 316 and 406 on code. Drafters with 8 query heads a KV head only;
+  the other GPU kinds as before.
 - **2026-12-25, the sum of a token's experts in vectors at 128 registers, opt-in** (`ARC_MOE_COMBINE=1`; `moe.cl`
   `moe_combine_vec`, `moe_combine_vec1`, `tp.cl` `tp_moe_combine_vec`; catduckgnaf's PR #313). Before: `moe_combine` at
   256 registers, one value a work-item. After, with =1: 128 registers, so twice the threads, and four values a
