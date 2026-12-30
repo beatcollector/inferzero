@@ -80,6 +80,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, the experts' scale transpose left out in passes of 2-8 rows on 16-lane XMX, bit for bit**
+  (`GpuDefaults::moe_asct_small`, `ARC_MOE_ASCT`; by catduckgnaf, #357). Before: `asc_transpose` ran in front of the
+  experts' gate / up in every pass of more than one row. After: only in prompt chunks (more than 8 rows) on the
+  B-series and the iGPUs with 16-lane XMX, one launch fewer a MoE layer; the other GPU kinds as before. A Pro B60,
+  Linux, driver 26.44.40734.8, NemoChonk Preview UD-IQ2_XXS, fast mode, `--bench-batch 8 --prof-gen`, on / off / off /
+  on, `moe_gateup` ms a step:
+
+  | Chats | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+  |---|---|---|---|---|---|---|---|---|
+  | Before | 3.45 | 6.44 | 8.96 | 10.81 | 14.11 | 15.81 | 17.07 | 18.01 |
+  | After | 3.45 | 6.40 | 8.87 | 10.68 | 13.92 | 15.57 | 16.83 | 17.76 |
+
+  About -0.3 % of a whole step at four chats. The logits are the same byte for byte, and so is the batched check of 8
+  slots. Not measured: the iGPUs, a drafter's check passes. No memory is taken.
 - **2026-12-30, the prompt's mixer norm in one loop on a B70 too, bit for bit** (`ARC_HC_CNORM_ILP=1`;
   `zero/gemm/kind_defaults.h` defaults_for; measured by hibagus, #122). Before: the default on the B-series but not on
   the B70, where nobody had timed it. After: on every B-series card. Arc Pro B70, Linux, driver 26.40.40196.8, release

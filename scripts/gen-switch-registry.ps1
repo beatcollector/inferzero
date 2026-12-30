@@ -323,6 +323,8 @@ $overrides["KERNEL_TRIM"] = "on for every kind since 2026-12-29 (a kernel compil
   "files: a quicker first start, the same calculation); =0 off"
 $overrides["HC_CNORM_ILP"] = "the default on the B-series since 2026-12-25, the B70 since 2026-12-30, and on the " +
   "iGPUs with 16-lane XMX (bit for bit, the norm's sums of all streams in one loop): =1 on, =0 off"
+$overrides["MOE_ASCT"] = "the experts' activation scales transposed first, bit for bit: in prompt chunks, " +
+  "and in passes of 2-8 rows except on 16-lane XMX (since 2026-12-30); =0 never, =1 every pass"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +

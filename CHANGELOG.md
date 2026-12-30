@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **MoE models with 2-8 chats at once, or with a drafter: the experts' gate / up 0.7-1.5 % faster** on B-series cards
+  and the iGPUs with 16-lane XMX, the same results bit for bit (by catduckgnaf, #357; measured on a Pro B60).
 - **Qwen4 on an Arc Pro B70: 4K prompts 0.2-0.5 % faster**, the same results bit for bit: the mixers' norm in one loop, as
   on the other B-series cards since 25 December (measured by hibagus, #122).
 - **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With
