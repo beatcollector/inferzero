@@ -123,8 +123,12 @@ That property is what every speed change is held to:
     | Nanbeige4.3 Q6_K | 18.12 -> 19.11 (+5.5 %) | 46.4 -> 36.0 | 91 of 137 -> 91 of 139 |
     | Qwen3.5 9B | 18.31 -> 20.02 (+9.3 %) | 44.2 -> 27.0 | 93 of 117 -> 93 of 118 |
 
-  - Not measured: the 140T, 140V and B390, nor the removal itself. It also frees the old output buffer, 16 rows of the
-    q heads (128 KB on Qwen4, 256 KB on the 27B and 35B).
+  - The build with the old kernels taken out against the one before it (128 tokens of code; Qwen4, the 9B and Spark-X2.6
+    on both cards, the 35B and Muse Glimmer on the A770): the same text, drafts and launches a pass in all eight pairs.
+    Six pairs timed again in the other order are within 0.3 %, the 9B and the 35B on the A770 +1.0 and -0.7 % in one
+    pair. The removal also frees the old output buffer, 16 rows of the q heads (128 KB on Qwen4, 256 KB on the 27B and
+    35B).
+  - Not measured: the 140T, 140V and B390.
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
   a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it
