@@ -206,7 +206,8 @@ setup.cmd   setup.ps1: checks, builds, downloads models, connects Pi;  build.ps1
   runs `runz --slots-check` (two conversations alone, interleaved and batched: bit-identical; misuse refused; a
   slot's memory counted exactly), and `tests/fail_inject.ps1` makes a generation pass fail on purpose
   (`ARC_FAIL_PASS=N`): the requests of that pass get an error (a streamed one an error event), the server stays up,
-  and the next answers are the same as before the failure.
+  and the next answers are the same as before the failure. `ARC_FAIL_PASS=pN` makes the N-th layer of a prompt fail
+  instead; no test in the repository uses it yet.
 - Mean KL of the next-token distributions vs the f32 reference: Qwen3.5-4B 0.0021; Qwen3.6-35B-A3B 0.0008 with the
   GSQ file, 0.004-0.008 with UD-IQ4_XS (generation path); Flash Next 0.0143 (363 tokens),
   0.0186 at 3.5K. `tools/ref_forward` can also simulate each engine rounding on its own

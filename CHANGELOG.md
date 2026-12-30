@@ -52,6 +52,21 @@
   launchers offer the Q4_K_M file with the drafter (`spark`, 4.8 GB). With the drafter a B580 writes code at 223 tok/s
   (Q4_K_M; 101 without it) and prose at 123, an A770 140 (75) and 83 (75), the same text. The drafter's weights are kept
   in 4 bits, faster than in 8 and 0.25 GiB smaller (`ARC_DFL_Q4=0`: 8 bits).
+- **An error inside a prompt no longer ends the server because of the DFlash2 drafter.** After an error that the engine
+  reports itself (a full context, no memory for a buffer, a card of a split model that gives no answer) the drafter was
+  still given its part of the prompt; a second error there ended the program. That step is left out now after an error,
+  and a stopped prompt still hands over the part it has read. A driver error ends the program as before. Found by
+  reading the code, then shown with two errors made on purpose: the old server ended, the new one answers on (by
+  lact-lab, #362).
+- **After an error inside a prompt the conversation starts over.** The recurrent states of the layers that had run were
+  already moved on, and the next request of that conversation could go on from them and give another answer (seen with
+  an error made on purpose). Now its prompt is read again from the start.
+- **Several GPUs with `--split layer`: the large dense products of an answer computed by all the cards at once**
+  (`ARC_HYBRID=1`, off by default; by catduckgnaf, #360, issue #341). On a Pro B60 and four Pro B50s: NemoChonk
+  UD-Q4_K_XL 30.8 -> 49.2 tokens/s, a dense 9B in Q8_0 27.3 -> 44.4, a Qwen4 35B with MTP 91.9 -> 98.1. The same
+  results bit for bit, compared at load. The slices are held twice (0.75 to 5.5 GiB in all there), so it needs free GPU
+  memory; not in Precise mode, not with experts read from RAM or the SSD, and not with cards on different drivers (an
+  A-series beside a B-series card may be): it is then left out, and the load says so.
 
 ## 2026-12-30: released as 2026.12.30.01
 

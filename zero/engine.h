@@ -35,6 +35,7 @@
 #include <chrono>
 #include <climits>  // (INT_MAX in the parts below: GCC 16's libstdc++ no longer brings it in through other headers, issue #27)
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -1347,7 +1348,21 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     struct SegPos { Engine& e; int p0; ~SegPos() { if (!e.pp_seg_final_) e.pos = p0; } } seg_pos{*this, pos};
     if (has_mtp) flush_mtp_pending();
     if (has_ple()) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
-    struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
+    // (nothing is launched while an exception is on its way out: a second one there would end the process, #361. A
+    //  cancel hands the drafter its finished rows itself: cancel_here)
+    struct DflCommit {
+      Engine& e;
+      int p0, uncaught = std::uncaught_exceptions();
+      ~DflCommit() noexcept(false) {
+        if (!e.dfl_) return;
+        if (std::uncaught_exceptions() != uncaught) {
+          e.dfl_cap_lo_ = e.dfl_cap_base_ = e.dfl_cap_end_ = 0;
+          e.dfl_rows_lo_ = INT_MAX, e.dfl_rows_hi_ = 0;
+          return;
+        }
+        e.dfl_commit_prompt(p0);
+      }
+    } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n, later);
     struct CkDone { std::vector<int>& w; ~CkDone() { w.clear(); } } ck_done{ck_want_};  // (ckpt_inside: this call only)
     if (by_segments(n)) {
@@ -1391,7 +1406,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     } prog_fn{zrt::D(), *this, n};
     TailStop tail(*this);
     for (int c0 = 0; c0 < n; c0 += step) {
-      if (c0 > 0 && cancelled()) throw Cancelled();  // between chunks the state is complete
+      if (c0 > 0 && cancelled()) cancel_here();  // between chunks the state is complete
       const int T = std::min(step, n - c0);
       const bool follows = c0 + T < n || more > 0;
       tail.rows(follows ? 0 : T);
@@ -1409,6 +1424,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
         tail.run_layer(L, T, Mp, follows);
+        fail_prompt_layer(T);
         const size_t ln = (size_t)(&L - layers_.data()) + 1;
         if (marks && (ln % mark_every == 0 || ln == layers_.size()))
           zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
@@ -1475,7 +1491,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       return T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
     };
     if (cancel) {
-      if (cancelled()) throw Cancelled();  // (between segments)
+      if (cancelled()) cancel_here();  // (between segments)
       keep_block();
     }
     cl_mem ple_saved = ple_emb_;
@@ -1545,6 +1561,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         }
       }
       ck.layer_done();
+      fail_prompt_layer(n);
       if (progress && !pp_chunked_) {
         const int total = prog_total_ ? prog_total_ : n;
         progress(prog_base_ + (int)((double)n * (li + 1) / layers_.size()), total);
@@ -3025,7 +3042,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       if (hp.hc_lin) stream_read(out_hcl_, normw, r0, n, 16, 1, hco_);
       else  // (after the last FFN combine)
         hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0, 2 * hp.n_layer - 1);
-      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
+      else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
@@ -3039,7 +3057,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", kn, 2, gws, lws);
-    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
+    else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }
@@ -3054,4 +3073,5 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 };
 
 #include "mgpu/engine_tp.h"  // (multi-GPU: TpEngine)
+#include "mgpu/engine_lend.h"  // (ARC_HYBRID=1: a layer split's large dense products over all its GPUs)
 #include "mgpu/engine_pp.h"  // (multi-GPU by layers: PpEngine, --split layer)
