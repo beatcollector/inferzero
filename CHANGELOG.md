@@ -10,17 +10,19 @@
   two drafts fewer accepted; over all texts the accepted drafts are the same. It takes no more GPU memory, but for about
   1 MB with prompt chunks of 1,024 tokens or less on Qwen4. On for every GPU; the iGPUs are not measured yet.
   The old kernels are gone, and the switches `ARC_DFL_ATTN` and `ARC_DFL_ATTN_P` with them.
+- **`serverz --help all` prints its `--fit` lines right**: "75 % of the most context" came out as "75" and a stray
+  number.
 - **Nanbeige4.3 reads prompts faster on Arc B-series cards:** its prompt attention runs on XMX by default. On a B580 a
   prompt of 4,096 tokens went from about 3,900 to 5,800 tok/s and one of 32,768 from 848 to 1,934.
   `ARC_ATTN_FX=0` turns it off.
 - **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
   keys rotated before they are rounded to 8 bits (`ARC_KV_V8R=0`: off). The default runs its prompt products in H8
-  (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and
-  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. Prompts of 4,096 tokens ran
-  at 3,941 and 4,351-4,378 tok/s there, as fast as without the rotation. The precise mode (`--mode precise`) runs every
-  product twice, without H8: 98.7 % on 2,048 tokens of code and 99.4 % on 480 of prose before the rotation, with much
-  slower prompts. Its cache stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster
-  is known. Other cards take the same modes; only the B580 and the A770 are measured.
+  (one scale a row) on every GPU whose dense models do. Q6_K, 2,048 tokens of prose / code: KL 0.0107 / 0.0126 with
+  96.8 / 97.2 % the same top token on a B580, 0.0114 / 0.0114 with 96.7 / 97.8 % on an A770. The rotation costs no
+  prompt speed. The precise mode (`--mode precise`) runs every product twice, without H8, with much slower prompts:
+  KL 0.0021 / 0.0043 with 99.3 / 99.3 % on the B580, 0.0020 / 0.0033 with 99.4 / 99.1 % on the A770. Its cache stays in
+  8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster is known. Other cards take the
+  same modes; only the B580 and the A770 are measured.
 - **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
   down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
   mode decides.
@@ -29,16 +31,16 @@
   it, and 10 instead of 13 for a prompt chunk without H8. The weights are stored once either way, and the values are
   the same bit for bit. Generation is 2.7 % faster on a B580 (45.5 -> 46.7 tok/s) and 2.1 % on an A770 (53.4 -> 54.6),
   prompts as before. `ARC_DENSE_FOLD=0` turns it off.
-- **Fewer kernel launches in Spark-X2.6's generation**: by the code's count 11 a layer instead of 13 for a token, 10 where
-  the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's merge
-  also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; not run on a GPU yet.
+- **Fewer kernel launches in Spark-X2.6's generation**: by the code's count 11 a layer instead of 13 for a token, 10
+  where the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's
+  merge also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; its gain is not timed apart.
 - **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
-  products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
-  A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
-  takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
-  DP4a and used only where it is equal; Alchemist cards also time it, each layout apart, and use it only
-  where it is faster. The Arc 140T and 130T use it too. Not measured on a GPU yet. By default it is for Nanbeige's
-  products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
+  products there were on DP4a, because the older 8-lane XMX kernel was slower. The new one takes every weight layout but
+  Q4_1's and Q5_1's and gives DP4a's results bit for bit. At start Alchemist cards time it against DP4a, each layout
+  apart, and use it only where it is faster: on an A770 it came out even (3.3-3.4 ms both for one product, 3.1 against
+  2.7 in one layout), so DP4a stays there. The Arc 140T and 130T use it by architecture, not timed. By default it is
+  for Nanbeige's products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of
+  another shape, `0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only. Its DFlash2 drafter drafts up to 7 tokens a step with `--mtp`, found next to the model
@@ -314,7 +316,8 @@
   mode: a 4K prompt on a Core Ultra 5 245K from about 150 to 185-210 tokens/s in the balanced and precise modes, and
   from 390 to 430 in the fast one (UD-IQ2_XXS). `ARC_MOE_ONE=0` turns it off.
 - **Qwen4 with its drafter (`--mtp`) writes about 10 % faster on Intel iGPUs without XMX** in the balanced and precise
-  modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s. `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
+  modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s (drafted from the full output head; with the
+  packages' word list drafts cost less). `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
   mode also reads a 4K prompt 2 to 4 % faster there, as accurate as before (`ARC_HC_W8_ONE=0` turns that off).
 - **Weights in Q1_0 (one bit a value) load, a MoE's experts included.** ISTA-DASLab's DeepSeek-V4.1-Flash-1214 GSQ-RCO
   IQ1_S has 52 expert matrices of this type and stopped with "unsupported ggml type 41" (reported by manoreken2, #131).
@@ -430,7 +433,8 @@
 - **Generation with a drafter is faster on the A770 and the B580, the same text:** Qwen4 35B with DFlash2 on an A770
   (Linux) 84 to 103 tok/s on code and 85 to 110 after a long prompt with UD-IQ2_XXS, 56 to 64 and 42 to 53 with
   UD-IQ4_XS; on prose 50 to 62 and 44 to 55, still below generation without a drafter there. On a B580 UD-IQ2_XXS code
-  goes from 93 to 115 tok/s and prose from 64 to 81, still under plain generation there (86). A check of the drafts
+  goes from 93 to 115 tok/s and prose from 64 to 81, still under plain generation there (86; the B580 drafted from the
+  full output head in this test, so with the packages' word list drafts cost less). A check of the drafts
   now shares its attention and its expert routing between the rows it checks (every GPU, MTP too), and DFlash2 finds
   its candidates on the GPU, in one int8 pass. On Alchemist and the B-series Qwen4's DFlash2 also stops drafting
   sooner. `ARC_DFL_P=0.3` brings the longer drafts back.

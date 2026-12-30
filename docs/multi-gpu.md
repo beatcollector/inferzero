@@ -1106,7 +1106,8 @@ at 262,144 tokens, 5.41 GiB on each GPU (the dry run's estimate: 5.5). A model t
 GPU (the load then falls back to one GPU, as before). Only GPU 0's memory is probed: a smaller second card is caught by
 the split's own load, which then loads on one GPU. `serverz --list-models --gpus N` lists the contexts the same way;
 `/props` says `gpus`, and zero-server's Pi sync passes it on, so Pi's model list matches a split server.
-`zero-server -Gpus N`, `zero-pi --gpus N` and the launcher's "GPUs (one model split)" start one (kept on a restart and
+`zero-server -Gpus N`, `zero-pi --gpus N` and the launcher's "Run on" with several cards ticked start one (kept on
+a restart and
 a model switch like `-Slots`; `-Gpus 1` goes back to one GPU).
 
 Checked over HTTP on the laptop (35B, ARC_TP_SIM 2): the same greedy answers as the one-GPU server (short questions

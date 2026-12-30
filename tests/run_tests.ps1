@@ -201,8 +201,8 @@ Unit "The list of ARC_* switches the programs read is current (src/arc_switches.
 Unit "Every kernel has a route in docs/routes.md (the migration leaves none behind)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_route_table.ps1") " 0 problem\(s\)"
 Unit "Every switch has a kind and a fate in scripts/switches.tsv (the registry's first step)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_switch_registry.ps1") "is current"
 if (Test-Path .\bin\serverz.exe) {
-  $o = Run-Exe .\bin\serverz.exe @("--mode", "balanced", "--help")
-  Check "serverz accepts --mode, --help lists it" ($script:exitCode -eq 0 -and
+  $o = Run-Exe .\bin\serverz.exe @("--mode", "balanced", "--help", "all")
+  Check "serverz accepts --mode, --help all lists it" ($script:exitCode -eq 0 -and
       $o -match '--mode fast\|balanced\|precise')
   $o = Run-Exe .\bin\serverz.exe @("--faster-precise")
   Check "serverz --faster-precise: refused, with its new name" ($script:exitCode -ne 0 -and $o -match '--mode balanced')

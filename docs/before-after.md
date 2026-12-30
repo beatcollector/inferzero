@@ -1250,7 +1250,8 @@ That property is what every speed change is held to:
 
   **A check of 2-4 drafted tokens reads the weights once for both int8 passes** (`ARC_GEMV_MT_Q2F`; balanced and precise,
   the modes with two passes). The same text and the same accepted drafts. Generation with `--mtp`, 256 tokens of code,
-  tok/s, 12 runs a row in turns (off on on off, three times), each setting from best to worst:
+  tok/s, 12 runs a row in turns (off on on off, three times), each setting from best to worst (drafted from the full
+  output head: the test folder lacked the word list of the packages, so users' drafts are cheaper):
 
   | | Off | On |
   |---|---|---|
@@ -1848,6 +1849,9 @@ That property is what every speed change is held to:
 
   The same on a B580 (Linux, off / on / on / off; the UD-IQ2_XXS code and prose rows are the second round, the first
   had runs at about half speed, cause not found):
+
+  Added on 2026-12-31: the B580's runs here drafted from the full output head, because the test folder lacked the word
+  list the packages carry (`scripts/draft-vocab`). Users' drafts are cheaper than "before" and "after" both say.
 
   | B580, tok/s | Before | After | Plain | Tokens a check |
   |---|---|---|---|---|
