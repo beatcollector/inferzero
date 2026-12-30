@@ -25,11 +25,12 @@
   read them over PCIe. Qwen3.8 27B on a B580: 15.3 -> 23.5 tokens/s with its MTP drafter, 14.1 -> 26.4 for two chats
   together, 26.6 -> 43.0 for four. One chat without a drafter is as before. The scores now agree with those of one
   token at a time; before, they were up to 0.73 apart in these cases.
-- **The first start of a model is about 40 % shorter, the first one after an update about 30 %.** Each kernel
-  is now compiled without the other kernels of its files. Qwen3.8 27B from an empty kernel cache: 83 -> 52 s on an A770,
-  113 -> 68 s on a B580; the first start after an update, which compiles on several threads, 21 -> 15 s and
-  28 -> 19 s. The kernel cache is less than half as large. The answers and the speed are the same, but for 0.2 % less
-  generation on the 27B on an A770. The kernels compile once more after this update. `ARC_KERNEL_TRIM=0` turns it off.
+- **The first start of a model is much shorter: by about 40 % for Qwen3.8 27B, by about 75 % for Qwen4.** Each kernel
+  is now compiled without the other kernels of its files. From an empty kernel cache, on an A770 and a B580: the 27B
+  83 -> 52 s and 113 -> 68 s, Qwen4 254 -> 55 s and 245 -> 62 s. The first start after an update, which compiles on
+  several threads: the 27B 21 -> 15 s and 28 -> 19 s, Qwen4 55 -> 21 s and 50 -> 19 s. The kernel cache is less than
+  half as large. The answers are the same and the speed within 0.2 %, but for the 27B's prompts on an A770: 0.7 %
+  faster. The kernels compile once more after this update. `ARC_KERNEL_TRIM=0` turns it off.
 - **The launchers have an option for a more careful Fast mode** ("More careful Fast prompts", `ARC_HC_W8_ONE=0`; off
   unless picked). Fast normally computes one step of Qwen4's prompts in a single pass on the A-series, the Arc 140T /
   130T and Meteor Lake / Arrow Lake-S. With the option it takes two, and prompts are about 5 % slower: an A770 2,759 ->

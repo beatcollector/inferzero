@@ -249,6 +249,22 @@ That property is what every speed change is held to:
   - Spills on the 27B: the A770 256 bytes before and after (240 forms), the B580 none (309).
   - Launch budget: none over on the three GPUs. The other kinds (B-series beside the B580, 140T, 140V, B390) take it as
     the same calculation; not measured there.
+  - Again on 2026-12-30 with the same settings in turns, and with a list of exceptions (`gdn_*`, `rmsnorm*`,
+    `gated_norm*`, `swiglu*`, `qsa_*`, `hc_norm*` built from their whole files). Means of 2 to 4 runs a side:
+
+    | against whole files | without the others | with the exceptions |
+    |---|---|---|
+    | A770, 27B, 4K prompt, tok/s | 1,941.5 -> 1,954.6 (+0.67 %) | 1,942.5 (+0.05 %) |
+    | A770, 27B, 256 tokens, ms | 10,277 -> 10,293 (+0.16 %) | 10,279 (+0.02 %) |
+    | A770, Qwen4, 4K prompt, tok/s | 2,158.7 -> 2,155.8 (-0.13 %) | 2,156.1 (-0.12 %) |
+    | B580, Qwen4, 4K prompt, tok/s | 3,163.1 -> 3,158.4 (-0.15 %) | 3,159.0 (-0.13 %) |
+    | B580, 27B | level | level |
+    | first start, empty cache: 27B, A770 / B580, s | 84.7 / 113.1 -> 52.2 / 68.1 | 56.2 / 74.0 |
+    | first start, empty cache: Qwen4, A770 / B580, s | 254.0 / 245.0 -> 55.1 / 61.9 | 72.1 / 80.2 |
+    | first start after an update: Qwen4, A770 / B580, s | 54.7 / 49.8 -> 21.2 / 19.2 | 25.3 / 23.7 |
+
+    The exceptions are not kept: they win back the 27B's generation on the A770 but lose more of its prompt speed, and
+    Qwen4's prompts stay as they were. The logits and the greedy text are the same bit for bit in all three forms.
 - **2026-12-29, the layer split's prompt pipeline with experts not all on the cards** (`ARC_PP_PIPE=1`, opt-in; lact-lab,
   #340, #319). Before: a stage without room for all of its experts read the prompt serially. After: the stages hand over
   whole layer-major segments (8,192 tokens on Flash Next and Qwen4, 16,384 on Tiel-Coder), so no expert is read more
