@@ -301,6 +301,9 @@ $overrides["HC_CNORM"] = "the default for Qwen4 on Xe-LPG, the 140T, Alchemist a
   "pp4096, +3.9 % precise), =0 off; " +
   "=1 elsewhere to try, then the default where it wins"
 $overrides["HC_FLAT"] = "opt-in everywhere (bit for bit): the B60 to measure (hc_down1 / hc_up1 per launch), then the default where it wins"
+$overrides["STREAMS_QZ"] = ("a DeltaNet layer's separate q / k / v / gate matrices (NemoChonk) as one stack where all " +
+  "have one quantized type, one launch a token for four, bit for bit: the default on the B-series and the iGPUs with " +
+  "16-lane XMX since 2026-12-30; =0 off, =1 on")
 $overrides["STREAM_WIDE"] = ("=1: a 1-8 token pass's stream_read as sub-groups of their own, each summing the " +
   "whole row; =0: one work-group a row, the default on the B-series and the iGPUs with 16-lane XMX since 2026-12-27 " +
   "(not bit for bit; four B50s and a B60 +4 % plain); other kinds to measure before default")
