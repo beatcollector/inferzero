@@ -454,7 +454,7 @@
           lost_.add(P, segment_to);
           LOG_DBG("prompt checkpoints after the cancel:%s\n", ckpts_at().c_str());
         }
-        if (eng_.pos < (int)done) cached_.clear();
+        if (eng_.pos < (int)done) cached_.clear(), wipe_bound();  // (the engine started over)
         else cached_.insert(cached_.end(), P.begin() + done, P.begin() + eng_.pos);
         done = eng_.pos;
         gone = true;
