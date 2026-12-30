@@ -620,11 +620,16 @@
     dfl_o_ = buf(R * QW * 4);
     dfl_k_ = buf(R * KW * 4);
     dfl_v_ = buf(R * KW * 4);
-    if (dfl_attn_form() == 2) dfl_part_ = buf(R * dfl_nh_ * gemm::kSetSplits * (dfl_hd_ + 2) * 4);
     dfl_gu_ = buf(R * 2 * dfl_F_ * 4);
     if (!dfl_markov_) dfl_hp_ = buf(R * dfl_rank_ * 4);
     dfl_ck_ = buf((size_t)M * KW * 4);
     dfl_cv_ = buf((size_t)M * KW * 4);
+    if (dfl_attn_form() == 2) {
+      // (in dfl_ck_, the context's K rows on their way to the rings: never in use while a block is drafted, so the form
+      //  takes no memory of its own. Where that is too small, a short prompt chunk: a buffer of its own)
+      const size_t part = R * dfl_nh_ * gemm::kSetSplits * (dfl_hd_ + 2) * 4;
+      dfl_part_ = part <= (size_t)M * KW * 4 ? dfl_ck_ : buf(part);
+    }
     dfl_lg_.resize((size_t)dfl_nd() * hp.n_vocab);
     dfl_hph_.resize((size_t)dfl_nd() * (dfl_markov_ ? E : dfl_rank_));  // (DSpark: the rows the confidence reads)
   }
@@ -831,7 +836,7 @@
     float_sets(s, B, 16, start, nullptr);
     return true;
   }
-  cl_mem dfl_part_ = nullptr;  // (dfl_attn_shared's partials, 16 rows)
+  cl_mem dfl_part_ = nullptr;  // (dfl_attn_shared's partials, 16 rows: dfl_ck_ or a buffer of its own)
   // (dfl_attn_t's work-groups a KV head, its G query heads shared between them: ARC_DFL_ATTN_P, else the GPU kind's
   //  for 8 heads, gemm::GpuDefaults::dfl_attn_p, and one for fewer. Bit for bit)
   int dfl_attn_groups(int G) const {
