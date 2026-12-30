@@ -736,11 +736,21 @@
   // after a prompt: the context of its kept positions (the chunks of the window)
   void dfl_commit_prompt(int p0) {
     (void)p0;
+    const int lo = dfl_cap_lo_, base = dfl_cap_base_, end = dfl_cap_end_;
+    dfl_cap_lo_ = dfl_cap_base_ = dfl_cap_end_ = 0;
     for (int v = 0; v < (int)dfl_acc_.size(); ++v) {
-      const int c0 = dfl_cap_base_ + v * max_chunk, a = std::max(c0, dfl_cap_lo_), b = std::min(c0 + max_chunk, dfl_cap_end_);
+      const int c0 = base + v * max_chunk, a = std::max(c0, lo), b = std::min(c0 + max_chunk, end);
       if (b > a) dfl_commit(v, a - c0, b - a, a);
     }
-    dfl_cap_lo_ = dfl_cap_end_ = 0;
+  }
+  // A prompt stopped where the state is whole, up to pos: a retry goes on from there and its window starts there, so
+  // the drafter gets the rows before pos now
+  [[noreturn]] void cancel_here() {
+    if (dfl_) {
+      dfl_cap_end_ = std::min(dfl_cap_end_, pos);
+      dfl_commit_prompt(pos);
+    }
+    throw Cancelled();
   }
   void dfl_conv(cl_mem x, cl_mem base, int half_, cl_mem out, int rows) {
     cl_kernel k = kernel("ops", "", "dfl_conv");

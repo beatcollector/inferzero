@@ -52,6 +52,11 @@
   launchers offer the Q4_K_M file with the drafter (`spark`, 4.8 GB). With the drafter a B580 writes code at 223 tok/s
   (Q4_K_M; 101 without it) and prose at 123, an A770 140 (75) and 83 (75), the same text. The drafter's weights are kept
   in 4 bits, faster than in 8 and 0.25 GiB smaller (`ARC_DFL_Q4=0`: 8 bits).
+- **An error inside a prompt no longer ends the server because of the DFlash2 drafter.** After an error that the engine
+  reports itself (a full context, no memory for a buffer, a card of a split model that gives no answer) the drafter was
+  still given its part of the prompt; a second error there ended the program. That step is left out now after an error,
+  and a stopped prompt still hands over the part it has read. A driver error ends the program as before. Found by
+  reading the code; nobody has reported it (by lact-lab, #362).
 
 ## 2026-12-30: released as 2026.12.30.01
 

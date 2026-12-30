@@ -35,6 +35,7 @@
 #include <chrono>
 #include <climits>  // (INT_MAX in the parts below: GCC 16's libstdc++ no longer brings it in through other headers, issue #27)
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -1347,7 +1348,21 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     struct SegPos { Engine& e; int p0; ~SegPos() { if (!e.pp_seg_final_) e.pos = p0; } } seg_pos{*this, pos};
     if (has_mtp) flush_mtp_pending();
     if (has_ple()) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
-    struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
+    // (nothing is launched while an exception is on its way out: a second one there would end the process, #361. A
+    //  cancel hands the drafter its finished rows itself: cancel_here)
+    struct DflCommit {
+      Engine& e;
+      int p0, uncaught = std::uncaught_exceptions();
+      ~DflCommit() noexcept(false) {
+        if (!e.dfl_) return;
+        if (std::uncaught_exceptions() != uncaught) {
+          e.dfl_cap_lo_ = e.dfl_cap_base_ = e.dfl_cap_end_ = 0;
+          e.dfl_rows_lo_ = INT_MAX, e.dfl_rows_hi_ = 0;
+          return;
+        }
+        e.dfl_commit_prompt(p0);
+      }
+    } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n, later);
     struct CkDone { std::vector<int>& w; ~CkDone() { w.clear(); } } ck_done{ck_want_};  // (ckpt_inside: this call only)
     if (by_segments(n)) {
@@ -1391,7 +1406,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     } prog_fn{zrt::D(), *this, n};
     TailStop tail(*this);
     for (int c0 = 0; c0 < n; c0 += step) {
-      if (c0 > 0 && cancelled()) throw Cancelled();  // between chunks the state is complete
+      if (c0 > 0 && cancelled()) cancel_here();  // between chunks the state is complete
       const int T = std::min(step, n - c0);
       const bool follows = c0 + T < n || more > 0;
       tail.rows(follows ? 0 : T);
@@ -1475,7 +1490,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       return T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
     };
     if (cancel) {
-      if (cancelled()) throw Cancelled();  // (between segments)
+      if (cancelled()) cancel_here();  // (between segments)
       keep_block();
     }
     cl_mem ple_saved = ple_emb_;

@@ -331,7 +331,7 @@
     // (Inkling 2 too: its graph runs from layer 0 each chunk, so its conv states and rings moved on)
     if (hp.ds41 || hp.inkling) reset();
     else pos = p0;
-    throw Cancelled();
+    cancel_here();
   }
   int swa_lo_ = 0;  // sliding-window layers hold no K/V below this position (a loaded conversation, trimmed)
   size_t state_bytes() const { return (size_t)hp.ssm_d_inner * hp.ssm_d_state * 4; }
