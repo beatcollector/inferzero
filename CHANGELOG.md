@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **NemoChonk UD-Q4_K_XL generates about 4 % faster** on four Pro B50s and a B60 (25.8 -> 26.9 tokens/s), the same results
+  bit for bit: four products of a layer in one. On for B-series cards and the iGPUs with 16-lane XMX, with files that
+  hold those four matrices in one type (by catduckgnaf, #356).
+- **MoE models with 2-8 chats at once, or with a drafter: the experts' gate / up 0.7-1.5 % faster** on B-series cards
+  and the iGPUs with 16-lane XMX, the same results bit for bit (by catduckgnaf, #357; measured on a Pro B60).
+- **Fixed: NemoChonk on an Arc A770 or A750 read the wrong earlier tokens when writing answers in long chats.** Without a
+  drafter, the queries of its trained sparse attention were left over from the prompt instead of being computed for each
+  new token. Other cards and other models are not affected.
 - **Qwen4 on an Arc Pro B70: 4K prompts 0.2-0.5 % faster**, the same results bit for bit: the mixers' norm in one loop, as
   on the other B-series cards since 25 December (measured by hibagus, #122).
 - **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With
@@ -12,11 +20,17 @@
   turn, and the model copied it. That protection stays, but the model now reads the text exactly as written. It also
   covers what the model itself quotes in later turns, in its answers and its calls' arguments. And a Qwen or Nemotron
   call whose text quotes a whole tool call (a file about tool calls) is no longer cut at the quoted call's end.
-- **The first start of a model is about 40 % shorter, the first one after an update about 30 %.** Each kernel
-  is now compiled without the other kernels of its files. Qwen3.8 27B from an empty kernel cache: 83 -> 52 s on an A770,
-  113 -> 68 s on a B580; the first start after an update, which compiles on several threads, 21 -> 15 s and
-  28 -> 19 s. The kernel cache is less than half as large. The answers and the speed are the same, but for 0.2 % less
-  generation on the 27B on an A770. The kernels compile once more after this update. `ARC_KERNEL_TRIM=0` turns it off.
+- **A model that does not fit on its card is faster with a drafter and with several chats.** For the layers kept in RAM
+  the CPU now computes a drafted step, or the steps of 2 to 4 chats, as it already did for one token; before, the GPU
+  read them over PCIe. Qwen3.8 27B on a B580: 15.3 -> 23.5 tokens/s with its MTP drafter, 14.1 -> 26.4 for two chats
+  together, 26.6 -> 43.0 for four. One chat without a drafter is as before. The scores now agree with those of one
+  token at a time; before, they were up to 0.73 apart in these cases.
+- **The first start of a model is much shorter: by about 40 % for Qwen3.8 27B, by about 75 % for Qwen4.** Each kernel
+  is now compiled without the other kernels of its files. From an empty kernel cache, on an A770 and a B580: the 27B
+  83 -> 52 s and 113 -> 68 s, Qwen4 254 -> 55 s and 245 -> 62 s. The first start after an update, which compiles on
+  several threads: the 27B 21 -> 15 s and 28 -> 19 s, Qwen4 55 -> 21 s and 50 -> 19 s. The kernel cache is less than
+  half as large. The answers are the same and the speed within 0.2 %, but for the 27B's prompts on an A770: 0.7 %
+  faster. The kernels compile once more after this update. `ARC_KERNEL_TRIM=0` turns it off.
 - **The launchers have an option for a more careful Fast mode** ("More careful Fast prompts", `ARC_HC_W8_ONE=0`; off
   unless picked). Fast normally computes one step of Qwen4's prompts in a single pass on the A-series, the Arc 140T /
   130T and Meteor Lake / Arrow Lake-S. With the option it takes two, and prompts are about 5 % slower: an A770 2,759 ->
@@ -53,6 +67,15 @@
   Pro B60 with NemoChonk (#283). Its experts were then read over PCIe at every use, and the load only warned. Where the
   cache's size is automatic, the load now frees such pieces and goes on with the smaller cache, and says so. A size
   given with `--expert-cache-gb` stays as it is, with the warning. Not timed yet.
+- **Several conversations at once answer faster with a drafter loaded** (`--slots`). The server measures whether they
+  write more by drafting in turns or by sharing one plain pass, and takes the faster; it did only the first before.
+  Qwen3.6 35B with MTP, tokens/s of all chats together: four prose chats 103 -> 157 on a B580 and 94 -> 144 on an
+  A770, three 105 -> 148 and 96 -> 125; code is as fast as before within 2 %, four chats on the B580 5 % faster.
+  Qwen3.5 4B with MTP on a Core Ultra 5 125H, four chats: code 39 -> 55, prose 29 -> 55. Each answer is the same as when
+  its conversation runs alone.
+  Qwen4 and Flash Next with a drafter, models with the float attention and weights kept in system RAM take the shared
+  pass too. catduckgnaf's shared pass (PR #324), and their earlier branch for Qwen4
+  (PR #268), led here.
 - **Fixed: a lost GPU with a DFlash2 drafter on a layer split and two or more chats.** The first step for several chats
   read the output norm on every card, but only the last card holds it, so an earlier card read address 0 and the driver
   reset it (`device lost`), often in the server's warm-up. Only the last card does that step now. One GPU, a tensor split

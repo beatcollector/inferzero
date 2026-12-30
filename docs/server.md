@@ -281,13 +281,14 @@
   `server.log` (2026.12.21.03, #252); a start the test refuses exits with code 3 and rotates nothing.
 - Conversation slots (`--slots N`, inferzero): the server holds N conversations, each with its own KV cache and
   states; requests in different slots take turns step by step (by GPU time), so two clients answer at the same
-  time. When several are generating, their next tokens and drafts run in one engine pass (Qwen dense and MoE,
-  and Flash Next without a drafter; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). A step
-  waits up to `ARC_BATCH_WAIT_MS` (20 by default) for the other conversations' steps; 0 pairs the first two only. Each
+  time. When several are generating, their next tokens run in one engine pass that reads the weights once (Qwen dense
+  and MoE, Qwen4 and Flash Next; logits bit-identical to each slot alone; `ARC_NO_BATCH=1`: turns only). With a
+  drafter loaded, the server measures whether several conversations write more together by drafting or by plain steps
+  and takes the faster (`src/chats_pace.h`; `ARC_MTP_AUTO=0`: at most two draft). A step waits up to
+  `ARC_BATCH_WAIT_MS` (20 by default, at least 1) for the other conversations' steps. Each
   slot gets the context that fits N of them (streamed MoE models: 128K in all, at least 32K per slot). A step that
-  fails ends its requests and starts their conversations over. A batched pass verifies at most 8 rows, so every
-  slot's answer equals what it gets alone: two MTP slots (1 + 3 rows each) share a pass, DFlash2 slots take turns
-  (after 2026.12.21.03). Use and speeds:
+  fails ends its requests and starts their conversations over.
+  Use and speeds:
   [USAGE.md, section 3](../USAGE.md#3-managing-the-server).
 - A long prompt beside generating conversations (`--slots`): they get a step between two calls of the prompt, so they
   can stand still for seconds. `ARC_PROMPT_YIELD_MS=N` (opt-in) gives them the engine for N ms after each call, and

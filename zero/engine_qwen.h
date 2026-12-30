@@ -104,7 +104,7 @@
     //  -DCONV_UPD runs below (fused gates, not a verification or batched pass), one GPU, the one-pass activations.
     //  plan_gemv decides whether the GEMV's form takes it; run says whether it ran)
     auto qkv_gemv = [&](const char* name, const GpuWeight& w, cl_mem out, int ldc) {
-      const bool arm = outch_ < 0 && cur_T_ == 1 && gdn_conv_epi_on() && gdn_fuse_ && !spec_ && batch_.empty() &&
+      const bool arm = one && outch_ < 0 && cur_T_ == 1 && gdn_conv_epi_on() && gdn_fuse_ && !spec_ && batch_.empty() &&
                        !tp_on() && C % 128 == 0;
       if (arm) {
         if (!gdn_cnt_ || gdn_cnt_n_ < C / 128) {
@@ -145,7 +145,7 @@
       linear("gemm_z", L.z, Mp, zc, Di, 0, false, a_in);
       gdn_ab_input(L, Mp, a_in, gbc);
     } else if (cur_T_ == 1 && L.qz.raw) {
-      if (!hp.hc) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
+      if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       std::optional<zrt::LaunchGroup> lg;  // (#135: the stacked qkvz and the ab gates, dense_group_ok)
       if (!L.qz_ab && dense_group_ok(T, {&L.qz, &L.ab})) dense_group(lg);
       qkv_gemv("gemm_qkvz", L.qz, qz_out_, 0);
@@ -159,13 +159,13 @@
       bool qz_mt = false;  // (ARC_MT_STACK: the stacked qkvz launch ran, z (and ab with qz_ab) already written)
       {
         H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
-        if (!hp.hc) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.qkv);
+        if (!hp.streams()) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.qkv);
         npu = npu_qkv_start(L, T, Mp);  // (ARC_NPU=1: the NPU's share of attn_qkv, zero/npu/engine_npu.h)
         if (!npu && !tp_on() && plan_mt_stack(L.qz, Mp)) {
           // (ARC_MT_STACK=1, opt-in: qkv + z (+ ab) in one gemv_mt launch, decode.cl -DMT_SPLIT, each product's
           //  rows into bigc / zc / gbc as the separate launches below wrote them; bit-identical; no launch group)
           {
-            const MtSplitScope ms(*this, {zc, Di, gbc, 2 * nv, C, C, C + Di});
+            const MtSplitScope ms(*this, {zc, Di, gbc, hp.gdn_nab(), C, C, C + Di});
             linear("gemm_qkvz", L.qz, Mp, bigc, C, 0, false, a_in);
           }
           qz_mt = true;
@@ -941,7 +941,9 @@
       linear("gemm_k", L.wk, Mp, big_, ldq, qn, false, a_in);
       linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
       if (hp.attn_gate_sep) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
-      if (lg && T <= 8 && zrt::unordered() && batch_.empty() && L.qr > 0 && !hp.qsa_off && group_w(L.ix)) {
+      // (not NemoChonk's, Hparams::qsa_ln: its queries are a second matrix on input normed by itself, qsa_ix_rows)
+      if (lg && T <= 8 && zrt::unordered() && batch_.empty() && L.qr > 0 && !hp.qsa_off && !hp.qsa_ln &&
+          group_w(L.ix)) {
         linear("qsa_ix", L.ix, Mp, qsa_ixo_, (1 + hp.qsa_heads) * hp.qsa_dim, 0, 0, a_in);
         qsa_ix_for_ = &L;
       }
@@ -954,7 +956,7 @@
         point_to(q.slot);
         float eps = hp.eps, kq_scale = 1.0f / std::sqrt((float)hd);
         float theta_scale = hp.n_rot ? std::pow(hp.rope_base, -2.0f / hp.n_rot) : 0.0f;
-        int p0 = q.pos, nr = lrot, cx = lcap, f32a = hp.streams() && !opt.attn_int8 ? 1 : 0, rs = q.rs, ur = 0,
+        int p0 = q.pos, nr = lrot, cx = lcap, f32a = opt.attn_int8 ? 0 : 1, rs = q.rs, ur = 0,
             Tq = q.n;
         struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
         qi_ = from(qi0, (size_t)q.row * nh * hd);
@@ -968,6 +970,7 @@
         const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos, q.rs, 0);
         if (!opt.attn_int8 && L.qr > 0) qsa_float_attention(L, Tq, q.pos, sparse);
         else if (sparse) qsa_attention(L, Tq, q.pos);  // (Flash Next: its blocks)
+        else if (!opt.attn_int8) attn_float_rows(L, q.pos, Tq, 16);  // (NemoChonk's default: f16 K / V, no blocks)
         else attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, q.pos, Tq, lwin);
       }
       qi_ = qi0;
@@ -1055,11 +1058,7 @@
       run("attention", kq8, 2, gws, lws);
     } else {
       attn_note(ar, T, "float");
-      int p0 = pos, cx = ctx;
-      set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
-      size_t gws[3] = {16, (size_t)(nh / ap.fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
-      launch_flops(attn_f_bytes(nkv, hd, pos + T, T, nh), attn_ops(nh, hd, pos, T, 0));
-      run("attention", k_attn_, 3, gws, lws);
+      attn_float_rows(L, pos, T, Mp);
     }
     const int a_out = act32_for(true);
     // (ARC_H8_OUT: the gate rotates its rows for wo, engine_h8.h; 256-dim heads, not the sized prep's)
@@ -1085,6 +1084,16 @@
     }
     if (hp.streams()) tp_out_hc("gemm_o", L.wo, Mp, a_out);
     else block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
+  }
+
+  // The float attention without sparse masks: T rows of qrope_ at position p0 over the f16 K / V, to o_
+  void attn_float_rows(const Layer& L, int p0, int T, int Mp) {
+    const int nh = hp.n_head, nkv = hp.n_head_kv, hd = hp.head_dim;
+    int cx = ctx;
+    set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
+    size_t gws[3] = {16, (size_t)(nh / attn_plan().fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
+    launch_flops(attn_f_bytes(nkv, hd, p0 + T, T, nh), attn_ops(nh, hd, p0, T, 0));
+    run("attention", k_attn_, 3, gws, lws);
   }
 
   // An attention or FFN output into the residual stream: x_ += act * W^T (tp_out). With the output norms

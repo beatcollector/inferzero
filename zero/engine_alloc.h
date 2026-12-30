@@ -226,7 +226,7 @@
         mems_.push_back(hfin1_);
       }
       hlast_ = buf(hw * 4);
-      hpend_ = buf((size_t)max_drafts() * hw * 4);  // (hidden states of the accepted drafts)
+      hpend_ = buf((size_t)kMaxDrafts * hw * 4);  // (hidden states of accepted drafts' and batched steps' rows)
       hver_ = buf((size_t)(1 + max_drafts()) * hw * 4);
       mtp_h_ = buf(hw * 4);
       fill(hlast_, hw * 4);

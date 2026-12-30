@@ -112,7 +112,7 @@ $rules = @(
   @('^(DS_)', 'a model''s own path: DeepSeek-V4.1', 'yes'),
   @('^(INK_)', 'a model''s own path: Inkling 2', 'yes'),
   @('^(Q3_)', 'a model''s own path: Qwen3', 'yes'),
-  @('^(STREAM_)', 'a model''s own path: NemoChonk', 'yes'),
+  @('^(STREAMS?_)', 'a model''s own path: NemoChonk', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
   @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
@@ -303,6 +303,9 @@ $overrides["HC_CNORM"] = "the default for Qwen4 on Xe-LPG, the 140T, Alchemist a
   "pp4096, +3.9 % precise), =0 off; " +
   "=1 elsewhere to try, then the default where it wins"
 $overrides["HC_FLAT"] = "opt-in everywhere (bit for bit): the B60 to measure (hc_down1 / hc_up1 per launch), then the default where it wins"
+$overrides["STREAMS_QZ"] = ("a DeltaNet layer's separate q / k / v / gate matrices (NemoChonk) as one stack where " +
+  "all have one quantized type, a launch a token for four, bit for bit: the default on the B-series and the iGPUs " +
+  "with 16-lane XMX since 2026-12-30; =0 off, =1 on")
 $overrides["STREAM_WIDE"] = ("=1: a 1-8 token pass's stream_read as sub-groups of their own, each summing the " +
   "whole row; =0: one work-group a row, the default on the B-series and the iGPUs with 16-lane XMX since 2026-12-27 " +
   "(not bit for bit; four B50s and a B60 +4 % plain); other kinds to measure before default")
@@ -325,6 +328,8 @@ $overrides["KERNEL_TRIM"] = "on for every kind since 2026-12-29 (a kernel compil
   "files: a quicker first start, the same calculation); =0 off"
 $overrides["HC_CNORM_ILP"] = "the default on the B-series since 2026-12-25, the B70 since 2026-12-30, and on the " +
   "iGPUs with 16-lane XMX (bit for bit, the norm's sums of all streams in one loop): =1 on, =0 off"
+$overrides["MOE_ASCT"] = "the experts' activation scales transposed first, bit for bit: in prompt chunks, " +
+  "and in passes of 2-8 rows except on 16-lane XMX (since 2026-12-30); =0 never, =1 every pass"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_EXACT"] = "opt-in, the Arc 140T / 130T only (2026-12-26): Qwen4's Q4_K mixer rows exact, as on the " +
