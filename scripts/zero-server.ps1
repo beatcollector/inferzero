@@ -4,9 +4,9 @@
 #                                     (and %USERPROFILE%\.inferzero\models), listed by its full name; Enter keeps the
 #                                     running one. Waits until the server is ready.
 #   zero-server start -Model 27b       the same without asking: a shortcut (27b 35b 35b-s 35b-mtp qwen4 inkling
-#                                     glimmer nemotron flash 9b 4b, with -mtp / -vision / -std / -nodf
-#                                     / -df for a variant), a model id, part of a model's name (e.g. swift) or a path
-#                                     to a .gguf file
+#                                     glimmer nemotron nb3b spark flash 9b 4b, with -mtp / -vision / -std
+#                                     / -nodf / -df for a variant), a model id, part of a model's name (e.g. swift) or a
+#                                     path to a .gguf file
 #        [-SessionCacheGb N]          save conversations to disk when switching (N GB, all models together; default 8, 0 = off)
 #        [-Vision on|off]             image / audio encoders (default on; off: no mmproj, more context)
 #        [-Ctx N|auto] [-Chunk N] [-NoMtp]  context (default: auto, the largest that fits the GPU memory),
@@ -563,7 +563,7 @@ clients. Options take one dash or two, any case.
   zero-server logs [-Follow]        the server's log                    zero-server doctor    a check to paste into a bug report
   zero-server model-dirs [-Add D] [-Remove D]   the folders searched for models (with the Hugging Face cache)
   zero-server version [-Check]      this package, and whether a newer one is out
-  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash
+  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron nb3b spark flash
                                     asr whisper (pull alone lists them)
   zero-server presets               the saved presets;  save-preset -Preset <name> [options] saves one
   zero-server clear-cache           delete saved conversations;  record / record-stop / record-status: meetings
@@ -580,7 +580,8 @@ Common options for start / restart:
   -Slots <N>         conversations at once          -Host 0.0.0.0   reachable from other computers
   -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1,
                      Muse Glimmer, NemoChonk, Nemotron-H)
-  -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise)
+  -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise;
+                     Nanbeige4.3: balanced or precise)
   -DryRun           check the options, print the server's command line and a GPU memory estimate; start nothing
 
 More: zero-server help options (every option) | help writing (values, paths) | help errors (what a message means)
@@ -620,7 +621,7 @@ values and paths, WHEN IT FAILS what an error means.
                                  port, other serverz / runz processes: a report to paste into a GitHub issue
   zero-server version [-Check]    this package's version and commit; -Check asks GitHub for the latest release
   zero-server pull <key,key>      download models of the catalog into the Hugging Face cache (no Python):
-                                 4b 9b 35b 27b qwen4 inkling glimmer nemotron flash asr whisper;
+                                 4b 9b 35b 27b qwen4 inkling glimmer nemotron nb3b spark flash asr whisper;
                                  pull alone lists them (also get)
   zero-server pack -Model <m>     an inferzero package of a MoE model (its experts in a file of their own, in
                                  %USERPROFILE%\.inferzero\zero\models; inferzero reads it, other programs do not); its
@@ -632,7 +633,7 @@ values and paths, WHEN IT FAILS what an error means.
   zero-server help [options|writing|errors|all]   help (also --help, -h)
 
 Options for start / restart:
-  -Model <shortcut|text|path>    27b 35b 35b-s 35b-mtp qwen4 inkling glimmer nemotron flash 9b 4b;
+  -Model <shortcut|text|path>    27b 35b 35b-s 35b-mtp qwen4 inkling glimmer nemotron nb3b spark flash 9b 4b;
                                  a variant with -mtp (MTP, no images),
                                  -vision (images, no MTP) or -std (neither), e.g. 9b-std, 27b-std; a model id
                                  (as in Pi's /model), part of a model's name (e.g. swift) or a .gguf path.
@@ -643,8 +644,8 @@ Options for start / restart:
   -Preset <name>                 the options saved with save-preset (options on the command line win)
   -Drafter auto|mtp|dflash|dspark|off|<folder>|<file>   which drafter speculative decoding uses: auto (the
                                  model's best), mtp (the MTP block only = the -nodf id), dflash
-                                 (DFlash2 only = -df), dspark (Inkling 2's DSpark drafter; Inkling 2 takes it with
-                                 auto too), off (= -NoMtp), a DFlash2 drafter's folder (= -DFlash <folder>) or a
+                                 (DFlash2 only = -df), dspark (Inkling 2's or Spark-X2.6's DSpark drafter, which
+                                 auto takes too), off (= -NoMtp), a DFlash2 drafter's folder (= -DFlash <folder>) or a
                                  DSpark drafter's .gguf (= -DSpark <file>)
   -DryRun                        check everything, print the serverz.exe command line and a GPU memory estimate
                                  (with -Json as JSON), and start or stop nothing
@@ -737,13 +738,13 @@ Options for start / restart:
                                  model.safetensors), e.g. for a fine-tuned variant the model list does not
                                  pair with one; off: no drafter. It stays with the server: a model
                                  picked inside it (Pi's /model) uses it too, until the next start
-  -DSpark <file>|off             Inkling 2's DSpark drafter (serverz --dspark), e.g. unsloth's
-                                 dspark-Inkling-2-Mini-Q8_0.gguf. Not given: an Inkling 2 model takes the
+  -DSpark <file>|off             Inkling 2's or Spark-X2.6's DSpark drafter (serverz --dspark / --dflash),
+                                 e.g. unsloth's dspark-Inkling-2-Mini-Q8_0.gguf. Not given: an Inkling 2 model takes the
                                  dspark-*.gguf next to it or in its Hugging
                                  Face repository (any snapshot), else one for the same model in the cache; none
                                  found: no drafting. It drafts greedy requests (temperature 0) only, 3 drafts a
-                                 step; the text is the same as without it. off (or -NoMtp): no drafter. Other
-                                 models never get it
+                                 step; the text is the same as without it. off (or -NoMtp): no drafter. Spark-X2.6:
+                                 found beside the model. Other models never get one
   -ThinkBudget <N>              default reasoning budget in tokens (default 8192; requests can override it)
   -ImageMinTokens / -ImageMaxTokens <N>  tokens per image (defaults: Qwen 256..2048)
   -BudgetGb <GB>                 keep decoded weights resident when the model and its decoded copy fit in GB: faster
@@ -1472,7 +1473,20 @@ if (($Vision -eq "off" -and $m.vision) -or ($NoMtp -and $m.mtp) -or ($Vision -eq
 # Inkling 2: its DSpark drafter is its only one (no MTP block, no DFlash2); -Drafter mtp / dflash ask for what it has not
 $isInk = $m -ne $none -and (Test-InklingArch $m.arch)
 if ($isInk -and $drafterPick -in "mtp", "dflash") { throw "-Drafter ${drafterPick}: $($m.alias) is Inkling 2, which drafts with its DSpark drafter only: -Drafter dspark, auto or off" }
-if ($drafterPick -eq "dspark" -and $m -ne $none -and -not $isInk) { throw "-Drafter dspark: the DSpark drafter is Inkling 2's; $($m.alias) is not Inkling 2 (-Drafter auto, mtp, dflash or off)" }
+# Spark-X2.6: its drafter is a DSpark one too, in a GGUF of the DFlash2 kind: the server finds it beside the model and
+# takes a file with --dflash, so -Drafter dspark is its -Drafter dflash
+$isSpark = $m -ne $none -and "$($m.arch)" -eq "spark2_5"
+if ($isSpark -and $drafterPick -eq "dspark") {
+  if (-not $m.mtp) {
+    throw ("-Drafter dspark: no DSpark drafter was found for $($m.alias); put its .gguf beside the model, " +
+           "or give its file: -DSpark <file>")
+  }
+  $drafterPick = "dflash"
+}
+if ($drafterPick -eq "dspark" -and $m -ne $none -and -not $isInk) {
+  throw ("-Drafter dspark: $($m.alias) has no DSpark drafter; Inkling 2 and Spark-X2.6 have " +
+         "(-Drafter auto, mtp, dflash or off)")
+}
 # -Drafter mtp / dflash / auto: the variant of the same file (and the same images / MTP choice) with that drafter
 if ($drafterPick -and $drafterPick -ne "dspark" -and $m -ne $none -and $m.mtp) {
   $v = $models | Where-Object { $_.supported -and (Same-Path $_.path $m.path) -and [bool]$_.vision -eq [bool]$m.vision -and $_.mtp -and "$($_.draft)" -eq $drafterPick } | Select-Object -First 1
@@ -1599,7 +1613,8 @@ elseif ($DFlash) {
 }
 # -DSpark <file>|off: Inkling 2's DSpark drafter (serverz --dspark FILE; it drafts greedy requests, temperature 0). Not
 # given, an Inkling 2 model takes the dspark-*.gguf found next to it or in its Hugging Face repository (scripts\dspark.ps1),
-# as models with an MTP block get --mtp; -NoMtp / -Drafter off / -DSpark off: none. Never passed for another model
+# as models with an MTP block get --mtp; -NoMtp / -Drafter off / -DSpark off: none. Spark-X2.6's
+# goes as --dflash; never for another model
 # (issue #119). On a split (-Gpus 2 or more) Inkling 2 does not run (the engine refuses it), as it is
 $dspPath = ""
 $dspOff = "$DSpark".Trim().ToLower() -in "off", "no", "none", "0", "false"
@@ -1608,13 +1623,16 @@ if ($DSpark -and -not $dspOff) {
   $dsf = "$DSpark".Trim().Trim('"')
   if (-not (Test-Path -LiteralPath $dsf -PathType Leaf) -or $dsf -notmatch '(?i)\.gguf$') { throw "-DSpark: no .gguf file $dsf (give the drafter's file, e.g. ...\dspark-Inkling-2-Mini-Q8_0.gguf)" }
   # (a model the list knows that is not Inkling 2: refused; a file the list does not know: passed, serverz warns)
-  if ($m -ne $none -and "$($m.arch)" -and -not $isInk) { throw "-DSpark: the DSpark drafter is Inkling 2's; $($m.alias) is not Inkling 2" }
+  if ($m -ne $none -and "$($m.arch)" -and -not $isInk -and -not $isSpark) {
+    throw "-DSpark: $($m.alias) takes no DSpark drafter; Inkling 2 and Spark-X2.6 do"
+  }
   if ($m -ne $none) { $dspPath = (Resolve-Path -LiteralPath $dsf).Path }
 } elseif ($isInk -and -not $dspOff -and -not $NoMtp) {
   $dspPath = Find-DSpark $m.path
   if (-not $dspPath -and $drafterPick -eq "dspark") { throw "-Drafter dspark: no DSpark drafter (dspark-*.gguf) was found for $($m.alias); give its file: -DSpark <file>" }
 } elseif ($drafterPick -eq "dspark" -and ($dspOff -or $NoMtp)) { throw "-Drafter dspark with -DSpark off or -NoMtp: choose one" }
-if ($dspPath) { $extra += @("--dspark", "`"$dspPath`"") }
+if ($dspPath) { $extra += @($(if ($isSpark) { "--dflash" } else { "--dspark" }), "`"$dspPath`"") }
+elseif ($isSpark -and $dspOff -and -not $DFlash) { $extra += "--no-dflash" }
 # -DriverReserveGb N: GPU memory left to the driver (default 0.5 GiB; kept with the server like the others)
 if ($DriverReserveGb -ge 0) {
   if ($DriverReserveGb -gt 8) { throw "-DriverReserveGb: 0 to 8 GiB (got $DriverReserveGb)" }
