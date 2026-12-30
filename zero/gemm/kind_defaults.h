@@ -674,6 +674,10 @@ struct GpuDefaults {
   // bit 2 fast hc_up1 (-DHC_UP_OPT); bit for bit; set in defaults_for)
   int hc_dec = 0;
 
+  // the DFlash2 drafter's attention: work-groups a KV head of 8 query heads (dfl_attn_t's DFT_G, ARC_DFL_ATTN_P; set in
+  // defaults_for)
+  int dfl_attn_p = 1;
+
   // the one-token gemv of Q4_K / Q5_K with 64 values a lane (-DGEMV_PAIR64, ARC_GEMV_PAIR64):
   // 0 off, 1 on (Q5_K from 4 rows a sub-group), >= 2 minimum rows a sub-group for Q4_K and Q5_K
   int gemv_pair64 = 0;
@@ -932,6 +936,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  kinds not measured)
   d.w8_sl_rows = x8 ? 64 : 16;
   d.chunk_grf256 = k == Kind::XeHPG;
+
+  // (2026-12-25, an A770, Qwen4 IQ2_XXS with DFlash2, the same text: one group a KV head spills 7,392 bytes a thread
+  //  at 128 registers and 2,880 at 256; four spill none at 128. Drafting 300 tokens 433-515 -> 324-325 ms on long
+  //  text, 396-400 -> 300 on code. The 140T / 130T, 8 lanes too, take the A770's form; the other kinds as before)
+  d.dfl_attn_p = x8 ? 4 : 1;
 
   // (2026-12-26, bit for bit: an A770, Qwen4 UD-IQ2_XXS fast, a 4K prompt: moe_gateup 297 -> 234 ms, moe_down
   //  200 -> 113; the 140T / 130T by architecture, not measured. Not on the iGPUs without XMX: a 245K's was 1 and

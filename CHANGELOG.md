@@ -267,6 +267,10 @@
 - **Prompts of the Qwen models are 1 to 5 % faster on Arc cards and iGPUs, with the same answers.** A 4K prompt of
   Qwen3.5 4B on a B580 went from about 10,960 to 11,440 tokens/s, the 27B from 2,095 to 2,150; on an A770 the 35B from
   2,600 to 2,640. On for the Arc 140T, 140V and B390 too, not measured there.
+- **The DFlash2 drafter can run its attention on the shared float attention** (`ARC_DFL_ATTN=2`, off until measured):
+  the split form the other models' generation uses, with the output quantized in the same launch as before. Only the
+  drafts read it; the answers do not change. Spark-X2.6's DSpark drafter takes it too (its 256-dim heads, one gate a
+  head).
 - **DeepSeek-V4.1 runs on more of the shared kernels.** Its prompt attention (the last 128 keys and the compressed rows
   chosen for each token) is now a form of the shared float attention (Qwen3, Nemotron-H), and its four residual streams
   are read and written by NemoChonk's kernels. The arithmetic is the same, in the same order
@@ -391,6 +395,8 @@
 - **A GGUF whose tensors overlap is refused with the reason**, instead of answering nonsense. llama.cpp's
   `llama-gguf-split --merge` cuts Unsloth's MXFP8 tables short, which garbled a merged DeepSeek-V4.1-Flash-1214 (found by
   manoreken2, #131). Load the first of the original parts: no merging is needed.
+- **DFlash2 drafts faster on Alchemist (A770):** the drafter's attention no longer overflows its registers. Qwen4
+  UD-IQ2_XXS on an A770 (Linux): 107-113 to 116 tok/s on long text, 100 to 104 on code, the same answers.
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).

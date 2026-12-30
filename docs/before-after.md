@@ -1644,6 +1644,19 @@ That property is what every speed change is held to:
 
   Qwen4 fast at 2 rows with computed signs: 54.41, 54.65 tok/s (+0.8 %), less than the 64 values. Prompts and memory:
   unchanged.
+- **2026-12-25, the DFlash2 drafter's attention in four work-groups a KV head on Alchemist, bit for bit**
+  (`dfl_attn_t`, two heads a group, `zero/kernels/ops_dflash.cl`; `GpuDefaults::dfl_attn_p`; `ARC_DFL_ATTN_P=1`: as before). One
+  group held the queries and sums of a KV head's 8 query heads, more than its registers: 7,392 bytes a thread spilled
+  at 128 registers and 2,880 at 256. Four groups of two heads spill none at 128. An A770 (Linux, xe), Qwen4
+  UD-IQ2_XXS with DFlash2, 300 tokens, both runs of each form, the same text in every run:
+
+  | Text | Drafting ms, before | after | Generation tok/s, before | after |
+  |---|---|---|---|---|
+  | long | 515, 433 | 325, 324 | 107.2, 112.5 | 116.5, 116.4 |
+  | code | 400, 396 | 300, 300 | 100.6, 100.3 | 103.8, 104.4 |
+
+  Two groups took 434 and 456 ms on the long text, 316 and 406 on code. Drafters with 8 query heads a KV head only;
+  the other GPU kinds as before.
 - **2026-12-25, the sum of a token's experts in vectors at 128 registers, opt-in** (`ARC_MOE_COMBINE=1`; `moe.cl`
   `moe_combine_vec`, `moe_combine_vec1`, `tp.cl` `tp_moe_combine_vec`; catduckgnaf's PR #313). Before: `moe_combine` at
   256 registers, one value a work-item. After, with =1: 128 registers, so twice the threads, and four values a
