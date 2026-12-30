@@ -1878,7 +1878,7 @@ static int server_main(int argc, char** argv) {
             "                        --budget: none, for the Arc 140T preset; GPU: below)\n"
             "  --fit auto|speed|context|weights  what --ctx auto puts first when memory is short. auto (default):\n"
             "                        the faster form (decoded weights resident, every weight on the GPU) when it leaves\n"
-            "                        at least 75 % of the most context; speed: the faster form whenever it fits;\n"
+            "                        at least 75 %% of the most context; speed: the faster form whenever it fits;\n"
             "                        context: the most context, the faster form only where it gives as much. An\n"
             "                        integrated GPU's weights go partly to host memory (the same RAM) for more context\n"
             "                        under auto and context; weights: on a discrete card too (over PCIe, slower)\n"

@@ -371,7 +371,7 @@ launchers do not download it: with its files in a models folder it is in the mod
 
 | Mode | What it is | Good for |
 |---|---|---|
-| **Fast** | one int8 pass; prompts about 1.7x as fast | summaries, chat; less exact on code and tables |
+| **Fast** | one int8 pass; prompts 1.3 to 2 times as fast as in Balanced, by the GPU | summaries, chat; less exact on code and tables |
 | **Balanced** | two int8 passes, keys and values in int8 | most work: nearly as exact as Precise, faster, less memory |
 | **Precise** | two int8 passes, keys and values in f16 | the closest to full precision; saves no conversations or system prompts |
 

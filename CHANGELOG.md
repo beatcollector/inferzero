@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`serverz --help all` prints its `--fit` lines right**: "75 % of the most context" came out as "75" and a stray
+  number.
+
 ## 2026-12-30: released as 2026.12.30.01
 
 - **NemoChonk UD-Q4_K_XL generates about 4 % faster** on four Pro B50s and a B60 (25.8 -> 26.9 tokens/s), the same results
@@ -266,7 +269,8 @@
   mode: a 4K prompt on a Core Ultra 5 245K from about 150 to 185-210 tokens/s in the balanced and precise modes, and
   from 390 to 430 in the fast one (UD-IQ2_XXS). `ARC_MOE_ONE=0` turns it off.
 - **Qwen4 with its drafter (`--mtp`) writes about 10 % faster on Intel iGPUs without XMX** in the balanced and precise
-  modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s. `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
+  modes, the same text: on a Core Ultra 5 245K from about 18 to 20 tokens/s (drafted from the full output head; with the
+  packages' word list drafts cost less). `ARC_GEMV_MT_Q2F=0` turns it off. Its fast
   mode also reads a 4K prompt 2 to 4 % faster there, as accurate as before (`ARC_HC_W8_ONE=0` turns that off).
 - **Weights in Q1_0 (one bit a value) load, a MoE's experts included.** ISTA-DASLab's DeepSeek-V4.1-Flash-1214 GSQ-RCO
   IQ1_S has 52 expert matrices of this type and stopped with "unsupported ggml type 41" (reported by manoreken2, #131).
@@ -380,7 +384,8 @@
 - **Generation with a drafter is faster on the A770 and the B580, the same text:** Qwen4 35B with DFlash2 on an A770
   (Linux) 84 to 103 tok/s on code and 85 to 110 after a long prompt with UD-IQ2_XXS, 56 to 64 and 42 to 53 with
   UD-IQ4_XS; on prose 50 to 62 and 44 to 55, still below generation without a drafter there. On a B580 UD-IQ2_XXS code
-  goes from 93 to 115 tok/s and prose from 64 to 81, still under plain generation there (86). A check of the drafts
+  goes from 93 to 115 tok/s and prose from 64 to 81, still under plain generation there (86; the B580 drafted from the
+  full output head in this test, so with the packages' word list drafts cost less). A check of the drafts
   now shares its attention and its expert routing between the rows it checks (every GPU, MTP too), and DFlash2 finds
   its candidates on the GPU, in one int8 pass. On Alchemist and the B-series Qwen4's DFlash2 also stops drafting
   sooner. `ARC_DFL_P=0.3` brings the longer drafts back.
