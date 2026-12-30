@@ -24,8 +24,8 @@
   the same bit for bit. Generation is 2.7 % faster on a B580 (45.5 -> 46.7 tok/s) and 2.1 % on an A770 (53.4 -> 54.6),
   prompts as before. `ARC_DENSE_FOLD=0` turns it off.
 - **Fewer kernel launches in Spark-X2.6's generation**: by the code's count 11 a layer instead of 13 for a token, 10
-  where the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's merge
-  also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; its gain is not timed apart.
+  where the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's
+  merge also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; its gain is not timed apart.
 - **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
   products there were on DP4a, because the older 8-lane XMX kernel was slower. The new one takes every weight layout but
   Q4_1's and Q5_1's and gives DP4a's results bit for bit. At start Alchemist cards time it against DP4a, each layout
