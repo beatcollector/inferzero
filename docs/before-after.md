@@ -148,8 +148,10 @@ That property is what every speed change is held to:
   30.8 -> 51.0 pieces/s, beside a long prompt 16.6 -> 21.1, that prompt's first token as before (16.2-16.5 s); two hours
   of three chats at once, 832 text requests, no error, the cards' memory the same at the end. Our B580 beside an A770,
   two Level Zero drivers: sharing is left out at load, with the logits and the GPU memory of the plain split (the 9B,
-  Qwen4, the 27B, UD-IQ2_XXS). Not measured: sharing on two A770s or two equal cards, the 27B, Windows, pictures beside
-  it.
+  Qwen4, the 27B, UD-IQ2_XXS). Two equal cards (Chief-Parrott, two Pro B70s, Linux 26.44, 5c3f9d85, NemoChonk
+  UD-Q4_K_XL, fast mode, a 3,740-token prompt, 128 tokens, off / on / on / off): 53.2 / 65.0 / 66.7 / 53.8 tokens/s
+  (+23 %), the prompt level (2,286-2,294), the same text at temperature 0; 3.62 GiB more GPU memory over the two. Not
+  measured: two A770s, the 27B, Windows, pictures beside it.
 
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
