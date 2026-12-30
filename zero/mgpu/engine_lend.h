@@ -163,7 +163,7 @@ struct Engine::Lend {
     for (long spins = 0;; ++spins) {
       if (quit.load(std::memory_order_relaxed)) return;
       const uint64_t s = seq.load(std::memory_order_acquire);
-      if (s == seen) {  // (a token's jobs come every ms: spin; none for 20 ms: sleep; none for 2 s, an idle server: longer)
+      if (s == seen) {  // (a token's jobs come every ms: spin; none for 20 ms: sleep; none for 2 s: sleep longer)
         _mm_pause();
         if (spins % 256 == 0)
           if (const double t = seconds(idle); t > 0.02)
