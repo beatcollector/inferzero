@@ -949,7 +949,7 @@
         point_to(q.slot);
         float eps = hp.eps, kq_scale = 1.0f / std::sqrt((float)hd);
         float theta_scale = hp.n_rot ? std::pow(hp.rope_base, -2.0f / hp.n_rot) : 0.0f;
-        int p0 = q.pos, nr = lrot, cx = lcap, f32a = hp.streams() && !opt.attn_int8 ? 1 : 0, rs = q.rs, ur = 0,
+        int p0 = q.pos, nr = lrot, cx = lcap, f32a = opt.attn_int8 ? 0 : 1, rs = q.rs, ur = 0,
             Tq = q.n;
         struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
         qi_ = from(qi0, (size_t)q.row * nh * hd);
@@ -963,6 +963,7 @@
         const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos, q.rs, 0);
         if (!opt.attn_int8 && L.qr > 0) qsa_float_attention(L, Tq, q.pos, sparse);
         else if (sparse) qsa_attention(L, Tq, q.pos);  // (Flash Next: its blocks)
+        else if (!opt.attn_int8) attn_float_rows(L, q.pos, Tq, 16);  // (NemoChonk's default: f16 K / V, no blocks)
         else attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, q.pos, Tq, lwin);
       }
       qi_ = qi0;
@@ -1050,11 +1051,7 @@
       run("attention", kq8, 2, gws, lws);
     } else {
       attn_note(ar, T, "float");
-      int p0 = pos, cx = ctx;
-      set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
-      size_t gws[3] = {16, (size_t)(nh / ap.fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
-      launch_flops(attn_f_bytes(nkv, hd, pos + T, T, nh), attn_ops(nh, hd, pos, T, 0));
-      run("attention", k_attn_, 3, gws, lws);
+      attn_float_rows(L, pos, T, Mp);
     }
     const int a_out = act32_for(true);
     // (ARC_H8_OUT: the gate rotates its rows for wo, engine_h8.h; 256-dim heads, not the sized prep's)
@@ -1080,6 +1077,16 @@
     }
     if (hp.streams()) tp_out_hc("gemm_o", L.wo, Mp, a_out);
     else block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
+  }
+
+  // The float attention without sparse masks: T rows of qrope_ at position p0 over the f16 K / V, to o_
+  void attn_float_rows(const Layer& L, int p0, int T, int Mp) {
+    const int nh = hp.n_head, nkv = hp.n_head_kv, hd = hp.head_dim;
+    int cx = ctx;
+    set_args(k_attn_, 0, qrope_, L.kc, L.vc, cx, nh, nkv, p0, T, o_);
+    size_t gws[3] = {16, (size_t)(nh / attn_plan().fa_gq), (size_t)Mp}, lws[3] = {16, 1, 16};
+    launch_flops(attn_f_bytes(nkv, hd, p0 + T, T, nh), attn_ops(nh, hd, p0, T, 0));
+    run("attention", k_attn_, 3, gws, lws);
   }
 
   // An attention or FFN output into the residual stream: x_ += act * W^T (tp_out). With the output norms
