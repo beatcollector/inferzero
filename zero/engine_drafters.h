@@ -100,14 +100,14 @@
   // the build options of the drafter's own kernels (ops_dflash.cl); empty for DFlash2, whose kernels stay as built
   std::string dfl_defs() const {
     return (dfl_hd_ != 128 ? " -DDFL_HD=" + std::to_string(dfl_hd_) : std::string()) +
-           (dfl_markov_ ? " -DDFL_NO_QKNORM -DDFL_BLOCK_WIN" : "");
+           (dfl_markov_ ? " -DDFL_NO_QKNORM" : "");
   }
   int dfl_B_ = 8, dfl_K_ = 2, dfl_G_ = 16, dfl_mask_ = 0, dfl_topk_ = 16, dfl_rank_ = 256, dfl_win_ = 2048, dfl_R_ = 4096;
   int dfl_nh_ = 32, dfl_nkv_ = 8, dfl_F_ = 0, dfl_cap_lo_ = 0, dfl_cap_base_ = 0, dfl_cap_end_ = 0;
   float dfl_theta_ = 1e7f, dfl_eps_ = 1e-6f;
   std::vector<cl_mem> dfl_acc_;  // fc accumulators of the captured chunks
   cl_mem dfl_x_ = nullptr, dfl_h_ = nullptr, dfl_t_ = nullptr, dfl_dyn_ = nullptr, dfl_q_ = nullptr, dfl_k_ = nullptr,
-         dfl_v_ = nullptr, dfl_o_ = nullptr, dfl_gu_ = nullptr, dfl_hp_ = nullptr, dfl_ck_ = nullptr, dfl_cv_ = nullptr,
+         dfl_v_ = nullptr, dfl_gu_ = nullptr, dfl_hp_ = nullptr, dfl_ck_ = nullptr, dfl_cv_ = nullptr,
          dfl_g_ = nullptr;
   // the selector codebooks (host) from the mapped drafter file: bf16 (safetensors) or Q8_0 rows (a GGUF drafter)
   plat::FileMap dfl_fm_;  // (the safetensors file mapped, src/platform.h)
@@ -263,15 +263,16 @@
     return make_weight(GGML_Q4_0, q.data(), q.size(), N, K);
   }
   // the drafter's shape, from either file: what dflash_draft and its kernels take (a block of 2-16 rows, the batch's
-  // 16, engine_alloc.h batch_rows_; dfl_attn keeps up to win - 1 context + the block's scores in local memory, 4160)
+  // 16, engine_alloc.h batch_rows_; heads the shared float attention's split form runs: 128 dims, or a multiple of 256)
   void dfl_check_config() {
     const int E = hp.n_embd;
     if (dfl_B_ < 2 || dfl_B_ > 16 || dfl_K_ != (dfl_markov_ ? 0 : 2) || dfl_G_ < 1 || E % dfl_G_ || dfl_F_ <= 0 ||
         dfl_F_ % 256 || dfl_win_ < 1 ||
-        dfl_win_ + 64 > dfl_R_ || dfl_win_ - 1 + dfl_B_ > 4096 + 64 || dfl_tl_.empty() ||
+        dfl_win_ + 64 > dfl_R_ || dfl_tl_.empty() ||
         dfl_nh_ <= 0 || dfl_nkv_ <= 0 || dfl_nh_ % dfl_nkv_ || dfl_nh_ * dfl_hd_ > 8192 || dfl_nh_ * dfl_hd_ % 256 ||
         dfl_topk_ < 1 || dfl_topk_ > 64 || dfl_mask_ < 0 || dfl_mask_ >= hp.n_vocab ||
-        dfl_rank_ < 1 || dfl_rank_ > 1024)  // (dflash_draft: the selector's rows on the stack, float ph[1024])
+        dfl_rank_ < 1 || dfl_rank_ > 1024 ||  // (dflash_draft: the selector's rows on the stack, float ph[1024])
+        gemm::plan_float_attn_sets(dfl_attn_shape(), dfl_B_, {}, dfl_attn_keys(dfl_B_)).form != gemm::FloatForm::Split)
       throw std::runtime_error("DFlash: unsupported drafter configuration");
     for (int l : dfl_tl_)
       if (l < 0 || l >= hp.n_layer) throw std::runtime_error("DFlash: target layer out of range");
@@ -617,19 +618,16 @@
     if (dfl_K_ > 0) dfl_dyn_ = buf(R * 2 * dfl_K_ * (E / dfl_G_) * 4);
     if (dfl_markov_) dfl_g_ = buf(R * dfl_nh_ * 4);
     dfl_q_ = buf(R * QW * 4);
-    dfl_o_ = buf(R * QW * 4);
     dfl_k_ = buf(R * KW * 4);
     dfl_v_ = buf(R * KW * 4);
     dfl_gu_ = buf(R * 2 * dfl_F_ * 4);
     if (!dfl_markov_) dfl_hp_ = buf(R * dfl_rank_ * 4);
     dfl_ck_ = buf((size_t)M * KW * 4);
     dfl_cv_ = buf((size_t)M * KW * 4);
-    if (dfl_attn_form() == 2) {
-      // (in dfl_ck_, the context's K rows on their way to the rings: never in use while a block is drafted, so the form
-      //  takes no memory of its own. Where that is too small, a short prompt chunk: a buffer of its own)
-      const size_t part = R * dfl_nh_ * gemm::kSetSplits * (dfl_hd_ + 2) * 4;
-      dfl_part_ = part <= (size_t)M * KW * 4 ? dfl_ck_ : buf(part);
-    }
+    // (the attention's partials in dfl_ck_, the context's K rows on their way to the rings: never in use while a block
+    //  is drafted. Where that is too small, a short prompt chunk: a buffer of its own)
+    const size_t part = R * dfl_nh_ * gemm::kSetSplits * (dfl_hd_ + 2) * 4;
+    dfl_part_ = part <= (size_t)M * KW * 4 ? dfl_ck_ : buf(part);
     dfl_lg_.resize((size_t)dfl_nd() * hp.n_vocab);
     dfl_hph_.resize((size_t)dfl_nd() * (dfl_markov_ ? E : dfl_rank_));  // (DSpark: the rows the confidence reads)
   }
@@ -814,36 +812,26 @@
     explicit Mt16(Engine& en, bool on) : e(en), was(en.mt16_) { e.mt16_ = on; }
     ~Mt16() { e.mt16_ = was; }
   };
-  // (the drafter's attention: =2, the default since 2026-12-30, the shared float attention's split form,
-  //  dfl_attn_shared; =1 dfl_attn_t; =0 dfl_attn. The drafts only)
-  static int dfl_attn_form() {
-    static const int v = getenv("ARC_DFL_ATTN") ? std::clamp(atoi(getenv("ARC_DFL_ATTN")), 0, 2) : 2;
-    return v;
+  // (the drafter's attention as the shared float attention's: its shape, and its keys for a block of B rows)
+  gemm::FloatAttn dfl_attn_shape() const { return {dfl_nh_, dfl_nkv_, dfl_hd_, dfl_R_, dfl_win_, false}; }
+  gemm::FloatSetKeys dfl_attn_keys(int B) const {
+    gemm::FloatSetKeys keys;
+    keys.most = dfl_win_ - 1 + B, keys.kv = true, keys.block = dfl_markov_;
+    return keys;
   }
   // The block's rows (B, from position start on) over the context ring and each other, quantized for the output
-  // product, DSpark's times their gates: two launches, as dfl_attn_t and quant_rows (or its gate). False: no form for
-  // these heads
-  bool dfl_attn_shared(const DflLayer& D, int start, int B) {
+  // product, DSpark's times their gates: the split form's two launches (float_sets)
+  void dfl_attn(const DflLayer& D, int start, int B) {
     FloatSets s;
-    s.a = {dfl_nh_, dfl_nkv_, dfl_hd_, dfl_R_, dfl_win_, false};
-    s.keys.most = dfl_win_ - 1 + B, s.keys.kv = true;
-    s.keys.block = dfl_markov_, s.keys.gate = D.hg.N > 0;  // (DSpark's)
+    s.a = dfl_attn_shape(), s.keys = dfl_attn_keys(B);
+    s.keys.gate = D.hg.N > 0;  // (DSpark's)
     s.gate = dfl_g_, s.ldgate = dfl_nh_;
-    if (!dfl_part_ || gemm::plan_float_attn_sets(s.a, B, {}, s.keys).form != gemm::FloatForm::Split) return false;
     s.q = dfl_q_, s.rows = dfl_k_, s.vrows = dfl_v_, s.rows_from = start, s.ring = D.rk, s.vring = D.rv;
     s.part = dfl_part_, s.step = "dfl_attn";
     if (!dfl_causal_) s.span_lo = start, s.span_hi = start + B - 1;
     float_sets(s, B, 16, start, nullptr);
-    return true;
   }
-  cl_mem dfl_part_ = nullptr;  // (dfl_attn_shared's partials, 16 rows: dfl_ck_ or a buffer of its own)
-  // (dfl_attn_t's work-groups a KV head, its G query heads shared between them: ARC_DFL_ATTN_P, else the GPU kind's
-  //  for 8 heads, gemm::GpuDefaults::dfl_attn_p, and one for fewer. Bit for bit)
-  int dfl_attn_groups(int G) const {
-    static const int e = getenv("ARC_DFL_ATTN_P") ? atoi(getenv("ARC_DFL_ATTN_P")) : 0;
-    const int p = e > 0 ? e : G == 8 ? gemm_defaults().dfl_attn_p : 1;
-    return p > 1 && G % p == 0 ? p : 1;
-  }
+  cl_mem dfl_part_ = nullptr;  // (dfl_attn's partials, 16 rows: dfl_ck_ or a buffer of its own)
   void dfl_linear(const GpuWeight& w, cl_mem C, int ldc, int c_off, int B) {
     if (B <= 8 || w.wq || !dfl_gemv_split()) {
       linear("dfl_mm", w, 16, C, ldc, c_off, 0, true);
@@ -914,38 +902,7 @@
         size_t g2[2] = {(size_t)16 * dfl_nkv_, (size_t)B};
         run("dfl", k, 2, g2, lws);
       }
-      // (both kernels: the window within the context ring, win + 64 <= R, and dfl_attn's 4160 scores, win - 1 + B,
-      //  checked once at load, dfl_check_config: a drafter outside them is dropped there with one line)
-      const bool shared = dfl_attn_form() == 2 && dfl_attn_shared(D, start, B);
-      if (shared) {
-      } else if (dfl_attn_form() && dfl_nh_ % dfl_nkv_ == 0 && dfl_nh_ / dfl_nkv_ <= 8) {  // (ops_dflash.cl dfl_attn_t)
-        // (a head of 256 dims fills the registers four of 64 would: one query head a work-group there)
-        const int G = dfl_nh_ / dfl_nkv_, hg = dfl_hd_ == 128 ? G / dfl_attn_groups(G) : 1;
-        cl_kernel k = kernel("ops", "-DDFT_G=" + std::to_string(hg) + defs, "dfl_attn_t");
-        int R = dfl_R_, st = start, rows = B, win = dfl_win_, nh = dfl_nh_, nkv = dfl_nkv_;
-        int causal = dfl_causal_ ? 1 : 0;
-        set_args(k, 0, dfl_q_, dfl_k_, dfl_v_, D.rk, D.rv, R, st, rows, win, nh, nkv, dfl_o_, causal);
-        size_t gws[2] = {128, (size_t)B * (nh / hg)}, lws[2] = {128, 1};  // (a work-group a block row and hg heads)
-        run("dfl_attn", k, 2, gws, lws);
-      } else {
-        cl_kernel k = kernel("ops", defs, "dfl_attn");
-        int R = dfl_R_, st = start, rows = B, win = dfl_win_, nh = dfl_nh_, nkv = dfl_nkv_;
-        int causal = dfl_causal_ ? 1 : 0;
-        set_args(k, 0, dfl_q_, dfl_k_, dfl_v_, D.rk, D.rv, R, st, rows, win, nh, nkv, dfl_o_, causal);
-        size_t gws[2] = {(size_t)dfl_hd_, (size_t)B * dfl_nh_}, lws[2] = {(size_t)dfl_hd_, 1};
-        run("dfl_attn", k, 2, gws, lws);
-      }
-      if (shared) {  // (gated and quantized there)
-      } else if (D.hg.N) {  // (DSpark: each head's output times its gate, quantized; the target's own kernel for it)
-        cl_kernel k = kernel("ops", " -DGATE_HD=" + std::to_string(dfl_hd_) + " -DGATE_HEAD", "attn_gate_quant");
-        int ldg = dfl_nh_, K = QW, MM = 16, TT = B, a32 = 1;
-        set_args(k, 0, dfl_o_, dfl_g_, ldg, K, MM, TT, aq_, asc_, absum_, a32);
-        size_t gws[2] = {256, 16}, lws[2] = {256, 1};
-        run("dfl", k, 2, gws, lws);
-        h8_last_K_ = -1;  // (new rows in aq_, as quant_rows says)
-      } else {
-        quant_rows(dfl_o_, QW, 16, B, 1);
-      }
+      dfl_attn(D, start, B);
       dfl_linear(D.o, dfl_t_, E, 0, B);
       if (conv) dfl_conv(dfl_t_, D.abase1, 1, dfl_h_, B);
       dfl_add(dfl_x_, conv ? dfl_h_ : dfl_t_, B);

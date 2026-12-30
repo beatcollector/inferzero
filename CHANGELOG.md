@@ -9,6 +9,7 @@
   the 35B's drafting takes 2.7 % longer a pass, and Spark-X2.6's and the 35B's code came out 0.8 % slower, with one or
   two drafts fewer accepted; over all texts the accepted drafts are the same. It takes no more GPU memory, but for about
   1 MB with prompt chunks of 1,024 tokens or less on Qwen4. On for every GPU; the iGPUs are not measured yet.
+  The old kernels are gone, and the switches `ARC_DFL_ATTN` and `ARC_DFL_ATTN_P` with them.
 - **Nanbeige4.3 reads prompts faster on Arc B-series cards:** its prompt attention runs on XMX by default. On a B580 a
   prompt of 4,096 tokens went from about 3,900 to 5,800 tok/s and one of 32,768 from 848 to 1,934.
   `ARC_ATTN_FX=0` turns it off.

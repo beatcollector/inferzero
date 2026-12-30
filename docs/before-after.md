@@ -81,8 +81,9 @@ That property is what every speed change is held to:
 ## Changes, newest first
 
 - **2026-12-30, the DFlash2 drafter's attention on the shared float attention, the default on every GPU**
-  (`zero/engine_drafters.h` dfl_attn_shared; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).
-  Before: a kernel of its own, `dfl_attn_t`, on an A770 in four work-groups a KV head. Now the split form the other
+  (`zero/engine_drafters.h` dfl_attn; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).
+  Before (`ARC_DFL_ATTN=1`): a kernel of its own, `dfl_attn_t`, on an A770 in four work-groups a KV head; it, `dfl_attn`
+  and their switches are removed. Now the split form the other
   models' tokens use, which also quantizes the output. The drafts only: the main model decides every token.
   The box (Linux, compute runtime 26.44), `runz`, greedy, 256 tokens of code / of a story, context 4,096. One counted
   run before (the first, colder one left out) against two after; the rows with * in turns, two or four runs of each:
@@ -114,7 +115,9 @@ That property is what every speed change is held to:
   - Launches: no more a pass on any model (the 27B on the A770, a token: 252 -> 243). `tests/launch_budget.txt`: nothing
     over; the rows that were under now hold what was counted (Muse Glimmer's drafts and checks 896 -> 647 and
     1,000 -> 751, the 4B's two and four chats 498 -> 450 and 642 -> 498; earlier work).
-  - A 245K's iGPU (no XMX), Nanbeige4.3 and the 9B: not measured yet. Nor the 140T, 140V and B390.
+  - A 245K's iGPU (no XMX), Nanbeige4.3 and the 9B: not measured yet. Nor the 140T, 140V and B390, nor
+    the removal itself: it also frees the old output buffer, 16 rows of the q heads (128 KB on Qwen4, 256 KB on the 27B
+    and 35B).
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
   a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it

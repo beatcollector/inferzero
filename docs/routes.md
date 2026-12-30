@@ -129,8 +129,6 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_attn_g.cl` | `attn_prep_g` | done (zero/gemm/strategies/attn_float.h) | the shared float attention's kernels (Glimmer, Qwen3 dense, Nemotron-H; Nanbeige4.3 with `ARC_NB_FLOAT=1`, `-DNO_QKNORM -DROPE_NORM`); norms as prologue / epilogue | golden of those models | old default |
 | `ops_attn_g.cl` | `rope_table` | Phase 2 (shared by every model) | a prologue / epilogue (RoPE table, the head's softcap) | golden | old default |
 | `ops_dflash.cl` | `dfl_add` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
-| `ops_dflash.cl` | `dfl_attn` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
-| `ops_dflash.cl` | `dfl_attn_t` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_conv` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_kv_store` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
 | `ops_dflash.cl` | `dfl_norm_rope` | Phase 2 (drafters) | the DFlash2 drafter's own kernels; its products through the layer | golden dflash kind (to add) | old default |
