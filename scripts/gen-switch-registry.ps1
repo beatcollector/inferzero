@@ -354,6 +354,9 @@ $overrides["HC_UPMIX_SEQ"] = "the default on Alchemist and the 140T / 130T with 
   "for bit, hc_upmix's products added one by one on 8-lane XMX; =0 off, =1 with two passes too: slower there)"
 $overrides["GV_REGS"] = "the default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX since 2026-12-28 " +
   "(bit for bit, one token's Q8_0 and IQ4_NL products through gemv_v; =0 gemv)"
+$overrides["GEMV_ROUND"] = "the default (2) on the B-series below 2,048 threads and on Lunar and Panther Lake since " +
+  "2026-12-31 (bit for bit, one token's rows a sub-group: one round of the threads a matrix, not Q8_0; a B580's " +
+  "Nanbeige4.3 +6.8 %), =0 off; a B70 and an A770 to measure"
 $overrides["NORM_ONE"] = "the default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX since 2026-12-28 " +
   "(bit for bit, a 1-8 row pass's norms read ahead and folded; =0 off)"
 $overrides["H8_ROWS"] = "0 is the default on Alchemist, the B-series, Xe-LPG and the iGPUs with XMX since " +
