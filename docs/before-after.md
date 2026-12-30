@@ -129,6 +129,26 @@ That property is what every speed change is held to:
     pair. The removal also frees the old output buffer, 16 rows of the q heads (128 KB on Qwen4, 256 KB on the 27B and
     35B).
   - Not measured: the 140T, 140V and B390.
+- **2026-12-30, a layer split's large dense products over all its GPUs in passes of 1-8 rows, bit for bit, opt-in**
+  (`ARC_HYBRID=1`; `zero/mgpu/engine_lend.h`, `lend_rules.h`; by catduckgnaf, #360, issue #341). Before: one GPU works
+  while the others wait. After: the GPU that owns a layer sends the quantized input through host memory, every GPU
+  computes a slice of the rows (DeltaNet's q / k / v / gate, a dense FFN's gate and up, the head), and the owner copies
+  them into place; NemoChonk's dense shared expert runs whole on another GPU. catduckgnaf's Pro B60 and four Pro B50s,
+  Linux, fast mode, after a 4K prompt, 256 tokens, off / on / on / off, tok/s:
+
+  | | Off | On | Held twice |
+  |---|---|---|---|
+  | NemoChonk UD-Q4_K_XL, shares 2,1.15,1.15,0.9,0.8 | 30.8, 30.1 | 49.2, 48.7 | 3.67 GiB |
+  | A dense Qwen 9B fine-tune, Q8_0 | 27.3, 27.3 | 44.4, 44.3 | 5.46 GiB |
+  | The same with MTP, 3 drafts | 53.6, 53.4 | 72.8, 73.4 | 5.46 GiB |
+  | A Qwen4 35B-A3B fine-tune, Q4_K_M, MTP, 3 drafts | 91.9, 91.9 | 98.1, 97.4 | 0.75 GiB |
+
+  Logits of 64 tokens: the same files on and off. A helper that throws or never answers: the owner computes the product
+  itself and the answer goes on. Off, nothing changes. In a server with 3 slots (NemoChonk, the same cards): a chat alone
+  30.8 -> 51.0 pieces/s, beside a long prompt 16.6 -> 21.1, that prompt's first token as before (16.2-16.5 s); two hours
+  of three chats at once, 832 text requests, no error, the cards' memory the same at the end. The 27B, two A770s, Windows
+  and pictures beside it are not measured yet.
+
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
   a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it

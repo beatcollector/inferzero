@@ -129,7 +129,12 @@
         if (why) std::call_once(said, [&] { zlog::eprintf("inferzero: ARC_GDN_CONV_EPI: the separate gdn_conv kept: %s\n", why); });
       }
     };
-    if (L.wq.N) {
+    if (const GpuWeight& first = L.wq.N ? L.wq : L.qkv; lend_takes(first, T, Mp)) {
+      // (ARC_HYBRID=1: over all the GPUs of a layer split; the conv and the gates in launches of their own)
+      if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
+      lend_run(first, T, bigc, zc);
+      gdn_ab_input(L, Mp, a_in, gbc);
+    } else if (L.wq.N) {
       // (q, k, v and the gate matrices of their own, each with its type: the conv's row [q | k | v], see ops.cl
       //  GDN_STEPS; the input rows made by the caller, Hparams::streams)
       const int cq = nk * hp.ssm_d_state, ck = cq * hp.gdn_steps;
@@ -1180,6 +1185,8 @@
         linear("gemm_gate", L.gate, Mp, big_, F, 0, 0, a_in);
         linear("gemm_up", L.up, Mp, big_, F, 0, 2, a_in);
       }
+    } else if (lend_takes(L.gate, T, Mp)) {  // (ARC_HYBRID=1)
+      lend_run(L.gate, T, big_);
     } else if (linear_gu(L.gate, L.up, Mp, big_, 2 * F, a_in, false)) {  // (one token, ARC_GEMV_GU=1: both in one launch, the same rows)
     } else {
       H8Share sh(this);
