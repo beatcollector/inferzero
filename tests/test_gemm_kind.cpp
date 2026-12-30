@@ -420,6 +420,17 @@ int main() {
       d(K::XeHPG, 4096).w8_sl_rows == 64 && d(K::XeLPGPlus, 1024).w8_sl_rows == 64 &&
           d(K::XeLPG, 896).w8_sl_rows == 16 && d(K::Xe2HPG, 2048).w8_sl_rows == 16 &&
           d(K::Xe2LPG, 0).w8_sl_rows == 16 && d(K::Xe3LPG, 0).w8_sl_rows == 16);
+  using gemm::one_round_rows;
+  def("one_round_rows: one round where the choice leaves one part-filled (ARC_GEMV_ROUND, 2026-12-31)",
+      one_round_rows(3072, 2, 1280) == 3 && one_round_rows(3072, 1, 1280) == 3 && one_round_rows(4096, 1, 1280) == 4 &&
+          one_round_rows(2048, 1, 1280) == 2 && one_round_rows(5120, 4, 2048) == 3 &&
+          one_round_rows(4096, 4, 2048) == 2);
+  def("one_round_rows: full rounds, N <= T, N > 4T, no thread count: as they were",
+      one_round_rows(5120, 2, 1280) == 2 && one_round_rows(2560, 1, 1280) == 1 && one_round_rows(1024, 1, 1280) == 1 &&
+          one_round_rows(8192, 2, 1280) == 2 && one_round_rows(5121, 2, 1280) == 2 && one_round_rows(3072, 2, 0) == 2);
+  bool round_off = true;
+  for (int k = 0; k < (int)K::Count; ++k) round_off = round_off && d((K)k, 1280).gemv_round == 0;
+  def("ARC_GEMV_ROUND is opt-in on every kind", round_off);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails ? 1 : 0;
 }

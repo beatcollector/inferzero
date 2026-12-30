@@ -204,6 +204,29 @@ int gemv_rows_by_threads(const GpuWeight& w, int rows) const {
   if (t <= 0 || w.N <= t || w.N > 65536) return rows;
   return w.N <= 4 * t ? 4 : 1;
 }
+// ARC_GEMV_ROUND=1 / 2 (else the kind's, GpuDefaults::gemv_round; 2026-12-31): one token's rows per sub-group from
+// the GPU's thread count T where the choice above leaves a round of its threads part-filled (gemm::one_round_rows): a
+// matrix of T < N <= 4T rows takes the fewest rows that need one round. A part-filled last round costs most of a full
+// one: a B580 (T = 1,280) read Nanbeige4.3's ffn_down (3,072 rows) in 120 us at 2 rows (1.2 rounds), 100 at 1 (2.4),
+// 98 at 4 and 94 at 3 (one round). =2: the output head at 4 rows too. Bit-identical: a row's sums do not depend on
+// its sub-group. Not where a switch sets the rows (ARC_GVROWS, ARC_GEMV_ROWS, ARC_GEMV_WAVE), nor for tiled IQ3_S.
+// ARC_GEMV_ROUND=1:8,13 (a test): not for these ggml types (8 Q8_0, 13 Q5_K)
+int gemv_round_rows(const GpuWeight& w, int rows) const {
+  static const int env = getenv("ARC_GEMV_ROUND") ? std::clamp(atoi(getenv("ARC_GEMV_ROUND")), 0, 2) : -1;
+  static const bool fixed = getenv("ARC_GVROWS") || getenv("ARC_GEMV_ROWS") || getenv("ARC_GEMV_WAVE");
+  const int mode = env < 0 ? gemm_defaults().gemv_round : env;
+  static const uint64_t without = [] {
+    const char* e = getenv("ARC_GEMV_ROUND");
+    uint64_t m = 0;
+    for (e = e ? strchr(e, ':') : nullptr; e; e = strchr(e + 1, ','))
+      if (const int t = atoi(e + 1); t > 0 && t < 64) m |= 1ull << t;
+    return m;
+  }();
+  if (mode <= 0 || fixed || w.iq3t || (w.type < 64 && (without >> w.type & 1))) return rows;
+  if (&w == &lm_head_) return mode >= 2 && w.N > 65536 ? 4 : rows;
+  // (256 registers: half the threads)
+  return gemm::one_round_rows(w.N, rows, (int)zrt::hw_threads() / (gemv_grf256() ? 2 : 1));
+}
 // ARC_GEMV_WAVE for 2-8 tokens (gemv_mt / gemv_mt_v: MTP verification, 2026-11-15): rows per sub-group 3, 4 or 5,
 // whichever fills the last round of the GPU's T threads best (sub-groups ceil(N / rows), filled share = sub-groups /
 // (rounds x T)); where 4 rows take one round or less (N <= 4T), 4 up to 5 tokens and 3 from 6 (8 tokens' sums need
@@ -565,6 +588,7 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
     bool vk = false;
     w.g1rows = gemv1_rows(w, vk);
     if (!vk) vk = gv_regs(w, w.g1rows);
+    w.g1rows = gemv_round_rows(w, w.g1rows);
     w.g1vk = vk;
     // (ARC_GEMV_SPLITK: S sub-groups share a row group of G rows; not the fused two-pass GEMV, tiled IQ3_S, the output
     //  head, the probes (ARC_GV_PROBE, mm_gemv) or ARC_GEMV_DEEP's ring, whose prefetch assumes the unsplit order)
@@ -601,7 +625,9 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
   //  arl-h / dg2-g10 3 (pengsolaris's 140T printed 64 bytes a thread, #127); Q4_K mtl-h 20; gemv_v Q6_K mtl-h 2.
   //  None at 256, nor at 128 for Q8_0, Q2_K, Q3_K, Q6_K's gemv and the codebook types' gemv_v)
   static const bool grf128 = getenv("ARC_GEMV_GRF") && std::string(getenv("ARC_GEMV_GRF")) == "128";
-  const bool two_spills = g.srows == 2 && (g.vk ? w.type == GGML_Q6_K : (w.type == GGML_Q4_K || w.type == GGML_Q5_K));
+  // (3 rows, ARC_GEMV_ROUND: gemv Q5_K dg2-g10 160 bytes a thread, the other types none; the same types)
+  const bool two_spills = (g.srows == 2 || g.srows == 3) &&
+                          (g.vk ? w.type == GGML_Q6_K : (w.type == GGML_Q4_K || w.type == GGML_Q5_K));
   g.grf256 = grf256 || (g.fused && cl_.sg8 && (g.srows >= 4 || two_spills) && !grf128);
   // (ARC_GV_DEEP / ARC_GEMV_WIDE: 256 registers where their 128 form spills. ocloc 26.40, scratch messages at 128 with
   //  4 rows: the kinds with 32-byte registers (mtl-h / dg2-g10) GV_DEEP=4 25 / 0, =8 105 / 80, GEMV_WIDE=1 139 / 125;

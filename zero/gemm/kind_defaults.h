@@ -352,6 +352,14 @@ inline int encoder_xmx_mode(int env, int forced, bool kind, bool enc, bool xmx) 
   return (forced > 0 || (env < 0 ? kind && enc : env != 0)) && xmx ? 1 : 0;
 }
 
+// One token's GEMV: the rows a sub-group for a matrix of N rows on a GPU of t hardware threads, given the choice by
+// type or height (rows). Where that choice fills every round of the threads, or N is not in (t, 4t], it stays; else the
+// fewest rows with which all sub-groups run at once (ARC_GEMV_ROUND, strategies/gemv.h gemv_round_rows)
+inline int one_round_rows(int N, int rows, int t) {
+  if (t <= 0 || rows <= 0 || N <= t || N > 4 * t || (N + rows - 1) / rows % t == 0) return rows;
+  return (N + t - 1) / t;
+}
+
 // One GPU's defaults: its kind's entry with the facts that vary inside a kind
 struct GpuDefaults {
   bool gemv_rules = false;  // the 16-lane cards' GEMV rules (discrete, 16 lanes, DPAS offered)
@@ -383,6 +391,7 @@ struct GpuDefaults {
   bool gv_sgnpop = false;   // the codebook types' sign table computed, not read, as ARC_GV_SGNPOP=1
   bool xw_gu48 = false;     // the FFN's gate / up big tile at 4 x 8 sub-groups, as ARC_GEMM_XW_SLM_WG_GU=4,8
   int kv8r = 0;             // Qwen4's balanced mode: the int8 cache's rows rotated, one scale a row, as ARC_KV_V8R
+  int gemv_round = 0;       // one token's rows a sub-group: one round of the threads a matrix (ARC_GEMV_ROUND)
   int gemv_mt_rows = 0;     // 2-8 rows: gemv_mt's (not gemv_mt_v's) rows a sub-group at least (0: by the rule)
   // the MTP drafts' output head rows, the most common tokens (ARC_MTP_VOCAB's default; 0: the full head; the text
   // is the same either way, drafts only): 65536 on the B-series since 2026-12-19 (a B70, #122, Qwen4 UD-Q4_K_XL fast
