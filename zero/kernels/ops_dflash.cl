@@ -93,6 +93,7 @@ __kernel void dfl_attn(__global const float* q, __global const float* kb, __glob
   }
   out[((size_t)i * NH + h) * DFL_HD + d] = acc / z;
 }
+// (ARC_DFL_ATTN=2 runs the shared attn_fa_g -DFA_KV instead)
 // dfl_attn split over the keys (2026-12-21, ARC_DFL_ATTN): a work-group per (block row i, KV head g), its 8
 // sub-groups taking every 8th key; a lane holds 8 of a head's QD = 128 dims (lane + 16 j), the G = NH / NKV query
 // heads that read KV head g in registers, an online softmax a head and sub-group, the 8 merged at the end. The same
@@ -104,6 +105,8 @@ __kernel void dfl_attn(__global const float* q, __global const float* kb, __glob
 #ifndef DFT_G
 #define DFT_G 4
 #endif
+// (fewer heads a work-group, GpuDefaults::dfl_attn_p: 8 heads' queries and sums take 256 registers of an Alchemist
+//  alone, and spill. The same sums in the same order: bit for bit)
 __kernel __attribute__((reqd_work_group_size(128, 1, 1))) __attribute__((intel_reqd_sub_group_size(16)))
 void dfl_attn_t(__global const float* q, __global const float* kb, __global const float* vb, __global const float* rk,
                 __global const float* rv, int R, int start, int rows, int win, int NH, int NKV, __global float* out,
