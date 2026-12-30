@@ -177,8 +177,11 @@ That property is what every speed change is held to:
   two Level Zero drivers: sharing is left out at load, with the logits and the GPU memory of the plain split (the 9B,
   Qwen4, the 27B, UD-IQ2_XXS). Two equal cards (Chief-Parrott, two Pro B70s, Linux 26.44, 5c3f9d85, NemoChonk
   UD-Q4_K_XL, fast mode, a 3,740-token prompt, 128 tokens, off / on / on / off): 53.2 / 65.0 / 66.7 / 53.8 tokens/s
-  (+23 %), the prompt level (2,286-2,294), the same text at temperature 0; 3.62 GiB more GPU memory over the two. Not
-  measured: two A770s, the 27B, Windows, pictures beside it.
+  (+23 %), the prompt level (2,286-2,294), the same text at temperature 0; 3.62 GiB more GPU memory over the two.
+  The 27B (hibagus, two Pro B70s, Linux 26.40, 5c3f9d85, Qwen3.8 27B GSQ-RCO IQ3_S, no MTP, a 4,096-token prompt, 256
+  tokens, four runs each in turns): 36.10 -> 44.56 tokens/s (+23 %; one card 34.27), the prompt level (3,352 / 3,355),
+  the logits of 11,240 prompt tokens and 256 steps bit for bit; 6.97 GiB held twice; about 10.2 -> 9.5 J a token by the
+  cards' power. Not measured: two A770s, Windows, pictures beside it.
 
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of

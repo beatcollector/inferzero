@@ -70,10 +70,10 @@
 - **Several GPUs with `--split layer`: the large dense products of an answer computed by all the cards at once**
   (`ARC_HYBRID=1`, off by default; by catduckgnaf, #360, issue #341). On a Pro B60 and four Pro B50s: NemoChonk
   UD-Q4_K_XL 30.8 -> 49.2 tokens/s, a dense 9B in Q8_0 27.3 -> 44.4, a Qwen4 35B with MTP 91.9 -> 98.1; on two
-  Pro B70s NemoChonk 53.5 -> 65.9 (measured by Chief-Parrott). The same results bit for bit, compared at load. The
-  slices are held twice (0.75 to 5.5 GiB in all there), so it needs free GPU memory; not in Precise mode, not with
-  experts read from RAM or the SSD, and not with cards on different drivers (an A-series beside a B-series card may
-  be): it is then left out, and the load says so.
+  Pro B70s NemoChonk 53.5 -> 65.9 (measured by Chief-Parrott) and Qwen3.8 27B 36.1 -> 44.6 (by hibagus). The same
+  results bit for bit, compared at load. The slices are held twice (0.75 to 7 GiB in all there), so it needs free GPU
+  memory; not in Precise mode, not with experts read from RAM or the SSD, and not with cards on different drivers (an
+  A-series beside a B-series card may be): it is then left out, and the load says so.
 
 ## 2026-12-30: released as 2026.12.30.01
 
