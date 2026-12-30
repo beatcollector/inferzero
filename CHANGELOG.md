@@ -3,9 +3,9 @@
 ## Unreleased
 
 - **Faster generation on Arc B580, B60, B570 and B50, the answers unchanged.** For one token a matrix's rows are now
-  shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 128
-  tokens of text: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 -> 82.0.
-  Models whose matrices already fill the threads stay as they were. Also on for the Arc 140V / 130V and the B390, not
+  shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 256
+  tokens after a prompt of 2,048: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 ->
+  82.0, Qwen4 61.4 -> 61.6. Models whose matrices already fill the threads stay as they were. Also on for the Arc 140V / 130V and the B390, not
   measured there; not on the B70, whose timing is still open. `ARC_GEMV_ROUND=0` turns it off.
 - **Drafting with DFlash2 is faster on Alchemist cards, the answers unchanged.** The drafter's attention now runs on the
   kernels the other models' generation uses. On an A770, 256 tokens of code and of a story: Spark-X2.6 145 -> 156 and
