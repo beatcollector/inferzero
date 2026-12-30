@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1 and Inkling 2: a stopped prompt could leave a wrong state behind.** Where the weights are decoded just
+  in time, a prompt stopped halfway starts over from its first token, but the server kept the states saved before it. A
+  later chat could go on from one of those in place of its own. After a step that failed, on any model with recurrent
+  states, the one saved at the system prompt's end stayed in the same way. Both are dropped now. Found by reading the
+  code; nobody has reported it.
 - **Qwen4 on an Arc Pro B70: 4K prompts 0.2-0.5 % faster**, the same results bit for bit: the mixers' norm in one loop, as
   on the other B-series cards since 25 December (measured by hibagus, #122).
 - **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With
