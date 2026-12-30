@@ -428,9 +428,36 @@ int main() {
   def("one_round_rows: full rounds, N <= T, N > 4T, no thread count: as they were",
       one_round_rows(5120, 2, 1280) == 2 && one_round_rows(2560, 1, 1280) == 1 && one_round_rows(1024, 1, 1280) == 1 &&
           one_round_rows(8192, 2, 1280) == 2 && one_round_rows(5121, 2, 1280) == 2 && one_round_rows(3072, 2, 0) == 2);
-  bool round_off = true;
-  for (int k = 0; k < (int)K::Count; ++k) round_off = round_off && d((K)k, 1280).gemv_round == 0;
-  def("ARC_GEMV_ROUND is opt-in on every kind", round_off);
+  def("one token's rows by rounds on a B580 / B60, a B50 and a B570, Lunar and Panther Lake (2026-12-31)",
+      d(K::Xe2HPG, 1280).gemv_round == 2 && d(K::Xe2HPG, 1024).gemv_round == 2 && d(K::Xe2HPG, 1152).gemv_round == 2 &&
+          d(K::Xe2LPG, 512).gemv_round == 2 && d(K::Xe3LPG, 960).gemv_round == 2);
+  def("... not on a B70 or an unknown thread count, Alchemist, the 140T, Xe-LPG, a Max or Xe-LP",
+      d(K::Xe2HPG, 2048).gemv_round == 0 && d(K::Xe2HPG, 0).gemv_round == 0 && d(K::XeHPG, 4096).gemv_round == 0 &&
+          d(K::XeLPGPlus, 1024).gemv_round == 0 && d(K::XeLPG, 896).gemv_round == 0 &&
+          d(K::XeHPC, 4096).gemv_round == 0 && d(K::XeLP, 672).gemv_round == 0);
+  // (the rows the box's runs printed, before and after: {matrix rows, before, after} on 1,280 threads)
+  struct Rows { int N, was, now; bool q8_0, head; };
+  const Rows seen[] = {{3072, 2, 3, false, false},     // Nanbeige4.3 Q6_K: down
+                       {3072, 1, 3, false, false},     // ... o
+                       {21504, 2, 2, false, false},    // ... gate and up, stacked
+                       {166144, 2, 4, false, true},    // ... the head
+                       {4096, 1, 4, false, false},     // the 9B: Q4_K / Q5_K down, o, z
+                       {4096, 2, 4, false, false},     // ... Q6_K down
+                       {12288, 4, 4, false, false},    // ... gate, up
+                       {8192, 2, 2, false, false},     // ... q
+                       {1024, 1, 1, false, false},     // ... k, v
+                       {4096, 1, 1, true, false},      // ... ssm_out, Q8_0
+                       {248320, 2, 4, false, true},    // ... the head
+                       {2048, 1, 1, true, false},      // the 35B: ssm_out, o, Q8_0
+                       {166144, 2, 2, true, true}};    // a Q8_0 head
+  bool on_ok = true, off_ok = true;
+  for (const Rows& r : seen) {
+    on_ok = on_ok && gemm::round_rule_rows(2, r.q8_0, r.head, r.N, r.was, 1280) == r.now;
+    off_ok = off_ok && gemm::round_rule_rows(0, r.q8_0, r.head, r.N, r.was, 1280) == r.was;
+  }
+  def("Nanbeige4.3's, the 9B's and the 35B's one-token rows on 1,280 threads, Q8_0 as it was", on_ok);
+  def("... with the rule off, all as they were", off_ok);
+  def("mode 1 leaves the head", gemm::round_rule_rows(1, false, true, 166144, 2, 1280) == 2);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails ? 1 : 0;
 }

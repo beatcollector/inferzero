@@ -359,6 +359,15 @@ inline int one_round_rows(int N, int rows, int t) {
   if (t <= 0 || rows <= 0 || N <= t || N > 4 * t || (N + rows - 1) / rows % t == 0) return rows;
   return (N + t - 1) / t;
 }
+// The same for a weight of the model: mode 0 the choice as it is, 1 the rule, 2 the output head (N > 65,536: many
+// rounds, so not the rule's) at 4 rows too. Never Q8_0, the head included: its rows are the longest a weight has, and
+// more of them a sub-group cost more than the part-filled round. On a B580: the 9B's ssm_out (4,096 rows) +9 % at 4
+// rows, the 35B's and Qwen4's Q8_0 matrices of 2,048 rows +5 to +7 % at 2, Spark-X2.6's Q8_0 head level
+inline int round_rule_rows(int mode, bool q8_0, bool head, int N, int rows, int t) {
+  if (mode <= 0 || q8_0) return rows;
+  if (head) return mode >= 2 && N > 65536 ? 4 : rows;
+  return one_round_rows(N, rows, t);
+}
 
 // One GPU's defaults: its kind's entry with the facts that vary inside a kind
 struct GpuDefaults {
@@ -974,6 +983,10 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  0.440 -> 0.268 / 0.275. The iGPUs with XMX by architecture)
   d.gv_regs = k == Kind::XeLPG || x8 || x16;
   d.gv_regs_nl = x16 ? 2 : 4;
+  // (2026-12-31, bit for bit, a B580: Nanbeige4.3 Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4; docs/before-after.md.
+  //  The B-series below a B70's 2,048 threads, which waits for an owner's timing; Lunar and Panther Lake by
+  //  architecture. Alchemist, and the 140T with it, wait for an A770's run)
+  d.gemv_round = (k == Kind::Xe2HPG ? threads > 0 && threads < 2048 : x16) ? 2 : 0;
   d.h8_rows = !d.norm_one;
   // (2026-12-23, #284's approach on 16 lanes, bit for bit: a B580's Qwen4 pp4096, UD-IQ2_XXS / UD-IQ4_XS: hc_upmix fast
   //  127.7 -> 70.5 / 114.3 -> 67.0 ms, precise 101.7 -> 70.1 / 97.2 -> 67.8 ms. The B-series; Lunar Lake

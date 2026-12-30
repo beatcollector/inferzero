@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, one token's rows a sub-group by rounds of the threads, the default on the B-series below 2,048 threads
+  and on Lunar and Panther Lake** (`ARC_GEMV_ROUND=2`; `zero/gemm/kind_defaults.h` `one_round_rows`,
+  `round_rule_rows`; `zero/gemm/strategies/gemv.h`). Before (`=0`): the rows by weight type and height, which left a
+  part-filled last round on matrices of 1 to 4 times the thread count; such a round costs most of a full one. Now those
+  take the fewest rows that need one round, and the output head 4 rows instead of 2. Q8_0 stays as it was.
+  The box's B580 (Linux, compute runtime 26.44, 1,280 threads), `runz`, 128 tokens, off / on / on / off in turns. The
+  runs forced the same rows by `ARC_GEMV_ROUND=2:8`, the test form of this default. The logits are equal bit for bit:
+
+  | Model | off, tok/s | on, tok/s | |
+  |---|---|---|---|
+  | Nanbeige4.3 3B Q6_K | 47.43, 47.44 | 50.66, 50.64 | +6.8 % |
+  | Qwen3.5 9B UD-Q4_K_XL | 59.04, 59.04 | 60.46, 60.43 | +2.4 % |
+  | Qwen3.6 35B-A3B UD-IQ4_XS | 81.40, 81.32 | 82.03, 81.97 | +0.8 % |
+  - GPU ms a token: Nanbeige4.3's `ffn_down` (3,072 rows, 2 -> 3 a sub-group) 5.28 -> 4.12, its `o` (1 -> 3) 2.54 ->
+    2.40; the 9B's Q4_K down (4,096 rows, 1 -> 4) 0.99 -> 0.91; the Q6_K head 1.26 -> 1.18 on Nanbeige4.3 and the 35B,
+    2.51 -> 2.36 on the 9B.
+  - Why not Q8_0: with it in the rule the 9B's `ssm_out` went from 1.196 to 1.308 ms at 4 rows, the 35B's from 0.730 to
+    0.781 at 2, and the 9B gained 1.8 % instead of 2.4 %.
+  - Kernels: the 9B builds 11 one-token GEMV forms instead of 10 (Q6_K at 4 rows is new, the head's 4-row form takes
+    the place of its 2-row one), Nanbeige4.3 4 as before; none is built and not used. No more memory.
+  - Not timed: the other B-series cards and the iGPUs (set by architecture), and one-token IQ types, which none of these
+    models has where the rule changes the rows. A B70 and Alchemist keep the old rows until they are timed.
 - **2026-12-30, the DFlash2 drafter's attention on the shared float attention, the default on every GPU**
   (`zero/engine_drafters.h` dfl_attn; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).
   Before (`ARC_DFL_ATTN=1`): a kernel of its own, `dfl_attn_t`, on an A770 in four work-groups a KV head; it, `dfl_attn`

@@ -209,19 +209,19 @@ int gemv_rows_by_threads(const GpuWeight& w, int rows) const {
 // matrix of T < N <= 4T rows takes the fewest rows that need one round. A part-filled last round costs most of a full
 // one: a B580 (T = 1,280) read Nanbeige4.3's ffn_down (3,072 rows) in 120 us at 2 rows (1.2 rounds), 100 at 1 (2.4),
 // 98 at 4 and 94 at 3 (one round). =2: the output head at 4 rows too. Bit-identical: a row's sums do not depend on
-// its sub-group. Not where a switch sets the rows (ARC_GVROWS, ARC_GEMV_ROWS, ARC_GEMV_WAVE), nor for tiled IQ3_S.
-// Not Q8_0, the head included: on a B580 the 9B's ssm_out (4,096 rows) 1.196 ms a token at its 1 row, 1.308 at the
-// rule's 4, the 35B's (2,048 rows) 0.730 at 1, 0.781 at 2; the 9B +0.8 % with Q8_0 in the rule, +1.4 % without
+// its sub-group. Not where a switch sets the rows (ARC_GVROWS, ARC_GEMV_ROWS, ARC_GEMV_WAVE, ARC_GV_REGS=2 / 4), nor
+// for tiled IQ3_S, nor Q8_0 (gemm::round_rule_rows says why)
 // (The DeltaNet conv in the epilogue, ARC_GDN_CONV_EPI, off by default, needs 128 % rows == 0 (plan_gemv's gdn_conv):
 //  a qkv stack put at 3 rows here runs without it. If that form becomes a default, keep its stacks at 2 or 4 rows)
 int gemv_round_rows(const GpuWeight& w, int rows) const {
   static const int env = getenv("ARC_GEMV_ROUND") ? std::clamp(atoi(getenv("ARC_GEMV_ROUND")), 0, 2) : -1;
-  static const bool fixed = getenv("ARC_GVROWS") || getenv("ARC_GEMV_ROWS") || getenv("ARC_GEMV_WAVE");
+  static const bool fixed = getenv("ARC_GVROWS") || getenv("ARC_GEMV_ROWS") || getenv("ARC_GEMV_WAVE") ||
+                            (getenv("ARC_GV_REGS") && atoi(getenv("ARC_GV_REGS")) >= 2);
   const int mode = env < 0 ? gemm_defaults().gemv_round : env;
-  if (mode <= 0 || fixed || w.iq3t || w.type == GGML_Q8_0) return rows;
-  if (&w == &lm_head_) return mode >= 2 && w.N > 65536 ? 4 : rows;
+  if (fixed || w.iq3t) return rows;
   // (256 registers: half the threads)
-  return gemm::one_round_rows(w.N, rows, (int)zrt::hw_threads() / (gemv_grf256() ? 2 : 1));
+  const int t = (int)zrt::hw_threads() / (gemv_grf256() ? 2 : 1);
+  return gemm::round_rule_rows(mode, w.type == GGML_Q8_0, &w == &lm_head_, w.N, rows, t);
 }
 // ARC_GEMV_WAVE for 2-8 tokens (gemv_mt / gemv_mt_v: MTP verification, 2026-11-15): rows per sub-group 3, 4 or 5,
 // whichever fills the last round of the GPU's T threads best (sub-groups ceil(N / rows), filled share = sub-groups /
