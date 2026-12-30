@@ -150,7 +150,8 @@ between two GPUs per chunk or token.
     `ARC_XRAM_GB` still sets each stage's.
   - **`--ctx auto`:** keeps only the cache's floor (one layer's experts) when sizing the context, so it gives the
     largest context with everything on the GPUs. The load's cache then takes what is left, and the rest of the
-    experts come from the RAM tier and the SSD.
+    experts come from the RAM tier and the SSD. See "`--ctx auto` and MoE expert residency" under "The server"
+    below for choosing an explicit `--ctx` when full GPU residency is preferred over maximum context.
   - **At load:** each stage says what its GPU holds: weights and buffers, the context, the expert cache and its share
     of the stage's experts, the RAM tier, any weights in host memory.
   - **Checked:** the 35B over 2 simulated stages, byte for byte one GPU's logits, with every expert cached and with
@@ -1086,6 +1087,39 @@ a model switch like `-Slots`; `-Gpus 1` goes back to one GPU).
 Checked over HTTP on the laptop (35B, ARC_TP_SIM 2): the same greedy answers as the one-GPU server (short questions
 and a 1,710-token prompt), two chats at once the same as each alone, a request cancelled mid-prompt then another one
 the same as before.
+
+### `--ctx auto` and MoE expert residency (#260)
+
+`--ctx auto` favors context length over keeping 100 % of a model's experts in GPU memory on both split modes:
+
+- **Tensor split (`--gpus N`):** like one GPU, reserves at most 90 % of each GPU's expert share (`zero/engine.h`).
+  A model whose experts fit completely on the GPUs can still pick a longer context and leave the last ~10 % to
+  stream, disabling `all_in()` and adding per-layer routing waits and RAM/PCIe reads.
+- **Layer split (`--split layer`):** counts only the cache's floor (one layer's experts) when sizing context, so it
+  picks the largest context that fits (up to the trained maximum) and streams the rest from the RAM tier and SSD.
+- **Preferring speed:** an explicit `--ctx N` is always kept as given. Pass a smaller `--ctx` to keep every expert
+  resident on the GPUs.
+
+Planned with `serverz --plan-for 15.1 --kind a770 --ram 64 --gpus 2` (two 16 GB Arc A770s, 15.1 GiB Windows budget
+per card, 64 GB RAM, `c712e0f7`, 1 slot, no `mmproj` / 0.00 GiB encoders' reserve; `--ctx 262144` keeps 100 % of
+experts resident in all six setups):
+
+| Model / mode | `--ctx auto` (experts) | Max 100 % `--ctx` | Memory at 262,144 |
+|---|---:|---:|---:|
+| Tiel-Coder 35B UD-Q4_K_S, plain | 262,144 (100 %) | 262,144 (trained) | 12.29 / 15.10 GiB |
+| Tiel-Coder 35B UD-Q4_K_S, `--mtp` | 262,144 (100 %) | 262,144 (trained) | 13.17 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode fast` | 663,552 (89 %) | 528,384 | 13.31 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode balanced` | 630,784 (89 %) | 495,616 | 13.52 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode fast --mtp` | 430,080 (89 %) | 315,392 | 14.64 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode precise` | 364,544 (89 %) | 286,720 | 14.74 / 15.10 GiB |
+
+- `Max 100 % --ctx` is the largest multiple of 4,096 tokens whose expert cache stays at 100 % (the next step drops
+  to 99 %).
+- With an image projector (`mmproj`) loaded, lower `--ctx` or pass `--no-mmproj` on the tightest setups
+  (`--mode precise`, `--mode fast --mtp`).
+- On the same two A770s (no `mmproj`), `--plan-gpus "1,0:layer"` with `--ctx 262144` also keeps 100 % of experts on
+  the GPUs (`ram_bytes: 0`) in all six setups (last stage 12.02-14.00 GiB, carrying `lm_head` and `--mtp`), while
+  `--ctx auto` picks 1,048,576 tokens on Qwen4 (`where: "ram"` on `--mode balanced`, `"ssd"` on `--mode fast --mtp`).
 
 ### When a GPU hangs
 
