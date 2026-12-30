@@ -246,9 +246,8 @@ $overrides["MOE_RG_FOLD"] = (
 $overrides["MOE_RG_TH"] = "by kind (=8 halves, =16 whole though it spills; bit for bit): whole on Xe-LPG, Alchemist"
 $overrides["MTP_AUTO"] = "stays: the server's drafting guard, on by default since 2026-12-10 (a slot drafts only while drafting is faster than plain decoding, measured per slot); =0 drafts at every step, as before"
 $overrides["MTP_VOCAB_TIER"] = "opt-in (2-hit non-ASCII full-head fallback for ARC_MTP_VOCAB, per slot; bit for bit)"
-$overrides["DFL_ATTN"] = ("the default since 2026-12-21 (the DFlash2 drafter's attention split over the keys; " +
-  "the drafts only, the answers unchanged; the laptop's Muse Glimmer 186 -> 13 ms a step); =0 the old dfl_attn; " +
-  "=2 the shared float attention's split form, off until measured")
+$overrides["DFL_ATTN"] = ("=2, the shared float attention's split form, is the default since 2026-12-30 (the DFlash2 " +
+  "drafter's attention; the drafts only, the answers unchanged); =1 / =0 its old kernels")
 $overrides["DFL_Q4"] = "a GGUF drafter's float matrices as Q4_0, not Q8_0 (the drafts only, the answers " +
   "unchanged): on for Spark-X's DSpark file; =1 / =0 for any drafter"
 $overrides["DFL_GEMV"] = ("the default since 2026-12-21 (the DFlash2 drafter's 16-row products, where its weights " +

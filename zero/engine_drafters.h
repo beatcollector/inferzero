@@ -814,10 +814,10 @@
     explicit Mt16(Engine& en, bool on) : e(en), was(en.mt16_) { e.mt16_ = on; }
     ~Mt16() { e.mt16_ = was; }
   };
-  // (the drafter's attention split over the keys, dfl_attn_t: on by default since 2026-12-21; =0 dfl_attn; =2 the
-  //  shared float attention's split form, dfl_attn_shared: the drafts only, off until measured)
+  // (the drafter's attention: =2, the default since 2026-12-30, the shared float attention's split form,
+  //  dfl_attn_shared; =1 dfl_attn_t; =0 dfl_attn. The drafts only)
   static int dfl_attn_form() {
-    static const int v = getenv("ARC_DFL_ATTN") ? std::clamp(atoi(getenv("ARC_DFL_ATTN")), 0, 2) : 1;
+    static const int v = getenv("ARC_DFL_ATTN") ? std::clamp(atoi(getenv("ARC_DFL_ATTN")), 0, 2) : 2;
     return v;
   }
   // The block's rows (B, from position start on) over the context ring and each other, quantized for the output
