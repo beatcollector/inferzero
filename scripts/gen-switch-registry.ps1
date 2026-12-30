@@ -116,6 +116,7 @@ $rules = @(
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
   @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
+  @('^LAST_STOP$', 'command submission', 'no'),  # (a prompt chunk's last layer up to its caches)
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL|ZE_UNORDERED|PROMPT_CALL|PROMPT_YIELD_MS)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|KERNEL_THREADS|KERNEL_TRIM|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)',
     'the kernels'' build and cache', 'no'),

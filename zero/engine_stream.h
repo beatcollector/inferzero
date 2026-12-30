@@ -1344,8 +1344,11 @@
     //  layer. I1.7 step 2, engine_inkling.h ink_forward. Other models: the next index, as before)
     const int next = hp.inkling ? ink_next_il_ : L.il + 1;
     // (the tokens that go through the next layer before the layer after it: a layer-major segment's, else the chunk's)
-    if (T >= pf_min && next >= 0 && (next < hp.n_layer || (next == hp.n_layer && mtp_block_)))
-      xc_->prefetch(next, seg_n_ ? seg_n_ : T);
+    // (where the prompt's chunks stop before the last layer's experts, TailStop: only the last chunk's)
+    int ahead = seg_n_ ? seg_n_ : T;
+    if (tail_rows_ >= 0 && next >= layers_[last_cached_layer()].il) ahead = std::min(ahead, tail_rows_);
+    if (std::min(T, ahead) >= pf_min && next >= 0 && (next < hp.n_layer || (next == hp.n_layer && mtp_block_)))
+      xc_->prefetch(next, ahead);
   }
  public:
   // (ARC_XPLACE=3, issue #123: the same two checks again after the prompt runs, every buffer's rate printed: a buffer

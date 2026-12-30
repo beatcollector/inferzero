@@ -224,6 +224,7 @@
         point_to(q.slot);
         seq(q.row, q.n);
       }
+    if (kv_only_) return;  // (a prompt chunk's last layer: its states are written)
     const int a_out = act32_for(true);
     float eps = hp.mamba_eps;
     set_args(k_mb_norm_, 0, o_, big_, P, L.ssm_norm, Di, Mp, T, eps, aq_, asc_, absum_, a_out);

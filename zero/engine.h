@@ -1310,7 +1310,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                                  nullptr));
   }
   // (set before a forward() by a caller that feeds a prompt in pieces, for that call: the prompt's tokens right after
-  //  the call's n in the same array, whose n-gram rows it may read in ahead; a hint, nothing else reads them)
+  //  the call's n in the same array, whose n-gram rows it may read in ahead. The caller reads no logits of such a call:
+  //  its last layer may stop at its caches, TailStop below)
   int prompt_more = 0;
   // (likewise, for that call: DFlash2's context left to a later call. The caller's next calls bring at least a whole
   //  window of rows (dfl_window_len) before anything is drafted, so this call's would never be read. On a card that
@@ -1372,9 +1373,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       }
       ~ProgFn() { zrt::marks_for(d, nullptr); }  // (marks left by an exception: the next sync passes them, unreported)
     } prog_fn{zrt::D(), *this, n};
+    TailStop tail(*this);
     for (int c0 = 0; c0 < n; c0 += step) {
       if (c0 > 0 && cancelled()) throw Cancelled();  // between chunks the state is complete
       const int T = std::min(step, n - c0);
+      const bool follows = c0 + T < n || more > 0;
+      tail.rows(follows ? 0 : T);
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
       if (by_layer) keep_block();
@@ -1388,7 +1392,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       media_pos(tokens + c0, T);
       const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
-        run_layer(L, T, Mp);
+        tail.run_layer(L, T, Mp, follows);
         const size_t ln = (size_t)(&L - layers_.data()) + 1;
         if (marks && (ln % mark_every == 0 || ln == layers_.size()))
           zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
@@ -1511,14 +1515,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     };
     // (ARC_MOE_SEG: a MoE layer's experts' gate / up decoded once for the segment's chunks, zero/engine_moe_seg.h)
     const bool seg_moe = moe_seg_try(nch);
+    TailStop tail(*this);
+    tail.rows(more > 0 ? 0 : chunk_T(nch - 1));
     for (size_t li = 0; li < layers_.size(); ++li) {
       Layer& L = layers_[li];
-      if (seg_moe && moe_seg_cache_ok()) {
+      if (seg_moe && moe_seg_cache_ok() && !(tail.ok && li >= tail.at)) {  // (one chunk's experts at most there)
         moe_seg_layer(L, nch, enter, [&](int c) { ck.after_layer(L, c); });
       } else {
         for (int c = 0; c < nch; ++c) {
           const int Mp = enter(c);
-          run_layer(L, cur_T_, Mp);
+          tail.run_layer(L, cur_T_, Mp, c + 1 < nch || more > 0);
           ck.after_layer(L, c);
         }
       }
@@ -2505,6 +2511,43 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
 
   int prof_group_ = -1;  // ARC_PROF_LAYERS=n: profile names carry the layer group (il / n)
+  // A prompt chunk that more of the prompt follows: nothing reads what the last layer adds to the residual stream, only
+  // its K / V, recurrent states and QSA rows (cndjonno's idea and measurement on Qwen4, PR #350; here for every model
+  // but Inkling 2, whose looped graph is a pass of its own). So that layer stops once they are written (kv_only_), and
+  // the layers after it, which keep nothing between chunks (Nemotron-H's FFNs), do not run. The same bits.
+  // Every chunk runs whole where its rows are read: a drafter, runz's checks of every position, a layer split's earlier
+  // stages. A tensor split's shards decide alike (mtp_split_on_ and prompt_more are the same on all): their sums meet.
+  // ARC_LAST_STOP=0: every chunk whole, to compare
+  bool tail_stop_ok() const {
+    static const bool on = !getenv("ARC_LAST_STOP") || atoi(getenv("ARC_LAST_STOP")) != 0;
+    return on && pp_last() && !hp.inkling && !keep_rows && !dbg_rows && !spec_ && batch_.empty() && !mtp_block_ &&
+           !dfl_ && !dsp_ && !mtp_split_on_;
+  }
+  // the last layer that keeps something between chunks, an index into layers_
+  size_t last_cached_layer() const {
+    size_t i = std::max<size_t>(layers_.size(), 1) - 1;
+    if (hp.one_mixer)
+      while (i > 0 && !hp.recurrent(layers_[i].il) && layers_[i].ffn != 0) --i;
+    return i;
+  }
+  // rows: the pass's rows that go through every layer to the end (stream_layer's read-ahead asks); -1: all of them
+  int tail_rows_ = -1;
+  struct TailStop {
+    Engine& e;
+    const bool ok;
+    const size_t at;
+    explicit TailStop(Engine& x) : e(x), ok(x.tail_stop_ok()), at(x.last_cached_layer()) {}
+    ~TailStop() { e.tail_rows_ = -1; }
+    void rows(int whole) { e.tail_rows_ = ok ? whole : -1; }
+    // (follows: more of the prompt comes after this chunk)
+    void run_layer(Layer& L, int T, int Mp, bool follows) {
+      const size_t li = (size_t)(&L - e.layers_.data());
+      if (ok && follows && li > at) return;
+      const KvOnly stop(e.kv_only_, ok && follows && li == at);
+      e.run_layer(L, T, Mp);
+    }
+  };
+
   void run_layer(Layer& L, int T, int Mp) {
     static const int pg = getenv("ARC_PROF_LAYERS") ? atoi(getenv("ARC_PROF_LAYERS")) : 0;
     prof_group_ = pg > 0 ? L.il / pg : -1;
@@ -2537,6 +2580,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         if (dfl_) dfl_capture(L.il - 1, T, Mp, true);  // (quantized again for fc, aq_ unchanged: dfl_capture)
         if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
         else layer_attn(L, T, Mp);
+        if (kv_only_) return;  // (TailStop)
         // (ARC_HC_CFUSE: one row's combine done inside the FFN mixer right after it, hc_mix's cmb_ld; not with the
         //  debug rows, which read the streams between. A prompt chunk's inside the mixer's norm: ARC_HC_CNORM)
         const bool cfuse = hc_ctake_ok(T) && !dbg_rows;
@@ -2576,11 +2620,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  leaves no norm done for the next one)
     if (&L == &layers_.front()) pna_done_ = nullptr;
     const bool fold = hp.post_norms && norm_one() && wide_rows(T) && !dbg_rows && !hp.moe_layer(L.il);
-    pna_next_ = fold ? L.post_norm : nullptr;
+    pna_next_ = fold && !kv_only_ ? L.post_norm : nullptr;
     pna_mp_ = Mp;
     if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
-    else if (tp_att_idle_) tp_attn_idle(L.attn_out_norm);  // (ARC_TP_ATT_KVSPLIT: no attention here, its weights, KV)
-    else layer_attn(L, T, Mp);
+    else if (!tp_att_idle_) layer_attn(L, T, Mp);
+    else if (!kv_only_) tp_attn_idle(L.attn_out_norm);  // (ARC_TP_ATT_KVSPLIT: no attention here, its weights, KV)
+    if (kv_only_) return;  // (TailStop)
     if (dbg_rows) dbg_row(T - 1);
     pna_next_ = fold && !dfl_ && &L != &layers_.back() && !hp.recurrent((&L + 1)->il) ? (&L + 1)->attn_norm : nullptr;
     if (hp.moe_layer(L.il)) layer_moe(L, T, Mp);

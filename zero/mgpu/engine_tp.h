@@ -1971,6 +1971,7 @@ inline void TpMirror::start(Engine* e, std::function<void(Engine&)> f, Gather g,
     Engine& s = t.shard(r);
     s.rope_shift = e->rope_shift;
     s.dfl_later = e->dfl_later;
+    s.prompt_more = e->prompt_more;  // (every shard's last layer stops, or none's: TailStop, zero/engine.h)
     s.profile = e->profile;
     // (a cancel only where shard 0 has one, so every shard takes the same path; shard 0 answers: tp_cancelled)
     s.cancel = e->cancel ? std::function<bool()>([] { return false; }) : nullptr;
