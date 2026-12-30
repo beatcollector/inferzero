@@ -211,6 +211,8 @@ int gemv_rows_by_threads(const GpuWeight& w, int rows) const {
 // 98 at 4 and 94 at 3 (one round). =2: the output head at 4 rows too. Bit-identical: a row's sums do not depend on
 // its sub-group. Not where a switch sets the rows (ARC_GVROWS, ARC_GEMV_ROWS, ARC_GEMV_WAVE), nor for tiled IQ3_S.
 // ARC_GEMV_ROUND=1:8,13 (a test): not for these ggml types (8 Q8_0, 13 Q5_K)
+// (The DeltaNet conv in the epilogue, ARC_GDN_CONV_EPI, off by default, needs 128 % rows == 0 (plan_gemv's gdn_conv):
+//  a qkv stack put at 3 rows here runs without it. If that form becomes a default, keep its stacks at 2 or 4 rows)
 int gemv_round_rows(const GpuWeight& w, int rows) const {
   static const int env = getenv("ARC_GEMV_ROUND") ? std::clamp(atoi(getenv("ARC_GEMV_ROUND")), 0, 2) : -1;
   static const bool fixed = getenv("ARC_GVROWS") || getenv("ARC_GEMV_ROWS") || getenv("ARC_GEMV_WAVE");
