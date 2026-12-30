@@ -35,6 +35,7 @@
 #include <chrono>
 #include <climits>  // (INT_MAX in the parts below: GCC 16's libstdc++ no longer brings it in through other headers, issue #27)
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -1331,7 +1332,20 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     struct SegPos { Engine& e; int p0; ~SegPos() { if (!e.pp_seg_final_) e.pos = p0; } } seg_pos{*this, pos};
     if (has_mtp) flush_mtp_pending();
     if (has_ple()) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
-    struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
+    // (skip GPU commit on exception unwind so a second error cannot terminate the process; #361)
+    struct DflCommit {
+      Engine& e;
+      int p0, uncaught = std::uncaught_exceptions();
+      ~DflCommit() noexcept(false) {
+        if (!e.dfl_) return;
+        if (std::uncaught_exceptions() != uncaught) {
+          e.dfl_cap_lo_ = e.dfl_cap_base_ = e.dfl_cap_end_ = 0;
+          e.dfl_rows_lo_ = INT_MAX, e.dfl_rows_hi_ = 0;
+          return;
+        }
+        e.dfl_commit_prompt(p0);
+      }
+    } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n, later);
     struct CkDone { std::vector<int>& w; ~CkDone() { w.clear(); } } ck_done{ck_want_};  // (ckpt_inside: this call only)
     if (by_segments(n)) {
