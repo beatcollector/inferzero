@@ -272,7 +272,7 @@ struct Engine::Lend {
     return sh;
   }
   struct Part {
-    const char* suffix;  // (the tensor's name after its block's)
+    std::vector<const char*> suffixes;  // (the tensor's name after its block's; several: the load stacked them)
     const GpuWeight* w;
     const char* name;
     int out, off;
@@ -285,22 +285,28 @@ struct Engine::Lend {
     g->il = il, g->owner = owner, g->ld[0] = ld0, g->ld[1] = ld1;
     g->on.resize(cards.size());
     const std::string pre = il < 0 ? "" : "blk." + std::to_string(il) + ".";
-    std::vector<const GgufTensor*> ts;
+    struct Src {  // a matrix of the file, its rows from column `off` of output `out`
+      const GgufTensor* t;
+      int out, off;
+    };
+    std::vector<Src> ts;
     int W = 0, unit = 0;
     size_t bytes = 0;
     for (const Part& p : parts) {
-      const lend_rules::Rule* rule = lend_rules::find(pre + p.suffix);
-      if (!rule || rule->how != lend_rules::How::Rows || !p.w->N || !p.w->raw || !e.f_.find(pre + p.suffix))
-        return nullptr;
-      const GgufTensor& t = e.T(pre + p.suffix);
-      // (a matrix the load requantized, padded or keeps in host memory: not the file's rows)
-      if (t.dims[1] < 1 || (int)t.dims[0] != p.w->K || (int)t.dims[1] != p.w->N || t.type != p.w->type || p.w->host ||
-          p.w->outch || t.nbytes % t.dims[1])
-        return nullptr;
-      if (g->K && g->K != p.w->K) return nullptr;
-      g->K = p.w->K, unit = std::max(unit, rule->unit);
-      W += p.w->N, bytes += t.nbytes;
-      ts.push_back(&t);
+      if (!p.w->N || !p.w->raw || p.w->host || p.w->outch || (g->K && g->K != p.w->K)) return nullptr;
+      g->K = p.w->K;
+      int n = 0;  // (the rows of p.w so far: one matrix of the file, or several the load stacked)
+      for (const char* suffix : p.suffixes) {
+        const lend_rules::Rule* rule = lend_rules::find(pre + suffix);
+        if (!rule || rule->how != lend_rules::How::Rows || !e.f_.find(pre + suffix)) return nullptr;
+        const GgufTensor& t = e.T(pre + suffix);
+        // (a matrix the load requantized or padded: not the file's rows)
+        if (t.dims[1] < 1 || (int)t.dims[0] != p.w->K || t.type != p.w->type || t.nbytes % t.dims[1]) return nullptr;
+        ts.push_back({&t, p.out, p.off + n});
+        n += (int)t.dims[1], bytes += t.nbytes, unit = std::max(unit, rule->unit);
+      }
+      if (n != p.w->N) return nullptr;
+      W += n;
       g->home.push_back({p.w, p.name, p.out, p.off});
     }
     if (g->K % 256 || bytes < kMinBytes) return nullptr;
@@ -317,15 +323,14 @@ struct Engine::Lend {
         rows.clear(), n = 0;
       };
       int at = 0;
-      for (size_t i = 0; i < parts.size(); ++i) {
-        const Part& p = parts[i];
-        const int N = p.w->N, a = std::max(c[r], at), b = std::min(c[r + 1], at + N);
+      for (const Src& p : ts) {
+        const int N = (int)p.t->dims[1], a = std::max(c[r], at), b = std::min(c[r + 1], at + N);
         if (a < b) {
           const int col = p.off + a - at;
-          if (n && (type != ts[i]->type || pc.out != p.out || pc.off + n != col)) put();
-          if (!n) type = ts[i]->type, pc.out = p.out, pc.off = col;
-          const size_t rb = ts[i]->nbytes / (size_t)N;
-          rows.insert(rows.end(), ts[i]->data + (size_t)(a - at) * rb, ts[i]->data + (size_t)(b - at) * rb);
+          if (n && (type != p.t->type || pc.out != p.out || pc.off + n != col)) put();
+          if (!n) type = p.t->type, pc.out = p.out, pc.off = col;
+          const size_t rb = p.t->nbytes / (size_t)N;
+          rows.insert(rows.end(), p.t->data + (size_t)(a - at) * rb, p.t->data + (size_t)(b - at) * rb);
           n += b - a;
         }
         at += N;
@@ -454,7 +459,7 @@ struct Engine::Lend {
         if (L.il >= es[r]->pp_lo() && L.il < es[r]->pp_hi() && L.il < es[r]->hp.n_layer) layer(*es[r], r, L, sh);
     Engine& last = *es[S - 1];
     if (sh[S - 1] > 0 && last.hp.softcap <= 0.0f && last.lm_head_.N == last.n_logits())
-      add(cut_rows(-1, S - 1, {{"output.weight", &last.lm_head_, "lm_head", 0, 0}}, last.lm_head_.N, 0, sh));
+      add(cut_rows(-1, S - 1, {{{"output.weight"}, &last.lm_head_, "lm_head", 0, 0}}, last.lm_head_.N, 0, sh));
     if (groups.empty()) throw std::runtime_error("no product of this model is large enough, or of a kind it can cut");
     buffers();
     ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, 64};
@@ -498,24 +503,29 @@ struct Engine::Lend {
     if (hp.recurrent(L.il) && !hp.mamba2) {  // (DeltaNet's inputs: a fused qkv, or q, k and v; then the gate)
       const int cq = hp.ssm_nk * hp.ssm_d_state, ck = cq * hp.gdn_steps, C = hp.conv_dim(), Di = hp.ssm_d_inner;
       if (L.wq.N)
-        add(cut_rows(L.il, r, {{"attn_q.weight", &L.wq, "gemm_q", 0, 0}, {"attn_k.weight", &L.wk, "gemm_k", 0, cq},
-                               {"attn_v.weight", &L.wv, "gemm_v", 0, cq + ck},
-                               {"attn_gate.weight", &L.z, "gemm_z", 1, 0}},
+        add(cut_rows(L.il, r, {{{"attn_q.weight"}, &L.wq, "gemm_q", 0, 0},
+                               {{"attn_k.weight"}, &L.wk, "gemm_k", 0, cq},
+                               {{"attn_v.weight"}, &L.wv, "gemm_v", 0, cq + ck},
+                               {{"attn_gate.weight"}, &L.z, "gemm_z", 1, 0}},
                      C, Di, sh));
       else if (e.f_.find(p + "attn_qkv.weight"))
-        add(cut_rows(L.il, r, {{"attn_qkv.weight", &L.qkv, "gemm_qkv", 0, 0},
-                               {"attn_gate.weight", &L.z, "gemm_z", 1, 0}},
+        add(cut_rows(L.il, r, {{{"attn_qkv.weight"}, &L.qkv, "gemm_qkv", 0, 0},
+                               {{"attn_gate.weight"}, &L.z, "gemm_z", 1, 0}},
+                     C, Di, sh));
+      else if (L.qkv.N)  // (q, k and v of their own, stacked at load: ARC_STREAMS_QZ)
+        add(cut_rows(L.il, r, {{{"attn_q.weight", "attn_k.weight", "attn_v.weight"}, &L.qkv, "gemm_qkv", 0, 0},
+                               {{"attn_gate.weight"}, &L.z, "gemm_z", 1, 0}},
                      C, Di, sh));
     }
     if (hp.ffn_relu2 && !hp.one_mixer && L.ffn == 1) {
-      add(cut_rows(L.il, r, {{"ffn_up.weight", &L.up, "gemm_up", 0, 0}}, L.up.N, 0, sh));
-      add(cut_rows(L.il, r, {{"ffn_down.weight", &L.down, "gemm_down", 0, 0}}, L.down.N, 0, sh));
+      add(cut_rows(L.il, r, {{{"ffn_up.weight"}, &L.up, "gemm_up", 0, 0}}, L.up.N, 0, sh));
+      add(cut_rows(L.il, r, {{{"ffn_down.weight"}, &L.down, "gemm_down", 0, 0}}, L.down.N, 0, sh));
     } else if (hp.ffn_relu2 && !hp.one_mixer && L.ffn == 2) {
       add(beside(L.il, r, L.up_sh, L.down_sh, sh));
     } else if (!hp.ffn_relu2 && !hp.streams() && !hp.moe_layer(L.il) && L.up.N) {
       const int F = hp.n_ff;  // (layer_ffn's rows [gate | up]; its down product adds into the residual: not shared)
-      add(cut_rows(L.il, r, {{"ffn_gate.weight", &L.gate, "gemm_gate", 0, 0},
-                             {"ffn_up.weight", &L.up, "gemm_up", 0, F}},
+      add(cut_rows(L.il, r, {{{"ffn_gate.weight"}, &L.gate, "gemm_gate", 0, 0},
+                             {{"ffn_up.weight"}, &L.up, "gemm_up", 0, F}},
                    2 * F, 0, sh));
     }
   }
