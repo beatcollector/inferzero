@@ -1042,15 +1042,15 @@
   // gated-attention layer and the FFN (own KV cache). With `logits`, the shared head on the last row -> logits_.
   // Without `logits` and `hout` (the block's upkeep: a prompt's chunk, a plain step, accepted drafts before a
   // snapshot) only the layer's K / V, and QSA's pooled keys and tail, are read later: the pass ends there, KvOnly.
-  // The same K / V, so the same drafts
-  bool kv_only_ = false;  // (layer_attn and qsa_seq stop once the caches are written)
+  // The same K / V, so the same drafts. Also a prompt chunk's last layer (TailStop, zero/engine.h)
+  bool kv_only_ = false;  // (a layer stops once its caches are written)
   struct KvOnly {
     bool& f;
     explicit KvOnly(bool& flag, bool on) : f(flag) { f = on; }
     ~KvOnly() { f = false; }
   };
   bool mtp_kv_only(bool logits, cl_mem hout) const {
-    return !logits && !hout && batch_.empty() && !float_attn_model();  // (layer_float_attn has no stop)
+    return !logits && !hout && batch_.empty() && !float_attn_model();
   }
   void mtp_rows(const int* toks, cl_mem hsrc, int n, int p0, bool logits, cl_mem hout = nullptr) {
     MtpDims mtp_dims(*this);  // (a split: GPU 0's whole-shape layer; see engine_tp_shard.h)

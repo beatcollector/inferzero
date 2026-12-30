@@ -16,7 +16,7 @@ struct FloatAttnLayer {
 void float_attention(const Layer& L, const FloatAttnLayer& d, int T) {
   if (batch_.empty()) {
     float_prep(L, d, 0, T, pos);
-    float_scores(L, d, 0, T, pos);
+    if (!kv_only_) float_scores(L, d, 0, T, pos);
     return;
   }
   for (const BatchSeq& q : batch_) {
