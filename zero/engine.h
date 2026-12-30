@@ -1424,6 +1424,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
         tail.run_layer(L, T, Mp, follows);
+        fail_prompt_layer(T);
         const size_t ln = (size_t)(&L - layers_.data()) + 1;
         if (marks && (ln % mark_every == 0 || ln == layers_.size()))
           zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
@@ -1560,6 +1561,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         }
       }
       ck.layer_done();
+      fail_prompt_layer(n);
       if (progress && !pp_chunked_) {
         const int total = prog_total_ ? prog_total_ : n;
         progress(prog_base_ + (int)((double)n * (li + 1) / layers_.size()), total);

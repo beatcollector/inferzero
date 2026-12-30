@@ -699,6 +699,8 @@
   // the context K / V of rows r0 .. r0 + n of accumulator v (positions p0 ..) into every drafter layer's ring
   void dfl_commit(int v, int r0, int n, int p0, cl_mem src = nullptr) {
     if (n <= 0 || !pp_last() || opt.tp_rank > 0) return;  // (a split: the drafter's rings on GPU 0 alone)
+    if (fail_unwind_ && std::uncaught_exceptions() > 0)  // (tests: fail_prompt_layer)
+      throw std::runtime_error("injected failure: a launch while an error is on its way out");
     if (!src) src = dfl_acc_[v];
     const int saved = cur_T_, E = hp.n_embd, KW = dfl_nkv_ * dfl_hd_;
     for (int c0 = 0; c0 < n; c0 += max_chunk) {

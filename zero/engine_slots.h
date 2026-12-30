@@ -827,6 +827,16 @@
   void fail_point() {
     if (fail_after > 0 && --fail_after == 0) throw std::runtime_error("injected failure (ARC_FAIL_PASS)");
   }
+  // (ARC_FAIL_PASS=pN: the N-th layer of a prompt from now throws, counted once for all chunks of a segment, else once
+  //  a chunk; passes of up to 8 rows not counted. From then on the drafter's launches throw too while an error is on
+  //  its way out, as after a real one, #361: dfl_commit)
+  long fail_prompt = 0;
+  bool fail_unwind_ = false;
+  void fail_prompt_layer(int rows) {
+    if (fail_prompt <= 0 || rows <= 8 || --fail_prompt != 0) return;
+    fail_unwind_ = true;
+    throw std::runtime_error("injected failure in a prompt (ARC_FAIL_PASS)");
+  }
   size_t slot_real_bytes_ = 0, slot_est_bytes_ = 0;  // (add_slots: one slot's buffers, and what slot_bytes() counted)
  private:
   // a batch's slots: in range, each once, none with a verification pass not settled, n[b] more positions within ctx

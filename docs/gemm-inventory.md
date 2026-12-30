@@ -500,7 +500,7 @@ None: no `static const` initializer calls zrt::integrated(), xe_lpg(), cl_.xmx o
 | invariant | run(..., nullptr): suggestion shrunk until it divides; a given lws that does not divide -> -54 | clrt.h:1260-1280 | none | (last change) 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Lev... |
 | guard | spill warning once per name + opts (**finding 4**) | clrt.h:1753-1770 | none | (last change) 91bda53 2026-11-24 A register spill said by default (the user: "make sure no r... |
 | guard | cancel: between chunks; per layer only when !w8_resident; layer-major start and after each layer (TP barrier); never inside matmul or generation | engine.h:745-766, 806-862; engine_sessions.h:221-238 | none | 54b9f26 2026-10-16 arcinfer: LLM inference for Intel Arc iGPUs (OpenCL and Level Zero) |
-| guard | ARC_FAIL_PASS: the N-th verify / batched pass throws after writing its state | engine_slots.h:386-391; tools/server_load.h:431 | tests/fail_inject.ps1 | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
+| guard | ARC_FAIL_PASS: the N-th verify / batched pass throws after writing its state; `pN`: a prompt's N-th layer | engine_slots.h:386-391; tools/server_load.h:431 | tests/fail_inject.ps1 | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
 
 Not tested by any dedicated test: every logic_error / runtime_error shape refusal in matmul1 and h8_matmul.
 
