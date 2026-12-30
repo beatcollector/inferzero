@@ -441,7 +441,8 @@ struct Engine::Lend {
       Engine& e = *es[r];
       zrt::Dev* const d = zrt::devs[gpu[r]];
       if (d->zctx_iso) throw std::runtime_error("ARC_PP_XRAM=1: the GPUs share no host memory");
-      if (e.q2mm_ || !e.h8f_defs_.empty()) throw std::runtime_error("two-pass activations (Precise mode): not yet");
+      // (H8's float copy of the activations is for passes of 9 rows and more, h8_takes: never read here)
+      if (e.q2mm_) throw std::runtime_error("two-pass activations (Precise mode): not yet");
       if (e.hp.moe && e.stream_ && !e.all_experts_cached()) throw std::runtime_error("a GPU streams experts");
       cards.push_back(std::make_unique<Card>());
       cards[r]->e = &e, cards[r]->dev = d;
