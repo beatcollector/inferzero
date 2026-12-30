@@ -401,7 +401,7 @@ ARC_PP_PIPE_FAULT_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_PP_PIPE_SEG	multi-GPU	no	docs	registry row
 ARC_PP_XRAM	multi-GPU	no	docs	registry row
 ARC_PROF	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
-ARC_PROF_GVTYPE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
+ARC_PROF_GVTYPE	logs, profiles and the KL tools	no	kind	stays hidden: test / log / profile
 ARC_PROF_LAYERS	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_PROF_REQ	logs, profiles and the KL tools	no	none	stays hidden: test / log / profile
 ARC_PROF_W8TYPE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile

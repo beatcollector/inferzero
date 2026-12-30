@@ -2423,6 +2423,7 @@ static int run_main(int argc, char** argv) {
       zrt::print_launches("slots-" + std::to_string(B), (double)ln_best / reps, "a batched step");
       if (prof_gen) {  // (--prof-gen: GPU time per kernel of a step, alone and batched, over `reps` steps each)
         std::map<std::string, double> a, b;
+        std::map<std::string, int> nb;  // (launches, all of the batched steps)
         auto run_prof = [&](std::map<std::string, double>& out, bool batched) {
           eng.prof_clear();
           eng.profile = true;
@@ -2432,6 +2433,7 @@ static int run_main(int argc, char** argv) {
           }
           eng.profile = false;
           for (auto& [n, ms] : eng.prof_ms) out[n] = ms / reps;
+          if (batched) nb = eng.prof_n;
         };
         run_prof(a, false);
         run_prof(b, true);
@@ -2446,7 +2448,9 @@ static int run_main(int argc, char** argv) {
         std::sort(rows.rbegin(), rows.rend());
         printf("  GPU ms per step by kernel: alone %.1f, batched %.1f (B x alone %.1f)\n", ta, tb, B * ta);
         for (auto& [ms, n] : rows)
-          if (ms > 0.2 || a[n] > 0.2) printf("    %-20s alone %7.2f  batched %7.2f  (%.2fx)\n", n.c_str(), a[n], ms, a[n] > 0 ? ms / a[n] : 0.0);
+          if (ms > 0.2 || a[n] > 0.2)
+            printf("    %-20s alone %7.2f  batched %7.2f  (%.2fx), %.0f launches\n", n.c_str(), a[n], ms,
+                   a[n] > 0 ? ms / a[n] : 0.0, (double)nb[n] / reps);
       }
     }
     // two slots with drafts (as many as fit one pass; none accepted, the same work every step), where the model takes

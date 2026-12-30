@@ -673,15 +673,14 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
     //  take 2 instead of 1; not Q6_K (its 1 row as measured) nor gemv_mt_v)
     if (const int kr = gemm_defaults().gemv_mt_rows; !m.vk && w.type != GGML_Q6_K && kr > gr) gr = kr;
   }
-  // (ARC_GEMV_MT_ROWS=1..8, a test: gemv_mt's rows a sub-group, the rule above off; not gemv_mt_v (vk) or its fused
-  //  form, nor one token. -1 or unset: the rule. Bit for bit, a row's sums do not depend on its sub-group)
-  {
-    static const int mt_rows = getenv("ARC_GEMV_MT_ROWS") ? std::clamp(atoi(getenv("ARC_GEMV_MT_ROWS")), -1, 8) : -1;
-    if (mt_rows >= 1 && !m.vk) gr = mt_rows;
-  }
+  // (ARC_GEMV_MT_ROWS=1..8, a test: the rows a sub-group of gemv_mt and gemv_mt_v, the rules above and the one by
+  //  threads off; not gemv_mt_v's fused form, nor one token. -1 or unset: the rules. Bit for bit, a row's sums do not
+  //  depend on its sub-group)
+  static const int mt_rows = getenv("ARC_GEMV_MT_ROWS") ? std::clamp(atoi(getenv("ARC_GEMV_MT_ROWS")), -1, 8) : -1;
+  if (mt_rows >= 1 && !m.vk) gr = mt_rows;
   // (two-pass mode, 2-4 tokens: gemv_mt_v (and gemv_mt with ARC_GEMV_MT_Q2F) with residuals as TB further slots)
   m.fused = q2_fuse_ && (m.vk || (!w.iq3t && gemv_mt_q2f_default())) && acc <= 1;
-  m.rows = gemv_mt_rows_by_threads(w, cur_T_, gr, m.fused);
+  m.rows = mt_rows >= 1 && !m.fused ? mt_rows : gemv_mt_rows_by_threads(w, cur_T_, gr, m.fused);
   if (!m.vk && m.fused) {
     // (keep rows * tb <= 16 across T = 2..4, including ARC_GEMV_MT_ROWS overrides; B-series promotes >= 15 to 256 GRF)
     m.rows = std::min(m.rows, 16 / (2 * cur_T_));
@@ -906,6 +905,14 @@ void mm_gemv_mt(const char* name, const GpuWeight& w, const gemm::GemvMtParams& 
   }
   size_t g1 = ((size_t)(N + gr - 1) / gr * 16 + 255) / 256 * 256, l1 = 256;
   launch_bytes(gemv_bytes(raw_bytes(w), K, N, fuse ? 2 * T : T, a));
+  // (ARC_PROF_GVTYPE=1: the profile's rows by weight type, rows of the matrix, rows a sub-group and register file)
+  static const bool by_type = getenv("ARC_PROF_GVTYPE") && atoi(getenv("ARC_PROF_GVTYPE")) != 0;
+  if (by_type && profile) {
+    const std::string nm = std::string(name) + " " + ggml_type_name(w.type) + " N" + std::to_string(N) + " r" +
+                           std::to_string(gr) + (m.grf256 ? " g256" : " g128");
+    run(nm.c_str(), k, 1, &g1, &l1);
+    return;
+  }
   run(name, k, 1, &g1, &l1);
   return;
 }
