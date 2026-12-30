@@ -96,10 +96,12 @@
     run(name, k, 2, gws, lws);
   }
   void layer_streams(Layer& L, int T, int Mp) {
-    if (L.ffn == 2) stream_read(L.hcl_read[2], L.moe_norm, 0, T, Mp, -1, hcm_);  // (before the first part writes)
+    if (L.ffn == 2 && !kv_only_)
+      stream_read(L.hcl_read[2], L.moe_norm, 0, T, Mp, -1, hcm_);  // (before the first part writes)
     stream_read(L.hcl_read[0], L.attn_norm, 0, T, Mp, act32_for(false), hco_);
     if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
     else layer_attn(L, T, Mp);
+    if (kv_only_) return;  // (TailStop)
     stream_write(L.hcl_write[0], T);
     if (dbg_rows) dbg_row(T - 1);
     if (L.ffn) {

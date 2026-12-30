@@ -289,6 +289,7 @@
         point_to(q.slot);
         seq(q.row, q.n);
       }
+    if (kv_only_) return;  // (a prompt chunk's last layer: its states are written)
     if (h8out) {  // (ARC_H8_OUT: the norm rotates its rows for ssm_out, engine_h8.h)
       H8Share sh(this);
       cl_kernel k = h8_out_kernel("gated_norm_h8r", Di, Mp, L.ssm_out.role);
@@ -653,6 +654,7 @@
       linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
     }
     float_attention(L, d, T);
+    if (kv_only_) return;
     const int a_out = act32_for(true), fused = 1;  // (o_'s rows quantized as they are)
     set_args(k_swiglu_, 0, o_, nq, Mp, T, aq_, asc_, absum_, a_out, fused);
     run_rows_quant("attn_gate_quant", nq, T, Mp);
@@ -985,7 +987,7 @@
       if (L.att.ring) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
     }
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
-    if (kv_only_) return;  // (the MTP block's upkeep, zero/engine_drafters.h: nothing reads its output)
+    if (kv_only_) return;  // (the MTP block's upkeep, a prompt chunk's last layer: nothing reads its output)
     // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
     //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
     gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
