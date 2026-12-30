@@ -95,7 +95,10 @@ That property is what every speed change is held to:
   | A Qwen4 35B-A3B fine-tune, Q4_K_M, MTP, 3 drafts | 91.9, 91.9 | 98.1, 97.4 | 0.75 GiB |
 
   Logits of 64 tokens: the same files on and off. A helper that throws or never answers: the owner computes the product
-  itself and the answer goes on. Off, nothing changes. The 27B, two A770s and Windows are not measured yet.
+  itself and the answer goes on. Off, nothing changes. In a server with 3 slots (NemoChonk, the same cards): a chat alone
+  30.8 -> 51.0 pieces/s, beside a long prompt 16.6 -> 21.1, that prompt's first token as before (16.2-16.5 s); two hours
+  of three chats at once, 832 text requests, no error, the cards' memory the same at the end. The 27B, two A770s, Windows
+  and pictures beside it are not measured yet.
 
 - **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
   (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
