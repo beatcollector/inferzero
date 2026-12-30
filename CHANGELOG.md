@@ -5,8 +5,9 @@
 - **Faster generation on Arc B580, B60, B570 and B50, the answers unchanged.** For one token a matrix's rows are now
   shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 256
   tokens after a prompt of 2,048: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 ->
-  82.0, Qwen4 61.4 -> 61.6. Models whose matrices already fill the threads stay as they were. Also on for the Arc 140V / 130V and the B390, not
-  measured there; not on the B70, whose timing is still open. `ARC_GEMV_ROUND=0` turns it off.
+  82.0, Qwen4 61.4 -> 61.6. Models whose matrices already fill the threads stay as they were. The other cards named are
+  not timed. Also on for the Arc 140V / 130V and the B390, not timed there either; not on the B70, whose timing is still
+  open. `ARC_GEMV_ROUND=0` turns it off.
 - **Drafting with DFlash2 is faster on Alchemist cards, the answers unchanged.** The drafter's attention now runs on the
   kernels the other models' generation uses. On an A770, 256 tokens of code and of a story: Spark-X2.6 145 -> 156 and
   81 -> 86 tok/s, Qwen3.6 35B 140 -> 147 and 83 -> 90, Qwen3.5 9B 107 -> 111 and 52 -> 55, Qwen3.8 27B 62 -> 65 and
@@ -69,10 +70,10 @@
 - **Several GPUs with `--split layer`: the large dense products of an answer computed by all the cards at once**
   (`ARC_HYBRID=1`, off by default; by catduckgnaf, #360, issue #341). On a Pro B60 and four Pro B50s: NemoChonk
   UD-Q4_K_XL 30.8 -> 49.2 tokens/s, a dense 9B in Q8_0 27.3 -> 44.4, a Qwen4 35B with MTP 91.9 -> 98.1; on two
-  Pro B70s NemoChonk 53.5 -> 65.9 (measured by Chief-Parrott). The same
-  results bit for bit, compared at load. The slices are held twice (0.75 to 5.5 GiB in all there), so it needs free GPU
-  memory; not in Precise mode, not with experts read from RAM or the SSD, and not with cards on different drivers (an
-  A-series beside a B-series card may be): it is then left out, and the load says so.
+  Pro B70s NemoChonk 53.5 -> 65.9 (measured by Chief-Parrott). The same results bit for bit, compared at load. The
+  slices are held twice (0.75 to 5.5 GiB in all there), so it needs free GPU memory; not in Precise mode, not with
+  experts read from RAM or the SSD, and not with cards on different drivers (an A-series beside a B-series card may
+  be): it is then left out, and the load says so.
 
 ## 2026-12-30: released as 2026.12.30.01
 

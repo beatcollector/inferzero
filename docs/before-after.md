@@ -103,8 +103,10 @@ That property is what every speed change is held to:
     0.781 at 2, and the 9B gained 1.8 % instead of 2.4 %.
   - Kernels: the 9B builds 11 one-token GEMV forms instead of 10 (Q6_K at 4 rows is new, the head's 4-row form takes
     the place of its 2-row one), Nanbeige4.3 4 as before; none is built and not used. No more memory.
+  - The default itself, on the same B580: the rows above, the logits of `=0`, the launch budget unchanged.
   - Not timed: the other B-series cards and the iGPUs (set by architecture), and one-token IQ types, which none of these
     models has where the rule changes the rows. A B70 and Alchemist keep the old rows until they are timed.
+
 - **2026-12-30, the DFlash2 drafter's attention on the shared float attention, the default on every GPU**
   (`zero/engine_drafters.h` dfl_attn; `zero/kernels/ops_attn_g.cl` `attn_fa_g` / `attn_fa_gcq` with `-DFA_KV`).
   Before (`ARC_DFL_ATTN=1`): a kernel of its own, `dfl_attn_t`, on an A770 in four work-groups a KV head; it, `dfl_attn`
