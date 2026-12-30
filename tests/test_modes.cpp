@@ -42,6 +42,7 @@ int main() {
       {"NemoChonk", {false, false, true, false}, ModeKind::NemoChonk},
       {"Nemotron-H", {false, false, false, true}, ModeKind::NemotronH},
       {"Qwen3.6 35B-A3B", {false, false, false, false, true}, ModeKind::Qwen35Moe},
+      {"Nanbeige4.3", {false, false, false, false, false, true}, ModeKind::Nanbeige},
       {"the other models", {}, ModeKind::Other},
   };
   auto check = [&](bool ok, const char* model, const char* what, int env, int more) {
@@ -54,16 +55,28 @@ int main() {
     check(mode_kind(t.m) == t.k, t.name, "its kind", -1, 0);
     for (int env = -1; env <= kOwn; ++env)
       for (int s = 0; s < 2; ++s)
-        check(before(t.m, env, s != 0) == now(t.m, env, s != 0), t.name, "differs from before",
-              env, s);
+        if (t.k != ModeKind::Nanbeige || env != 1)  // (its two passes came with the table: checked below)
+          check(before(t.m, env, s != 0) == now(t.m, env, s != 0), t.name, "differs from before",
+                env, s);
     for (int mode = 0; mode <= 2; ++mode) {
       // (the mode a row names has the same form: a substitute is never itself one)
       const ModeForm f = mode_form(t.k, mode), r = mode_form(t.k, f.runs);
       check(r.runs == f.runs && r.kv == f.kv && r.two_pass == f.two_pass && r.one_scale == f.one_scale &&
-                r.h8_dense == f.h8_dense,
+                r.h8_dense == f.h8_dense && r.h8 == f.h8 && r.head_two_pass == f.head_two_pass,
             t.name, "the row it names is another form", mode, f.runs);
     }
     check(mode_form(t.k, kModeDefault).runs == kModeDefault, t.name, "its default is a substitute", -1, 0);
+  }
+  // (H8 on part of the matrices and the head alone on two passes: switches so far, no row takes them)
+  for (const auto& t : models)
+    for (int mode = 0; mode <= 2; ++mode) {
+      const ModeForm f = mode_form(t.k, mode);
+      check(f.h8 == H8Parts::All && !f.head_two_pass, t.name, "H8's parts, the head", mode, 0);
+    }
+  // (Nanbeige4.3: one pass by default, two in its precise mode only; the int8 cache in both, for its saved states)
+  for (int mode = 0; mode <= 2; ++mode) {
+    const ModeForm f = mode_form(ModeKind::Nanbeige, mode);
+    check(f.two_pass == (mode == 1) && f.kv == KvForm::Own, "Nanbeige4.3", "its passes, its cache", mode, 0);
   }
   // (Nemotron-H on one pass: KL 0.0405, so never in modes 1 and 2; its class is OnePass, the table asks for two)
   for (int mode = 1; mode <= 2; ++mode)

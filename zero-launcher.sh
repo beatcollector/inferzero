@@ -11,7 +11,8 @@
 #   ./zero-launcher.sh --options          the speed and accuracy options (scripts/options.tsv) and what is chosen
 #   ./zero-launcher.sh --opt copy_draft --no-opt xcpu --opt budget=12 --model 27b   choose some (kept for later starts)
 # Options: --port N (8090), --host H (127.0.0.1), --ctx N (a context of N tokens; default auto, the largest that fits),
-# --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model inkling or an Inkling 2 .gguf: its DSpark
+# --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model inkling or an Inkling 2 .gguf, FILE and off
+# with Spark-X2.6 too: its DSpark
 # drafter; auto, the default: the dspark-*.gguf next to it or in its Hugging Face repository; --no-dspark = off),
 # --budget auto|off|N (the decoded weights kept to make prompts faster: auto, the default, as many as fit; off: none,
 # less memory and slower prompts; N GiB), --gpu-order a,b (the card to use, e.g. 1, or a split's, GPU 0 first;
@@ -42,7 +43,7 @@ SERVERZ="$ROOT/bin/serverz"
 # ---- the catalog: key|name|repo|GB|disk GB|RAM GB|mtp|files (space-separated)|drafter repo|drafter file|extra repo|extra file|extra into|words
 # (words: the model's, as serverz --list-models "opts" gives them (dense moe moe_std qsa flashnext qwen4 mtp h8;
 #  by_layers is m_words'), vision and
-#  dspark (Inkling 2's drafter), dflash (a DFlash2 GGUF in the model's repository and no MTP block: Muse Glimmer),
+#  dspark (Inkling 2's drafter), dflash (a DFlash2 / DSpark GGUF beside the model, no MTP block: Glimmer, Spark-X2.6),
 #  for the switches; df=NAME: a DFlash2 drafter for it is a cache repository whose name holds NAME and DFlash)
 CATALOG=(
 "4b|Qwen3.5 4B (fastest; MTP, reads images)|unsloth/Qwen3.5-4B-MTP-GGUF|3.7||16|1|Qwen3.5-4B-UD-Q4_K_XL.gguf mmproj-F16.gguf||||||dense mtp h8 vision"
@@ -57,6 +58,12 @@ CATALOG=(
 "Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf "\
 "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"\
 "||||||dense dflash vision"
+"nb3b|Nanbeige4.3 3B (small and new; text only; drafter)|Xylolabs/Nanbeige4.3-3B-GGUF|4.4||16|1|"\
+"Nanbeige4.3-3B-Q6_K.gguf Nanbeige4.3-3B-Dflash2-Q8_0.gguf"\
+"|Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF|Nanbeige4.3-3B-Dflash2-Q8_0.gguf||||dense dflash"
+"spark|Spark-X2.6 4B (small and new; text only; drafter)|XHToken/Spark-X2.6-4B-GGUF|4.8||16|1|"\
+"Spark-X2.6-4B-Q4_K_M.gguf Spark-X2.6-4B-DSpark.gguf|XHToken/Spark-X2.6-4B-DSpark-GGUF|Spark-X2.6-4B-DSpark.gguf"\
+"||||dense dflash"
 "nemotron|Nemotron Cascade 3 30B-A3B (new; mixture of experts; text only)|"\
 "mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-i1-GGUF|18.0|35|32|0|"\
 "Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf||||||moe"
@@ -708,6 +715,10 @@ is_inkling() {  # FILE: an Inkling 2 GGUF (by its name, or general.architecture 
   case "${1##*/}" in [Ii][Nn][Kk][Ll][Ii][Nn][Gg]*) return 0;; esac
   LC_ALL=C head -c 65536 "$1" 2>/dev/null | LC_ALL=C grep -aqE 'general\.architecture.{12}inkling2'
 }
+is_spark() {  # FILE: a Spark-X2.6 GGUF (by its name, or general.architecture in its header)
+  case "${1##*/}" in [Ss]park-[Xx]*) return 0;; esac
+  LC_ALL=C head -c 65536 "$1" 2>/dev/null | LC_ALL=C grep -aqE 'general\.architecture.{12}spark2_5'
+}
 dspark_family() {  # NAME: the model a drafter is for (dspark-Inkling-2-Mini-Q8_0.gguf -> Inkling-2-Mini)
   local s=${1##*/}; s=${s%.[Gg][Gg][Uu][Ff]}; s=${s#[Dd][Ss][Pp][Aa][Rr][Kk]-}
   printf '%s' "$s" | sed -E 's/-(UD-)?([Ii]?[Qq][0-9].*|[Bb][Ff]16.*|[Ff]16.*|[Ff]32.*|MXFP4.*|NVFP4.*)$//'
@@ -716,8 +727,10 @@ dspark_in() {  # DIR DEPTH: the first dspark-*.gguf in DIR (files or the cache's
   [ -d "$1" ] || return 1
   find "$1" -maxdepth "$2" -iname 'dspark-*.gguf' \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort | head -n 1 | grep .
 }
-dspark_pick() {  # MODEL FILE: DSPARK_FILE from --dspark (auto, off or a file); MTP off for Inkling 2
-  DSPARK_FILE=""
+# DSPARK_FILE from --dspark (auto, off or a file) and the server's option for it; MTP off for Inkling 2. Spark-X2.6's
+# DSpark drafter is a GGUF of the DFlash2 kind: serverz finds it beside the model with --mtp, a file goes in as --dflash
+dspark_pick() {  # MODEL FILE
+  DSPARK_FILE=""; DSPARK_OPT=--dspark
   if is_inkling "$1"; then
     # (Inkling 2 has no MTP block, and its engine refuses --mtp: it drafts with its DSpark drafter)
     [ "$MTP" = 1 ] && { say "note: Inkling 2 has no MTP block: --mtp left out (it drafts with its DSpark drafter)"; MTP=0; }
@@ -727,8 +740,14 @@ dspark_pick() {  # MODEL FILE: DSPARK_FILE from --dspark (auto, off or a file); 
             else DSPARK_FILE=""; say "no DSpark drafter (dspark-*.gguf) next to the model: no drafting (--dspark FILE gives one)"; fi;;
       *) DSPARK_FILE=$DSPARK;;
     esac
+  elif is_spark "$1"; then
+    case "$DSPARK" in
+      off) MTP=0;;
+      auto) ;;
+      *) DSPARK_FILE=$DSPARK; DSPARK_OPT=--dflash;;
+    esac
   elif [ "$DSPARK" != auto ] && [ "$DSPARK" != off ]; then
-    err "zero-launcher: --dspark: the DSpark drafter is Inkling 2's; $1 is not Inkling 2"; return 1
+    err "zero-launcher: --dspark: Inkling 2 and Spark-X2.6 have a DSpark drafter; $1 has none"; return 1
   fi
   return 0
 }
@@ -790,7 +809,10 @@ tui_cut_v() {
   if [ ${#s} -le "$n" ]; then printf -v TUI_CUT '%-*s' "$n" "$s"; else TUI_CUT="${s:0:$((n - 1))}~"; fi
 }
 # the modes of a model that has more than one (serverz --mode, docs/design-three-modes.md); none is chosen for the user
-m_modes() { sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'; }  # KEY
+m_modes() {  # KEY
+  if [ "$1" = nb3b ]; then printf 'balanced precise'; return 0; fi  # (Nanbeige4.3: its fast mode is the balanced one)
+  sw_has "${TUI_WORDS[$1]-$(m_words "$1")}" flashnext && printf 'fast balanced precise'
+}
 mode_text() {  # MODE: what it is
   case "$1" in
     fast) printf 'the fastest; less exact, most of all on code and tables';;
@@ -818,15 +840,15 @@ mode_pick() {  # KEY
   MODE=${TUI_MODE[$1]:-}
   if [ -n "$MODE" ]; then say "mode: $MODE, as chosen before (--mode changes it)"; return 0; fi
   if [ "$YES" = 1 ] || ! [ -t 0 ] || ! [ -t 1 ]; then
-    say "mode: the model's default (--mode fast, balanced or precise)"; return 0
+    say "mode: the model's default (--mode ${ms// /, })"; return 0
   fi
   say ""; say "Mode, speed against accuracy:"
   for s in $ms; do printf '  %-9s %s\n' "$s" "$(mode_text "$s")"; done
   while :; do
     read -r -p "Which one? " s || return 130
     s=${s,,}
-    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;;
-      *) say "fast, balanced or precise"; continue;; esac
+    case "$s" in f|fast) MODE=fast;; b|balanced) MODE=balanced;; p|precise) MODE=precise;; *) MODE="";; esac
+    [[ -n "$MODE" && " $ms " == *" $MODE "* ]] || { MODE=""; say "one of: ${ms// /, }"; continue; }
     TUI_MODE[$1]=$MODE; tui_mem_save; return 0
   done
 }
@@ -1166,8 +1188,12 @@ tui_toggle() {  # the focused item: Space
   local k=${TUI_KEYS[$TUI_SEL]} it=${TUI_ITEMS[$TUI_FOC]} c d w nx="" first="" take=0
   case "$it" in
     mode)
-      case "${MODE:-${TUI_MODE[$k]:-}}" in fast) TUI_MODE[$k]=balanced;; balanced) TUI_MODE[$k]=precise;;
-        *) TUI_MODE[$k]=fast;; esac
+      for w in $(m_modes "$k"); do  # (the one after the chosen, else the first)
+        [ -n "$first" ] || first=$w
+        [ "$take" = 1 ] && { nx=$w; break; }
+        [ "${MODE:-${TUI_MODE[$k]:-}}" = "$w" ] && take=1
+      done
+      TUI_MODE[$k]=${nx:-$first}
       MODE="";;  # (--mode of the command line was the first choice; the menu's counts from here)
     draft)
       c=$(tui_draft_choices "$k"); d=${TUI_DRAFT[$k]:-$(tui_draft_default "$k")}
@@ -1374,8 +1400,8 @@ server_cmd() {  # PATH MTP: fills CMD (the menu's Drafting and Images: SEL_DRAFT
     both) CMD+=(--mtp);;
     *) [ "$2" = 1 ] && CMD+=(--mtp);;
   esac
-  # (Inkling 2's DSpark drafter, dspark_pick's DSPARK_FILE; one after -- wins)
-  [ -n "${DSPARK_FILE:-}" ] && ! extra_has --dspark && CMD+=(--dspark "$DSPARK_FILE")
+  # (the DSpark drafter, dspark_pick's DSPARK_FILE; one after -- wins)
+  [ -n "${DSPARK_FILE:-}" ] && ! extra_has "$DSPARK_OPT" && CMD+=("$DSPARK_OPT" "$DSPARK_FILE")
   [ "${SEL_IMG:-1}" = 0 ] && CMD+=(--no-mmproj)
   [ -n "$HOST" ] && CMD+=(--host "$HOST")
   [ -n "${MODE:-}" ] && ! extra_has --mode && CMD+=(--mode "$MODE")

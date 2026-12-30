@@ -81,6 +81,10 @@ struct GpuWeight {
   mutable bool g1vk = false, guvk = false;
   int stack_n = 0;  // (a view of a stack one token's GEMV runs over whole, Layer::qz: the stack's rows; else 0)
   cl_mem outch = nullptr;  // (ARC_OUTCH=1: the column of the residual's outlier channel, zero/engine_outch.h)
+  // (a layer that runs again, Nanbeige4.3's: the weight of its first run, whose buffers these are. A record of what was
+  //  done to the buffers, H8's rotation in place, is kept under own(): under each run's it was done twice)
+  const GpuWeight* first = nullptr;
+  const GpuWeight* own() const { return first ? first : this; }
   // the same matrix without the GEMV kernels kept above: a copy used in another role (the output head for a drafter,
   // without the model's softcap) must choose its own
   GpuWeight unplanned() const {
@@ -96,21 +100,31 @@ struct Hparams {
                        // output gate, 128-dim heads with RoPE over all dims, SwiGLU FFN
   bool ds41 = false;  // DeepSeek-V4.1-Flash (deepseek41): zero/engine_ds41.h
   bool inkling = false;  // Inkling 2 (inkling2 / inkling2_loop): zero/engine_inkling.h
+  // (layers that run more than once, Nanbeige4.3's: the file has loop_layers of them and layer il runs the weights of
+  //  layer il % loop_layers with K / V caches of its own (0: every layer its own weights); loop_norm: the residual
+  //  stream RMS-normed with the output norm's weights between two runs of them, zero/engine_nanbeige.h)
+  int loop_layers = 0;
+  bool loop_norm = false;
+  int file_layer(int il) const { return loop_layers > 0 ? il % loop_layers : il; }
   int n_layer = 0, n_embd = 0, n_ff = 0, n_head = 0, n_head_kv = 0, head_dim = 0, n_rot = 0, n_vocab = 0;
   int ssm_d_state = 0, ssm_nk = 0, ssm_nv = 0, ssm_d_inner = 0, conv_k = 0, full_attn_interval = 4;
   float eps = 1e-6f, rope_base = 1e7f;
   int rope_sect[4] = {0, 0, 0, 0};  // M-RoPE sections (Qwen3.5 / 3.6 / 3.8 with vision: 11, 11, 10, 0)
   // (the shared attention's model description, read by the attention plan, zero/gemm/attn_plan.h: RoPE on consecutive
-  //  pairs, LLAMA_ROPE_TYPE_NORM, not NEOX's halves; the output gate a matrix of its own, Layer::wg, not interleaved
-  //  with q; each layer's window, ring and RoPE, attn_layers, Layer::att (empty: every layer full, with RoPE). Muse
-  //  Glimmer has all three)
-  bool rope_norm = false, attn_gate_sep = false;
+  //  pairs, LLAMA_ROPE_TYPE_NORM, not NEOX's halves; q and k RMS-normed per head or as projected, qk_norm; the output
+  //  gate's form; each layer's window, ring and RoPE, attn_layers, Layer::att (empty: every layer full, with RoPE))
+  // (rope_halves: NEOX's halves over any 32 x 2^k dims, each layer's own count and base, AttnLayer::n_rot / rope_base;
+  //  without it the prep is built for the 64 dims of Qwen3.5's)
+  bool rope_norm = false, rope_halves = false, qk_norm = true;
+  bool float_attn = false;  // (the float attention in place of the int8 one, Engine::float_attn_model)
+  gemm::AttnGate attn_gate = gemm::AttnGate::Joined;
   std::vector<gemm::AttnLayer> attn_layers;
   // (the shared layers' norms past Qwen's, Muse Glimmer's: the embeddings RMS-normed without weights before the first
   //  layer, embd_norm (embed); the attention's and the FFN's outputs RMS-normed at post_eps with weights of their own,
   //  Layer::attn_out_norm / ffn_out_norm, before the residual add, post_norms (block_out); the logits times
   //  logit_scale before the softcap, folded into output_norm's weights (load_head))
   bool embd_norm = false, post_norms = false;
+  bool gelu_erf = false;  // (the FFN's gate through the exact gelu, not silu: Spark-X)
   float post_eps = 0.0f, logit_scale = 1.0f;
   float softcap = 0.0f;  // (the final logits' soft cap, Muse Glimmer's: head_defs)
   int n_swa = 0;         // (Inkling 2: its sliding layers' window, and which layers slide)
@@ -160,8 +174,6 @@ struct Hparams {
   int gdn_steps = 1;
   float gdn_decay_min = 0.0f, gdn_l2_eps = -1.0f;
   bool gdn_gate_first = false;
-  // (the attention without RMS norms on q and k, and without an output gate: attn_prep -DPREP_PLAIN)
-  bool attn_plain = false;
   // (which layers are recurrent, where no interval says it. Empty: by full_attn_interval. Each layer's FFN: ffn_kind)
   std::vector<uint8_t> rec_layers;
   // (the QSA indexer with LayerNorms and a weight a head, one key a position: NemoChonk, ops_flashnext.cl -DQSA_LN)
@@ -217,8 +229,8 @@ struct EngineOptions {
   //  another model) a line saying so, and the head or drafter next to the model as without it. Audit 2026-11-17)
   bool mtp_model_soft = false;
   std::string dspark;         // Inkling 2's DSpark drafter (dspark-*.gguf, zero/engine_dspark.h): set, it drafts (greedy)
-  std::string dflash;         // DFlash2 block drafter (a z-lab DFlash2 folder or its model.safetensors): with mtp, it
-                              // drafts instead of the MTP block (Qwen3.8 27B)
+  std::string dflash;         // DFlash2 block drafter (a z-lab DFlash2 folder or its model.safetensors, or a GGUF;
+                              // Spark-X2.6's DSpark GGUF too): with mtp, it drafts instead of the MTP block
   bool mtp_block = true;      // with dflash: false = the MTP block is not loaded, DFlash2 drafts every step (--draft
                               // dflash); true = both, picked per step by how many DFlash2 drafts were taken
   std::string kernel_dir = "zero/kernels";  // (inferzero: its own copy, with the -DXCACHE kernels)
@@ -913,8 +925,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     q2_sc_ = b.act / 32 * 4;
     q2_ab_ = b.act / 16 * 2;
     if (q2mm_)
-      q2_defs_ = " -DQ2_AQ=" + std::to_string(q2_aq_) + " -DQ2_SC=" + std::to_string(q2_sc_ / 4) + " -DQ2_AB=" +
-                 std::to_string(q2_ab_ / 2);
+      q2_defs_ = q2_defines(q2_aq_, q2_sc_, q2_ab_);
     const size_t passes = q2mm_ ? 2 : 1;
     aq_ = buf(q2_aq_ * passes);
     asc_ = buf(q2_sc_ * passes);
@@ -941,7 +952,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                 "--mode fast ignored\n");
     }
     const bool one_form = mode_kind() == gemm::ModeKind::Other;
-    if ((one_form || mode_kind() == gemm::ModeKind::Qwen35Moe) && mode_asked() >= 0 &&
+    if ((one_form || mode_kind() == gemm::ModeKind::Qwen35Moe ||
+         mode_kind() == gemm::ModeKind::Nanbeige) && mode_asked() >= 0 &&
         mode_asked() != mode_form().runs && !opt.dry && first_for_device("one-form"))
       LOG_WRN("inferzero: this model has %s so far: --mode %s runs its default\n",
               one_form ? "one form for all modes" : "no faster form of its own", mode_name(mode_asked()));
@@ -950,6 +962,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         first_for_device("moe35-precise"))
       LOG_WRN("inferzero: --mode precise: this model has no more exact form yet. It runs without the faster "
               "dense products and is about as accurate as balanced.\n");
+    if (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 && !opt.dry && first_for_device("nanbeige-1"))
+      LOG_INF("inferzero: Nanbeige4.3's precise mode: two int8 passes a product, without H8 (slower prompts); the "
+              "K / V cache stays int8\n");
     if (getenv("ARC_KV8_PRECISE") && !opt.dry) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))
@@ -981,7 +996,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       opt.mtp_block = true;
     }
     if (!opt.dspark.empty() && !hp.inkling)  // (the DSpark drafter is Inkling 2's: loaded only there)
-      LOG_WRN("--dspark: this model is not Inkling 2; the drafter is not loaded\n");
+      LOG_WRN("--dspark: this model is not Inkling 2; the drafter is not loaded (Spark-X2.6's: --dflash FILE)\n");
     if (opt.mtp_drafts <= 0) opt.mtp_drafts = !opt.dspark.empty() && hp.inkling ? dsp_drafts_default() : !opt.dflash.empty() ? 7 : xe2_mtp_drafts(mtp_block_drafts());
     auto t0 = std::chrono::steady_clock::now();
     plan_weights();
@@ -1033,6 +1048,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                        : (w8_resident && !res_long ? 512 : 4096);
     max_chunk = (max_chunk + 127) / 128 * 128;
     q2_init();
+    head2_init();
     // (also in a dry run, --ctx auto's memory plan: H8's buffers and the float copy in aq_ are counted then; self audit
     //  2026-11-08, ~0.35 GB on the 27B)
     p140_ = p140_wanted();  // (the Arc 140T preset, zero/gemm/switches.h: it needs H8)
@@ -2245,7 +2261,51 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   size_t q2_aq_ = 0, q2_sc_ = 0, q2_ab_ = 0;  // bytes
   std::string q2_defs_;
   gemm::Accuracy acc_need_ = gemm::Accuracy::OnePass;  // (what matmul1 holds every route to: q2_init)
-  gemm::AccuracyModel accuracy_model() const { return {hp.qwen3}; }
+  gemm::AccuracyModel accuracy_model() const { return {hp.qwen3, hp.arch == "nanbeige"}; }
+  // (a test switch of 0 / 1; -1: not set)
+  static int env01(const char* n) { return getenv(n) ? (atoi(getenv(n)) != 0 ? 1 : 0) : -1; }
+  static gemm::AccuracyEnv accuracy_env() { return {env01("ARC_Q3_Q2"), env01("ARC_NB_Q2")}; }
+  // The output head alone on two passes, the other products on one (gemm::ModeForm::head_two_pass; ARC_HEAD_Q2=1 / 0
+  // on any model of the shared layers whose products run on one): the output norm keeps its residual rows too, in
+  // buffers of their own of 16 rows, and one token reads the head's weights once for both passes (-DQ2F). Not with a
+  // logit softcap, ARC_OUTCH's column or an output norm of the model's own (streams, DeepSeek-V4.1)
+  bool head2_ = false;
+  size_t head2_oaq_ = 0, head2_osc_ = 0, head2_oab_ = 0;  // (a pass's bytes: the residual's offsets)
+  std::string head2_defs_;
+  cl_mem head2_aq_ = nullptr, head2_asc_ = nullptr, head2_absum_ = nullptr;
+  void head2_init() {
+    static const int env = env01("ARC_HEAD_Q2");
+    static const bool outch = getenv("ARC_OUTCH") && atoi(getenv("ARC_OUTCH")) != 0;
+    head2_ = (env >= 0 ? env == 1 : mode_form().head_two_pass) && !q2mm_ && !hp.ds41 && !hp.streams() &&
+             hp.softcap <= 0.0f && !outch;
+    if (env == 1 && !head2_ && !opt.dry && first_for_device("head2_no"))
+      LOG_WRN("inferzero: ARC_HEAD_Q2=1 ignored: %s\n",
+              q2mm_ ? "every product of this model runs on two passes" : "not for this model's output head");
+    if (!head2_) return;
+    const size_t E = hp.n_embd, M = 16;
+    head2_oaq_ = M * E, head2_osc_ = M * (E / 32) * 4, head2_oab_ = M * (E / 16) * 2;
+    head2_defs_ = q2_defines(head2_oaq_, head2_osc_, head2_oab_);
+  }
+  static std::string q2_defines(size_t aq, size_t sc, size_t ab) {
+    return " -DQ2_AQ=" + std::to_string(aq) + " -DQ2_SC=" + std::to_string(sc / 4) + " -DQ2_AB=" +
+           std::to_string(ab / 2);
+  }
+  // (the head's norm and product inside: its own rows and offsets, matmul on two passes; all back after, a throw too)
+  struct HeadTwoPass {
+    Engine& e;
+    const bool on;
+    HeadTwoPass(Engine& en, bool two) : e(en), on(two) { swap(); }
+    ~HeadTwoPass() { swap(); }
+    HeadTwoPass(const HeadTwoPass&) = delete;
+    HeadTwoPass& operator=(const HeadTwoPass&) = delete;
+    void swap() {
+      if (!on) return;
+      e.q2mm_ = !e.q2mm_;
+      std::swap(e.aq_, e.head2_aq_), std::swap(e.asc_, e.head2_asc_), std::swap(e.absum_, e.head2_absum_);
+      std::swap(e.q2_aq_, e.head2_oaq_), std::swap(e.q2_sc_, e.head2_osc_), std::swap(e.q2_ab_, e.head2_oab_);
+      std::swap(e.q2_defs_, e.head2_defs_);
+    }
+  };
   void q2_init() {
     q2_ = fn_precise();  // (Flash Next's precise mode: two passes, the experts too)
     // (Qwen3 dense: float attention as well, the int8 one is far off: f32 reference, 72-token prompt, q / K / V rounded
@@ -2255,12 +2315,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  two passes < 0.00001; 2048-token prompt 1376 -> 901 tok/s, generation 24.5 -> 22.2 tok/s)
     // (the model's accuracy class decides, zero/gemm/accuracy.h; ARC_Q3_Q2=0, one pass on a model that needs two,
     //  is a test switch for a KL bisect)
-    const auto env = [](const char* n) { return getenv(n) ? (atoi(getenv(n)) != 0 ? 1 : 0) : -1; };
-    const gemm::AccuracyEnv ae{env("ARC_Q3_Q2")};
+    const gemm::AccuracyEnv ae = accuracy_env();
     const bool two = gemm::accuracy_run(accuracy_model(), ae) == gemm::Accuracy::TwoPass;
     const char* test = gemm::accuracy_test(accuracy_model(), ae);
-    acc_need_ = test ? gemm::Accuracy::OnePass : gemm::accuracy_of(accuracy_model());
-    if (test && !opt.dry && first_for_device("accuracy"))
+    acc_need_ = gemm::accuracy_run(accuracy_model(), ae);  // (its class, two where a switch asks, one under a test's)
+    if (test && !fn_precise() && !opt.dry && first_for_device("accuracy"))
       LOG_WRN("inferzero: %s, a test switch: one int8 pass, too coarse for this model (KL)\n", test);
     q2mm_ = two || fn_precise() || (two_pass_model() && getenv("ARC_FN_Q2") && atoi(getenv("ARC_FN_Q2")) > 0);
     if (!q2mm_) return;
@@ -2269,21 +2328,21 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     q2_aq_ = M * maxK;
     q2_sc_ = M * (maxK / 32) * 4;
     q2_ab_ = M * (maxK / 16) * 2;
-    q2_defs_ = " -DQ2_AQ=" + std::to_string(q2_aq_) + " -DQ2_SC=" + std::to_string(q2_sc_ / 4) + " -DQ2_AB=" +
-               std::to_string(q2_ab_ / 2);
+    q2_defs_ = q2_defines(q2_aq_, q2_sc_, q2_ab_);
   }
   // (models of one head size whose attention runs in float, f16 K / V rows without an int8 copy, layer_float_attn:
   //  Qwen3 dense and Nemotron-H. Nemotron-H 30B IQ4_XS, 480 tokens of code: with int8 attention KL 0.0099 and 96.9 %
   //  the same top token (the f32 reference with only q, K and V rounded per row: 0.0098, 97.5 %), in float 0.00045 and
   //  100 %; 2026-12-24)
-  bool float_attn_model() const { return hp.qwen3 || hp.one_mixer; }
+  //  Nanbeige4.3 with ARC_NB_FLOAT=1 (Hparams::float_attn), a test switch until it is measured
+  bool float_attn_model() const { return hp.qwen3 || hp.one_mixer || hp.float_attn; }
   // (the models whose precise mode, ARC_FN_PRECISE, gives every product a second pass on what int8 rounds off)
   bool two_pass_model() const { return hp.streams() || hp.one_mixer; }
   // the longest row written into aq_ (the shared expert's input, and the MTP head's 2 * n_embd, count too)
   int aq_max_k() const {
     return std::max({hp.n_embd, 2 * hp.n_embd, std::max(hp.n_ff, mtp_g_ff_), hp.ssm_d_inner,
                      std::max(hp.n_head, mtp_g_nh_) * hp.head_dim, hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp,
-                     dfl_ ? std::max(dfl_F_, dfl_nh_ * 128) : 0});
+                     dfl_ ? std::max(dfl_F_, dfl_nh_ * dfl_hd_) : 0});
   }
   // (ARC_ZE_UNORDERED=1 launch groups, #135: a dense product of T rows is one GEMV launch, plan_dense's Gemv or GemvMt
   //  route: one token, or 2-8 rows with the one-pass activations. With two passes at 2-8 rows matmul runs a second
@@ -2631,6 +2690,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (hp.moe_layer(L.il)) layer_moe(L, T, Mp);
     else layer_ffn(L, T, Mp);
     if (dbg_rows) dbg_row(T - 1);
+    // (before the drafter's rows are taken: the original model's hidden states at the end of a run are the normed ones
+    //  too, modeling_nanbeige.py. Its DFlash2 drafter reads none of that layer: outputs 1, 10, 22, 32 and 40 of 0-43)
+    if (loop_ends(L.il)) loop_norm(T);
     if (dfl_) dfl_capture(L.il, T, Mp);
   }
   // (debug: the residual stream's row r after each half of every layer, to compare two decode paths)
@@ -2660,15 +2722,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     size_t gws[2] = {(size_t)16 * (K / 256), (size_t)T}, lws[2] = {16, 1};
     run(name, k, 2, gws, lws, loc);
   }
-  // launches k_swiglu_ (arguments set) over K columns: a work-group per padded row for prompt chunks, one sub-group
-  // per superblock of the T valid rows for single-token passes (the GEMVs read only those rows)
-  void run_rows_quant(const char* name, int K, int T, int Mp) {
+  // launches k, a swiglu_quant (arguments set), over K columns: a work-group per padded row for prompt chunks, one
+  // sub-group per superblock of the T valid rows for single-token passes (the GEMVs read only those rows)
+  void run_rows_quant(const char* name, cl_kernel k, int K, int T, int Mp) {
     if (T <= 8) {
       size_t gws[2] = {(size_t)16 * (K / 256), (size_t)T}, lws[2] = {16, 1};
-      run(name, k_swiglu_, 2, gws, lws);
+      run(name, k, 2, gws, lws);
     } else {
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      run(name, k_swiglu_, 2, gws, lws);
+      run(name, k, 2, gws, lws);
     }
   }
   // the float attention's RoPE table of the current rows (pos .. pos + T - 1), computed once per pass or per chunk
@@ -2716,7 +2778,24 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     launch_bytes(rows * attn_comb_bytes(hd, nh, ns));
     run("attn_combine", k_attn_comb_, rows > 1 ? 2 : 1, g, l);
   }
-  void attn_decode_rows(const char* name, Layer& L, int cap, int nkv, int hpg, int hd, int pos0, int T, int win) {
+  void attn_decode_rows(const char* name, Layer& L, int cap, int nkv, int hpg, int hd, int pos0, int T, int win,
+                        int a_out = -1, int Mp = 0, cl_mem gate = nullptr, int ldg = 0) {
+    // (a_out >= 0: a model without an output gate or with one value a head, dense_fold(): the rows' merge also gates
+    //  and quantizes them for the output product (rows Mp, act32 a_out; the gates' rows ldg apart), attn_combine_q in
+    //  place of attn_combine and attn_gate_quant)
+    auto merge = [&](int ns, int nn, int row, int rows) {
+      if (a_out < 0) return attn_combine_rows(ns, nn, hd, row, rows);
+      const bool hg = hp.attn_gate == gemm::AttnGate::Head;
+      if (!k_attn_combq_)
+        k_attn_combq_ = kernel("ops", h8f_few_defs() + (hg ? gate_defs_ : "") + " -DCOMB_HD=" + std::to_string(hd),
+                               "attn_combine_q");
+      const int prow = 0, K = nn * hd;
+      set_args(k_attn_combq_, 0, apart_, ns, nn, o_, row, prow, K, Mp, aq_, asc_, absum_, a_out);
+      if (hg) set_args(k_attn_combq_, 12, gate, ldg);
+      size_t g[2] = {(size_t)K / 16, (size_t)rows}, l[2] = {16, 1};
+      launch_bytes(rows * attn_comb_bytes(hd, nn, ns));
+      run("attn_combine_q", k_attn_combq_, rows > 1 ? 2 : 1, g, l);
+    };
     // heads per sub-group: one at HD 512 (registers); else as the prompt kernels
     const int hs = hd >= 512 ? 1 : attn_hs_for(hpg), nsp = hpg / hs;
     // (the split's values are the attention plan's since 2026-12-05, zero/gemm/attn_plan.h: the GPU kind's entry, or
@@ -2808,7 +2887,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         launch_bytes(attn_bytes(nkv, hd, plast - lo + 1, n, nn, ns), attn_ops(nn, hd, pos0 + r0, n, win));
         v4w_arg(k, L);
         run(name, k, rows > 1 ? 3 : 2, gws, lws);
-        attn_combine_rows(ns, nn, hd, r0, n);
+        merge(ns, nn, r0, n);
         r0 += n;
         continue;
       }
@@ -2852,7 +2931,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         launch_bytes(attn_bytes(nkv, hd, plast - lo + 1, n, nn, ns), attn_ops(nn, hd, pos0 + r0, n, win));
         v4w_arg(k, L);
         run(name, k, 2, gws, lws);
-        attn_combine_rows(ns, nn, hd, r0, n);
+        merge(ns, nn, r0, n);
       } else {
         // (ARC_KV_V4R_WIN's form at 3 q heads a sub-group spilled: the laptop's driver (32.0.101.9175) 5,664 bytes a
         //  thread at HPG 6, the 27B. With the window it takes 2 heads a sub-group there (1 where 2 does not divide
@@ -2874,7 +2953,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
           launch_bytes(attn_bytes(nkv, hd, p + rows - lo, rows, nn, ns), attn_ops(nn, hd, p, rows, win));
           v4w_arg(kd, L);
           run(name, kd, rows > 1 ? 3 : 2, gws, lws);
-          attn_combine_rows(ns, nn, hd, row, rows);
+          merge(ns, nn, row, rows);
         }
       }
       r0 += n;
@@ -2886,6 +2965,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "engine_nemotron.h"  // (Nemotron-H: the description, Mamba-2, a mixer a layer)
 #include "engine_ds41.h"  // (DeepSeek-V4.1-Flash)
 #include "engine_inkling.h"  // (Inkling 2, docs/inkling2.md)
+#include "engine_nanbeige.h"  // (Nanbeige4.3: layers that run more than once)
+#include "engine_spark.h"     // (Spark-X2.6)
 #include "engine_dspark.h"  // (its DSpark drafter, I2 step 6)
 
 #include "engine_qwen.h"  // (Qwen layers)
@@ -2900,6 +2981,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 
 #include "npu/engine_npu.h"  // (the NPU experiment: a share of the Qwen FFN's gate / up on the NPU, ARC_NPU=1)
 
+#include "gemm/strategies/w8_wide.h"  // (the W8 prompt tile on 8-lane XMX in wide tiles, ARC_GEMM_W8X)
 #include "gemm/strategies/expert_x.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
 #include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
@@ -2915,7 +2997,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  So more rows go in passes of 8, each into its own logits rows (and hout rows): the same GEMV a row as one pass,
     //  bit for bit. Muse Glimmer's slots verifying drafts together reach 4 x 8 rows; they threw here until 2026-12-21,
     //  runz --bench-batch --dflash)
-    if (hp.softcap > 0.0f && n > 8) {
+    const bool two = head2_ && !hw;  // (its rows fit 16, and the GEMVs run both passes: 8 at a time too)
+    if ((hp.softcap > 0.0f || two) && n > 8) {
       const cl_mem lg0 = logits_;
       const size_t hrow = (size_t)(hp.streams() ? hp.hce() : hp.n_embd) * 4;
       for (int c = 0; c < n; c += 8) {
@@ -2946,14 +3029,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       cur_T_ = saved;
       return;
     }
+    const HeadTwoPass both(*this, two);
+    const cl_kernel kn = two ? k_rmsnorm_head_ : k_rmsnorm_;
     float eps = hp.eps;
     int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = 1;
-    set_args(k_rmsnorm_, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
+    set_args(kn, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
     size_t gws[2] = {256, (size_t)n}, lws[2] = {256, 1};
     // (--prof's bytes, as rmsnorm_quant's: the rows and the norm weight read, the int8 rows, per-32 scales and per-16
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
-    run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
+    run("rmsnorm_quant", kn, 2, gws, lws);
     linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
