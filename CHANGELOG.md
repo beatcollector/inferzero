@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A failing GPU no longer ends the program while the DFlash2 drafter is loaded.** After an error in a prompt the
+  engine still gave the drafter its part of the prompt; a second error there ended the whole server. That step is left
+  out now after an error, and a stopped prompt still hands over the part it has read. Found by reading the code; nobody
+  has reported it (by lact-lab, #362).
+
 ## 2026-12-30: released as 2026.12.30.01
 
 - **NemoChonk UD-Q4_K_XL generates about 4 % faster** on four Pro B50s and a B60 (25.8 -> 26.9 tokens/s), the same results

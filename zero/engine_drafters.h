@@ -656,6 +656,15 @@
       if (b > a) dfl_commit(v, a - c0, b - a, a);
     }
   }
+  // A prompt stopped where the state is whole, up to pos: a retry goes on from there and its window starts there, so
+  // the drafter gets the rows before pos now
+  [[noreturn]] void cancel_here() {
+    if (dfl_) {
+      dfl_cap_end_ = std::min(dfl_cap_end_, pos);
+      dfl_commit_prompt(pos);
+    }
+    throw Cancelled();
+  }
   void dfl_conv(cl_mem x, cl_mem base, int half_, cl_mem out, int rows) {
     cl_kernel k = kernel("ops", "", "dfl_conv");
     int ldd = 2 * dfl_K_ * (hp.n_embd / dfl_G_), h = half_, E = hp.n_embd, G = dfl_G_, K = dfl_K_;
