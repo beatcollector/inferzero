@@ -142,7 +142,7 @@
     } else if (cur_T_ == 1 && L.qz.raw) {
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       std::optional<zrt::LaunchGroup> lg;  // (#135: the stacked qkvz and the ab gates, dense_group_ok)
-      if (!L.qz_ab && L.ab.N && dense_group_ok(T, {&L.qz, &L.ab})) dense_group(lg);
+      if (!L.qz_ab && dense_group_ok(T, {&L.qz, &L.ab})) dense_group(lg);
       qkv_gemv("gemm_qkvz", L.qz, qz_out_, 0);
       bigc = qz_out_;
       zc = qz_z_;
