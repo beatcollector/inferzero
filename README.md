@@ -162,7 +162,8 @@ The default mode (Balanced) / Fast (`--mode fast`). Generation after a 512-token
 | Core Ultra 5 245K, Linux, UD-IQ4_XS, a 16K prompt (our test machine) | 217 / – | – | 2026.12.30.01's code |
 
 Our test machine's rows and the 140T's read a real code text; they are repeat passes, the first prompt after loading is
-slower. The B60's Balanced prompt was timed with the profiler on. With MTP drafting, in Fast mode on code: 187 tok/s on the B70, 125-135
+slower. The B60's Balanced prompt was timed with the profiler on. With MTP drafting, in Fast mode on code: 187 tok/s on
+the B70, 125-135
 on a B60, 108 on a B580, 107 on an A770 and 86-94 on a B50, the last four with smaller model files.
 
 </details>
