@@ -16,9 +16,11 @@
   states, the one saved at the system prompt's end stayed in the same way. Both are dropped now. Found by reading the
   code; nobody has reported it.
 - **Long prompts skip work that nothing reads.** A prompt is read in chunks, and only the last chunk's result matters;
-  in the chunks before it, the last layer now ends once the caches later tokens need are written. This holds for every
-  model but Inkling 2, without a drafter (cndjonno's idea, first written and measured for Qwen4, #350).
-  `ARC_LAST_STOP=0` turns it off.
+  in the chunks before it, the last layer now ends once the caches later tokens need are written. A 16K prompt is
+  1.6-2.2 % faster: Qwen4 2,925 -> 2,978 tokens/s on a B580, 1,628 -> 1,655 on an A770, 213 -> 217 on a 245K's iGPU;
+  Qwen3.6 35B 4,714 -> 4,810 and 3,515 -> 3,590. The answers are the same. A prompt that fits in one chunk is as fast as
+  before. This holds for every model but Inkling 2, without a drafter (cndjonno's idea, first written and measured for
+  Qwen4, #350). `ARC_LAST_STOP=0` turns it off.
 - **Qwen4 on an Arc Pro B70: 4K prompts 0.2-0.5 % faster**, the same results bit for bit: the mixers' norm in one loop, as
   on the other B-series cards since 25 December (measured by hibagus, #122).
 - **Several cards, `--split layer`: long prompts in a server with several slots can go in larger steps.** With

@@ -80,6 +80,26 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-30, a prompt's last layer ends at its caches in chunks that more of the prompt follows, bit for bit**
+  (`ARC_LAST_STOP`; `zero/engine.h` TailStop; cndjonno's idea, first written for Qwen4 as #350). Before: every chunk of
+  a prompt ran the whole last layer, though only the last chunk's hidden states are read. After: in the chunks before it
+  that layer stops once its K / V, recurrent states and index rows are written, on every model but Inkling 2; not with a
+  drafter, which reads those states. The box, Linux 26.44, UD-IQ4_XS, 16,000 tokens of real text in the default chunks,
+  main / new / new / main, tok/s (the second and third run of each start):
+
+  | | Main | New | New | Main | |
+  |---|---|---|---|---|---|
+  | Qwen4, B580 | 2,925-2,927 | 2,978 | 2,978-2,980 | 2,922 | +1.9 % |
+  | Qwen4, A770 | 1,628 | 1,654-1,655 | 1,655 | 1,629 | +1.6 % |
+  | Qwen4, 245K iGPU | 213.1 | 217.0 | 217.0 | 213.1 | +1.8 % |
+  | Qwen3.6 35B, B580 | 4,709-4,714 | 4,810-4,812 | 4,809-4,811 | 4,715-4,719 | +2.0 % |
+  | Qwen3.6 35B, A770 | 3,513-3,517 | 3,587-3,593 | 3,589-3,593 | 3,511-3,517 | +2.1 % |
+  | Qwen4, B580, 4,096 tokens (one chunk) | 3,115-3,116 | 3,116 | 3,117-3,119 | 3,115-3,117 | level |
+
+  Logits and tokens equal to main's with the stop on and off: Qwen3.5 4B, Qwen4, Qwen3.6 35B, Nemotron, Muse Glimmer, and
+  the drafters; the server's answers too, after a stopped prompt as well; the small DeepSeek-V4.1 with prompts of 11
+  lengths. Memory: none.
+
 - **2026-12-30, NemoChonk's q, k, v and gate matrices as one stack, bit for bit** (`ARC_STREAMS_QZ`,
   `GpuDefaults::streams_qz`; `zero/engine_load.h` stack_qz; by catduckgnaf, #356). Before: a DeltaNet layer whose file
   holds the four matrices apart ran four products a token. After: one, on the B-series and the iGPUs with 16-lane XMX,
