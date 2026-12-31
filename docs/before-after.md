@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, decoded experts kept in RAM on an Arc 140T: prompts +12 %** (`ARC_MOE_W8_CACHE_GB=24`, opt-in; a
+  measurement, no change). pengsolaris (#127), 64 GB of RAM, Linux, release 2026.12.30.01, Qwen4 UD-IQ4_XS in fast mode,
+  a real text of 4,096 tokens, off / on / on / off with `ARC_GEMM_TM=16` in every run, passes 1 and 2:
+
+  | | Off | On | |
+  |---|---|---|---|
+  | Prompt, tok/s (mean of 4 passes) | 848.5 | 949.6 | +11.9 % |
+  | `decode_w8` | 794 ms | 275 ms | 842 -> 510 launches |
+  | The GPU's total | 4,790 ms | 4,279 ms | the other kernels unchanged |
+  | The first pass after the start | 843.6-845.1 | 681.0, 775.0 | the copies are made in it |
+
+  332 of 480 expert groups kept, 23.99 GiB of RAM; 36 GiB were left free. The logits are the same bits with nothing set,
+  with `ARC_GEMM_TM=16` and with both switches, after the prompt and after 16 more tokens.
 - **Experts copied while kernels run: the old bytes dropped from the GPU's caches (2026-12-31, `ARC_XFENCE`, on by
   default on discrete cards)** (`zero/xcache.h` `wait_copies`, `tests/test_copy_fence.cpp`).
   - The fault: an expert kernel's block reads run a little past its expert's last row, into the next slot. When the copy
