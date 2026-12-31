@@ -184,6 +184,17 @@ inline Plan choose(const std::vector<uint64_t>& lrec, int NE, uint64_t bytes) {
   }
   return best;
 }
+// The marks of the experts in use for shrink(), from a split token's list (count, then expert, slot, slots each)
+inline std::vector<uint8_t> seen_of(const std::vector<int>& tl, int NE) {
+  std::vector<uint8_t> seen(NE, 0);
+  for (size_t i = 1; i + 2 < tl.size() && (int)(i / 3) < tl[0]; i += 3)
+    if (tl[i] >= 0 && tl[i] < NE) seen[tl[i]] = 1;
+  return seen;
+}
+// key (layer * NE + expert, -1: an empty slot) is one of the experts layer l reads now (seen: its marks)
+inline bool in_use(int key, int NE, int l, const std::vector<uint8_t>& seen) {
+  return key >= 0 && key / NE == l && seen.size() == (size_t)NE && seen[key % NE] != 0;
+}
 }  // namespace xpools
 
 // Where a prompt's expert goes in the LRU list. A prompt walks the layers in turn, so an expert it brings into the
@@ -452,6 +463,22 @@ struct XCache {
     if (last_seen.size() != (size_t)NE || last_seen[0] != 2) last_seen.assign(NE, 2);  // (2: all, set by this)
     hits += used;
   }
+  // A split token's cached experts of layer l (tl: count, then expert, slot, slots each) have their kernels launched
+  // before ensure() notes the layer: noted here first, so that shrink(), called by a launch that runs out of memory,
+  // keeps them. Until 2026-12-31 it kept the layer's before: a hit in the piece given back lost its record, and the
+  // next kernel read another expert's through the table, without a word
+  void hits_launch(int l, const std::vector<int>& tl) {
+    last_l = l;
+    last_seen = xpools::seen_of(tl, NE);
+  }
+  // The GPU's own copy of layer l's xaddr row (engine_moe.h xt_tab_: a split token's missed experts read their
+  // addresses there). shrink(), called by a launch of theirs that runs out of memory, moves the layer's experts out of
+  // the piece it gives back and corrects xaddr: the copy too, or the launch tried again reads the old addresses in
+  // memory that is gone, and the GPU is lost (a B580, 2026-12-31). Whatever else hands a kernel an expert's address
+  // before its launch (as a kernel argument, say) must take it again for a launch that is tried again
+  void gpu_row(int l, void* p) { row_l_ = l, row_gpu_ = p; }
+  int row_l_ = -1;
+  void* row_gpu_ = nullptr;
   bool in_shrink_ = false;  // (shrink's own copies out of memory: imm() -> flush -> the hook -> not again)
   struct ShrinkGuard {
     bool& b;
@@ -536,9 +563,7 @@ struct XCache {
     const int s0 = (int)(P->chunks.size() - 1) * per;
     char* base = (char*)P->chunks.back();
     const uint64_t bytes = (uint64_t)(P->n - s0) * P->rec + 65536;
-    const auto in_use = [&](int k) {  // (an expert the current layer reads)
-      return k >= 0 && k / NE == last_l && last_seen.size() == (size_t)NE && last_seen[k % NE];
-    };
+    const auto in_use = [&](int k) { return xpools::in_use(k, NE, last_l, last_seen); };
     // (the places of the piece's experts in use, found before anything is unlinked: too few of them, and the pool
     //  stays whole. It returned halfway until 2026-12-24, the piece's slots out of the list)
     std::vector<int> rescue, to;
@@ -568,6 +593,9 @@ struct XCache {
       ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), P->addr[t], P->addr[from], P->rec, nullptr, 0, nullptr));
       xaddr[k] = (uint64_t)P->addr[t];
     }
+    if (row_gpu_ && row_l_ == last_l && !rescue.empty())  // (gpu_row: from xaddr itself, waited for just below)
+      ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), row_gpu_, xaddr + (size_t)row_l_ * NE, (size_t)NE * 8, nullptr,
+                                             0, nullptr));
     zrt::sync();
     P->n = s0;
     P->used = std::min(P->used, s0);

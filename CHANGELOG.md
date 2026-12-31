@@ -8,6 +8,12 @@
   head) 80.4 -> 81.7 after a prompt of 2,048, Qwen3.5 9B UD-Q4_K_XL (Q6_K output head and some layers) 60.2 -> 63.7
   after 4,096. Also on for the other B-series cards, the Arc 140V / 130V and the B390, not timed there.
   `ARC_GEMV_Q6_FIRST=0` turns it off.
+- **Fixed: when the GPU had no memory left, an answer could go on with the wrong expert's weights, or the GPU could be
+  lost.** Both needed an expert model that does not fit the card, so that only part of its experts are cached, and a
+  launch that found no GPU memory, for example because another program had taken it. The cache then gives a piece back.
+  That piece could hold experts the layer was about to read (the wrong weights), and a layer that had just read missing
+  experts kept their old addresses in the memory given back (a lost GPU: the program stops). The experts are now kept
+  and the addresses corrected. Nothing changes where no launch runs out of memory.
 - **Faster generation on Arc B-series cards, the answers unchanged.** For one token a matrix's rows are now
   shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 256
   tokens after a prompt of 2,048: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 ->
