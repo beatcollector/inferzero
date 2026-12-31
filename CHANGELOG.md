@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Qwen4 files with IQ3_S experts: more exact prompts.** Since 2026.12.24.01 the prompt's expert product rounded IQ3_S
+  weights about four times too coarsely (they used 31 of 127 steps). The rounding error's power falls to a 14th. The
+  speed does not change, and one-token steps were never affected. It concerns Qwen4 on the GPUs where one scale a row
+  is the default (B-series, 140V / 130V, B390, iGPUs without XMX) and any model with `ARC_MOE_ONE=1`.
 - **Nemotron on Arc cards: long prompts faster, the answers unchanged.** Not every layer of this model has experts, and
   a prompt read a layer's missing experts ahead only when the very next layer had some. It now looks for the next layer
   that has them. Nemotron Cascade 3 IQ4_XS on a B580, prompts of 4,096 tokens: the first after a load 843 -> 1,526

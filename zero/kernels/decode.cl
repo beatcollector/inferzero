@@ -1177,8 +1177,10 @@ __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const
 #define ONE_TOPQ 127.0f
 #elif QT == IQ2_XXS || QT == IQ2_XS || QT == IQ2_S
 #define ONE_TOPQ 43.0f
-#elif QT == IQ3_XXS || QT == IQ3_S
+#elif QT == IQ3_XXS
 #define ONE_TOPQ 62.0f
+#elif QT == IQ3_S
+#define ONE_TOPQ 15.0f  // (its d comes without the factor of 1/4 that IQ3_XXS has)
 #endif
 #ifndef ONE_GL
 #define ONE_GL GL  // (columns a group: the tile's sub-group, 8 on 8-lane XMX)
