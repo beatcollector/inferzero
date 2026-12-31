@@ -122,6 +122,24 @@ That property is what every speed change is held to:
   | 245K iGPU, Qwen3.8 27B GSQ-RCO IQ3_S | 82 | 4.0 | - |
   | 125H, Qwen4 GSQ-RCO IQ3_S, Fast | 622-670 | 20.1-20.3 | - |
   | 125H, Qwen3.6 35B-A3B UD-IQ4_XS | 784-795 | 19.7-20.2 | 737-875 at 8K; 21.2-22.0 (12-13) |
+  | B580, Qwen3.5 9B UD-Q4_K_XL | 7,278-7,283 | 63.7 | 7,242-7,256; 58.0 |
+  | A770, Qwen3.5 9B UD-Q4_K_XL | 5,681-5,699 | 58.8 | 5,423-5,442; 55.5-55.6 |
+  | 245K iGPU, Qwen3.5 9B UD-Q4_K_XL | 352 | 12.3 | - |
+  | B580, Qwen3.5 4B UD-Q4_K_XL | 11,506-11,526 | 108.8 | 11,423-11,459; 101.5 |
+  | A770, Qwen3.5 4B UD-Q4_K_XL | 8,816-8,823 | 94.8 | 8,140-8,204; 89.4-89.6 |
+  | 245K iGPU, Qwen3.5 4B UD-Q4_K_XL | 622 | 20.1 | - |
+  | B580, Inkling 2 Mini UD-IQ4_XS (61 % on the card) | 1,468 | 43.7 | 1,361-1,362; 34.5 |
+  | A770, Inkling 2 Mini UD-IQ4_XS (89 %) | 1,321-1,324 | 40.0 | 1,282-1,289; 35.8 |
+  | B580, Muse Glimmer GSQ-RCO IQ3_S | 1,336-1,337 | 28.9 | 1,311-1,313; 27.2-27.4 |
+  | A770, Muse Glimmer GSQ-RCO IQ3_S | 1,080-1,082 | 25.2 | 1,084-1,094; 23.9 |
+  | B580, Nemotron Cascade 3 30B i1-IQ4_XS (50 %) | 1,357-1,358 | 56.5 | 1,362; 51.3 |
+  | A770, Nemotron Cascade 3 30B i1-IQ4_XS (64 %) | 804 | 36.8 | 807-808; 33.8 |
+  | B580, Nanbeige4.3 3B Q6_K | 5,816-5,823 | 56.4 | - |
+  | A770, Nanbeige4.3 3B Q6_K | 4,424-4,425 | 52.9 | - |
+  | B580, Spark-X2.6 4B Q4_K_M | 8,370-8,373 | 105.1 | - |
+  | A770, Spark-X2.6 4B Q4_K_M | 7,829-7,862 | 82.1 | - |
+
+  From the 9B on: one uncounted start, then one counted.
 
   The A770 sits in a PCIe 4.0 x4 slot, the B580 runs at x8: experts that are not on the card cross it.
   Old and new were not run in turns, so a difference of a few percent proves nothing. The 125H's lower generation is
