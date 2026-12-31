@@ -62,7 +62,8 @@
   // weight's rounding, 8 bits a value at one scale a column, is most of that mode's KL; its residual is a second plane
   // made in the same decode, and a third GEMM adds activations x residual (residual x residual is left out)
   // ARC_H8_W2=2: the same three products in one launch on XMX (h8_wide.h xw_w2_matmul)
-  // Unset: =2 in Qwen4's precise mode where the kind has it (GpuDefaults::precise_one)
+  // Unset: =2 in Qwen4's precise mode where the kind has it (GpuDefaults::precise_one), and in Flash Next's where it
+  // takes Qwen4's forms (q4_forms)
   int h8_w2_env() const {
     static const int v = getenv("ARC_H8_W2") ? std::max(0, atoi(getenv("ARC_H8_W2"))) : -1;
     return v >= 0 ? v : q4_forms() && gemm_defaults().precise_one ? 2 : 0;

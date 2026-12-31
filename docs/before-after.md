@@ -80,6 +80,21 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, Flash Next's balanced and precise modes with Qwen4's forms by default on Alchemist** (`ARC_FN_QWEN4`,
+  `GpuDefaults::fn_qwen4`; the user, after lact-lab's numbers in #308).
+  - What it turns on there: `ARC_HC_CNORM` (bit for bit) and the larger dense prompt products in H8 with the weights in
+    two int8 planes (`ARC_H8_DENSE=1` with `ARC_H8_W2=2`; other logits). Not `ARC_GDN_AHEAD` (off on Alchemist), not
+    the fast mode's `qfx` and one-plane H8, not a DFlash2 drafter's learned mix, which nobody has timed on Flash Next.
+  - Timed by lact-lab, 2x A770 split by layers, Windows, IQ3_S, main c1502c02, a prompt of 3,584 tokens, off / on / on /
+    off, the mean of runs 1 and 2: precise 97.50 -> 98.65 tok/s, faster in both pairs; balanced 97.73 -> 97.98, mixed
+    (+0.9 % and -0.4 % in the two pairs): the Windows memory budget of one card grew by 0.17 GiB during the series, and
+    its expert cache by 0.40.
+  - KL against f32 on 512 tokens of its own code, over the prompt / token by token: balanced 0.00049 / 0.00049 ->
+    0.00064 / 0.00062, precise 0.00036 / 0.00036 -> 0.00035 / 0.00036; the same top token without near-ties 100 ->
+    99.6 % and 100 -> 99.8 %. On prose: docs/design-three-modes.md.
+  - Memory: 0.14-0.17 GiB a card for the second planes, out of the expert cache; the memory plan counts them.
+  - Saved chats and system prompts of these runs lie in a folder of their own (`-q4`), so none made with the numbers of
+    before is gone on from.
 - **Experts copied while kernels run: the old bytes dropped from the GPU's caches (2026-12-31, `ARC_XFENCE`, on by
   default on discrete cards)** (`zero/xcache.h` `wait_copies`, `tests/test_copy_fence.cpp`).
   - The fault: an expert kernel's block reads run a little past its expert's last row, into the next slot. When the copy

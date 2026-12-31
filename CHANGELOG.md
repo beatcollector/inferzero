@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured
+  both on two A770s (#308): Precise reads a 3,584-token prompt at 98.65 tok/s instead of 97.50; Balanced gave 97.98
+  against 97.73, a mixed result, as Windows changed the memory it allowed during that series. On code the accuracy
+  stays far inside the limits (KL 0.0006 and 0.0004, the same first choice at 99.6 and 99.8 % of the positions). It
+  takes 0.14-0.17 GiB a card from the expert cache. Chats and system prompts saved before are processed again once.
+  Fast mode and every other GPU stay as they were. `ARC_FN_QWEN4=0` turns it off.
 - **Mixture-of-experts models on Arc A-series cards: right logits with `ARC_XSPLIT=1`.** An expert copied to the card
   while other experts were running could be read with a few of its old bytes, left in the GPU's caches. Seen on an
   A770 with this switch, which is off there by default: the logits moved by up to 0.02 and the most likely tokens stayed
