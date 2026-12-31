@@ -532,8 +532,8 @@ struct GpuDefaults {
   //  prompt +9.5 %, warm +6.0 %, generation +2.4 % (skipzx-lab, #125). Not measured on other kinds)
   bool xdeep_off_ink = false;
   // (a prompt chunk reads the next layer that has experts ahead, not only the next layer, ARC_XPF_NEXT: Nemotron-H,
-  //  whose layers do not all have experts. Alchemist since 2026-12-31: an A770, Nemotron Cascade 3 IQ4_XS, 4K: first
-  //  prompt +26 %, warm +1 %, the same bits. Not measured on other kinds)
+  //  whose layers do not all have experts. Alchemist and the B-series since 2026-12-31: Nemotron Cascade 3 IQ4_XS, 4K:
+  //  an A770's first prompt +26 %, warm +1 %; a B580's +81 % and +28 %; the same bits. Not measured on other kinds)
   bool xpf_next = false;
   // (the H8 / XMX prompt GEMMs' token rows swept together per weight slice, ARC_GEMM_RG, 0: 4; and the 8-lane big
   //  XMX tile's work-groups at 4 x 4 sub-groups for every GEMM, the gate / up too (h8_wide.h xw_big_make;
@@ -804,7 +804,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_lean_q8 = e.moe_lean_q8 && dpas;
   d.h8_dense_ink = d.h8_dense;
   d.xdeep_off_ink = k == Kind::XeHPG;
-  d.xpf_next = k == Kind::XeHPG;
+  d.xpf_next = k == Kind::XeHPG || k == Kind::Xe2HPG;
   d.prompt_rg = k == Kind::XeHPG ? 8 : 0;
   d.xw_wg44 = k == Kind::XeHPG;
   d.p140_q8 = x8;

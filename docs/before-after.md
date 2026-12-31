@@ -80,13 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on Alchemist** (`ARC_XPF_NEXT`,
-  `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
+- **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on Alchemist and the B-series**
+  (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
   nothing ahead. The staging halves now alternate over the layers with experts, not by the layer's number.
   - Nemotron Cascade 3 IQ4_XS on an A770 (x4 slot, Linux), 4K prompts, off / on / on / off, the first prompt and the mean
     of the three after it: 615.2 / 774.9 / 774.5 / 610.1 and 802.2 / 808.4 / 809.3 / 800.0 tok/s. The runs were made with
     the same change on the branch of `ARC_XPF_CPU`, with that switch at 0.
-  - The logits are equal bit for bit. Models with experts in every layer keep their order. Not timed on the B-series.
+  - A B580 (x8 slot, Linux), the engine before the change / with it / with it / before, first prompt and the mean of the
+    three after it: Nemotron 849.2 / 1534.0 / 1518.9 / 836.4 and 1355.0 / 1734.6 / 1734.7 / 1354.8 tok/s; NemoChonk
+    UD-IQ2_XXS 298.1 / 306.7 / 311.9 / 292.6 and 384.9 / 397.4 / 397.4 / 384.8. One pair each of two models with experts
+    in every layer they stream: the 35B 4,732 / 4,732, Inkling 2 Mini 1,457 / 1,456, warm.
+  - The logits are equal bit for bit, on the B580 for all four models, and for Nemotron split by tensor, by layer and in
+    the pipeline (simulated on one card). Models with experts in every layer keep their order. Not timed on iGPUs.
 
 - **2026-12-31, the memory ranges after expert copies: one a piece of the expert cache in place of one an expert**
   (`XCache::wait_copies`, `zero/fence_ranges.h`; MoE on discrete cards). A crash of 2026.12.31.01 on Alchemist.

@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- **Nemotron on Arc A-series cards: the first long prompt after a load about 26 % faster, the answers unchanged.** Not
+- **Nemotron on Arc A-series and B-series cards: long prompts faster, the answers unchanged.** Not
   every layer of this model has experts, and a prompt read a layer's missing experts ahead only when the very next
   layer had some. It now looks for the next layer that has them. Nemotron Cascade 3 IQ4_XS on an A770, prompts of 4,096
-  tokens: the first 613 -> 775 tok/s, later ones 801 -> 809. `ARC_XPF_NEXT=0` turns it off; other cards stay as they
-  were until they are timed (`ARC_XPF_NEXT=1`).
+  tokens: the first 613 -> 775 tok/s, later ones 801 -> 809. On a B580: the first 843 -> 1,526, later ones 1,355 ->
+  1,735; NemoChonk there 295 -> 309 and 385 -> 397. `ARC_XPF_NEXT=0` turns it off; iGPUs stay as they were
+  (`ARC_XPF_NEXT=1`).
 - **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured
   both on two A770s (#308): Precise reads a 3,584-token prompt at 98.65 tok/s instead of 97.50; Balanced gave 97.98
   against 97.73, a mixed result, as Windows changed the memory it allowed during that series. On code the accuracy
