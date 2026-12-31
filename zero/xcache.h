@@ -1653,6 +1653,13 @@ struct XCache {
   int pf_half_ = 0;  // (the staging half of the plain prefetch on the thread)
   double pf_ms_ = 0;
   int pf_layer_ = -1;  // the layer a deep prefetch is filling (-1: none)
+  // the deep prefetches whose records all came from the RAM tier (the link's own rate, no SSD read among them): their
+  // layers, bytes and ms, and how many were not done when the layer's ensure() asked for them, and its ms of waiting
+  struct DeepStats {
+    uint64_t layers = 0, late = 0, bytes = 0;
+    double ms = 0, late_ms = 0;
+  } deep_;
+  uint64_t pf_bytes_ = 0;  // (the running one's bytes, 0 where it read from the SSD: set by its thread, read at join())
   std::string pf_err_;  // a prefetch's error (the read failed): join() drops what it read and throws it
   bool pf_err_read_ = false;  // (it was a failed read: thrown as one)
   void pf_failed(const std::exception& e) {
@@ -1679,6 +1686,10 @@ struct XCache {
     }
     const int X = pf_layer_;
     pf_layer_ = -1;
+    if (X >= 0 && pf_bytes_ && pf_err_.empty()) {
+      ++deep_.layers, deep_.bytes += pf_bytes_, deep_.ms += pf_ms_;
+      if (w > 0.5) ++deep_.late, deep_.late_ms += w;
+    }
     settle_pf(pf_err_.empty());  // (complement mode: the thread's copies are done, list_wait)
     if (!pf_err_.empty()) {
       const std::string e = std::move(pf_err_);
@@ -1771,8 +1782,9 @@ struct XCache {
     if (cpu_ok_.compare_exchange_strong(first, by_cpu ? 1 : 0))
       LOG_INF("inferzero: a prompt's experts read ahead: written by %s (ARC_XPF_CPU=%d)\n",
               by_cpu ? "the CPU" : "the copy engine, the driver did not use the CPU", cpu_writers());
-    else if (!by_cpu)
-      cpu_ok_ = 0;
+    else if (!by_cpu && cpu_ok_.exchange(0) == 1)
+      LOG_WRN("inferzero: a prompt's experts read ahead: the driver went back to the copy engine, used from here on "
+              "(ARC_XPF_CPU=%d)\n", cpu_writers());
   }
   // records [b0, b1) of a round, shared out over the threads; an error of any is thrown here, after all have ended
   void cpu_write_round(const std::vector<std::pair<int, char*>>& todo, const std::vector<ExpertStore::Req>& reqs,
@@ -1890,6 +1902,8 @@ struct XCache {
       zrt::cur = dev;
       zrt::tp_guarded = guarded;
       const auto t0 = std::chrono::steady_clock::now();
+      const uint64_t ssd0 = st.bytes_read;
+      pf_bytes_ = 0;
       std::vector<ExpertStore::Req> reqs;
       try {
       // rounds of S / 2 records through the two parts of the half, alternately: a round is read while the copy
@@ -1919,6 +1933,7 @@ struct XCache {
       }
       ZE_CHECK(zeCommandListAppendBarrier(cc, ev, 0, nullptr));  // (signalled once every copy above is done)
       zrt::list_wait(cc);
+      if (st.bytes_read == ssd0) pf_bytes_ = todo.size() * rec;
       } catch (const std::exception& e) {  // (the main list must not wait for the event forever; join() throws)
         pf_failed(e);
         try { zrt::list_wait(cc); } catch (const std::exception&) {}  // (a GPU that hangs: its copies may still run)
