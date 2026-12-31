@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, a prompt's experts written into the card by the CPU, an A770: prompts +30 to +57 %** (`ARC_XPF_CPU=1`,
+  opt-in). Beside a copy on the card's copy engine nearly every kernel takes 4 to 13 times as long; written by a CPU
+  thread through the card's memory window, the same experts leave the kernels at full speed, though the copies are slower
+  (4.7 against 5.2 GB/s). Qwen4 UD-IQ4_XS, an A770 16 GB in a PCIe 4.0 x4 slot, Linux, real code as text, off / on / on /
+  off / off / on, one first prompt after the load and two more a run, the lowest and highest of all:
+
+  | Mode, prompt | Off, tok/s | On, tok/s | | First prompt, off | First prompt, on |
+  |---|---|---|---|---|---|
+  | balanced, 4,096 | 1,385-1,387 | 2,171-2,175 | +57 % | 1,194-1,232 | 1,174-1,223 |
+  | balanced, 15,000 | 1,611-1,612 | 2,087-2,088 | +30 % | 1,549-1,550 | 1,736-1,742 |
+  | fast, 4,096 | 1,835-1,837 | 2,869-2,888 | +57 % | 1,428-1,458 | 1,442-1,457 |
+  | fast, 15,000 | 2,218-2,221 | 3,050-3,055 | +38 % | 2,107-2,117 | 2,436-2,443 |
+
+  The logits of a 15,000-token prompt (four chunks, 3,724 experts written by the CPU and 3,793 by the copy engine) are
+  equal bit for bit, twice. With every expert written by the CPU, those from the SSD too, the first prompt was slower
+  (balanced, 4,096: 1,179-1,235 -> 985-1,026): it read and wrote in turn, so they stay on the copy engine. Two threads
+  gave the same as one in balanced. Closed: starting the copy engine's copies 8, 16, 24 or 32 ms later (the prompt's
+  2,270 ms became 2,255, 2,271, 2,248 and 2,455). Not timed: an x16 slot, other cards, Windows.
+
 - **2026-12-31, decoded experts kept in RAM on an Arc 140T: prompts +12 %** (`ARC_MOE_W8_CACHE_GB=24`, opt-in; a
   measurement, no change). pengsolaris (#127), 64 GB of RAM, Linux, release 2026.12.30.01, Qwen4 UD-IQ4_XS in fast mode,
   a real text of 4,096 tokens, off / on / on / off with `ARC_GEMM_TM=16` in every run, passes 1 and 2:

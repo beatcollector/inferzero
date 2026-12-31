@@ -1418,6 +1418,19 @@
              (unsigned long long)x.p_hits, (unsigned long long)x.p_reads, (unsigned long long)x.pf_reads,
              x.st.bytes_read / 1e9, x.read_ms, rate);
     std::string r = b;
+    if (const auto& d = x.deep_; d.layers) {  // (read ahead from RAM: the link's rate, and whether a layer waited)
+      char m[224];
+      snprintf(m, sizeof m, " | read ahead from RAM: %llu layers, %.2f GB at %.2f GB/s, %.1f ms a layer, %llu late by "
+               "%.1f ms", (unsigned long long)d.layers, d.bytes / 1e9, d.bytes / 1e6 / std::max(1e-3, d.ms),
+               d.ms / d.layers, (unsigned long long)d.late, d.late ? d.late_ms / d.late : 0.0);
+      r += m;
+    }
+    if (const auto& d = x.deep_; d.by_cpu) {  // (ARC_XPF_CPU: who wrote the records read ahead)
+      char m[128];
+      snprintf(m, sizeof m, " | read ahead: %llu records written by the CPU, %llu by the copy engine",
+               (unsigned long long)d.by_cpu, (unsigned long long)d.by_engine);
+      r += m;
+    }
     if (x.st.plain.on()) {
       const PlainTier& p = x.st.plain;
       char m[224];
