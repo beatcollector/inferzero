@@ -1,8 +1,10 @@
 // The barrier after expert copies against the command buffer's room (zero/fence_ranges.h). SLOTS slots of 1.97 MB lie
 // in chunks of up to 1 GiB, as in the expert cache of a NemoChonk layer.
-//   bin/test_fence_room old [SLOTS]   one barrier with a range a slot, as until 2026-12-31, over and over: on an
-//                                     Alchemist the runtime aborts the process at the buffer's end; the count of each
-//                                     barrier is printed before it, and the one the arithmetic expects
+//   bin/test_fence_room old [SLOTS]   one barrier with a range a slot, as until 2026-12-31, over and over, 0 to
+//                                     299 plain barriers before each: on an Alchemist the runtime aborts the process
+//                                     at the buffer's end. Each count is printed before its barrier. (Without the
+//                                     plain ones every buffer takes the same whole number and ends well: no abort in
+//                                     2,000 on an A770)
 //   bin/test_fence_room new [SLOTS]   the engine's form, 12,000 layers, 0 to 299 plain barriers before each so that
 //                                     the buffer's end is met at every fill; then ALL OK
 //   bin/test_fence_room time [SLOTS]  us a layer, host and until the GPU is done: a range a slot, in calls of 16, and
@@ -58,6 +60,7 @@ int main(int argc, char** argv) {
     printf("%d slots, %zu entries, %zu bytes a barrier: a buffer of 1048576 holds %zu\n", n, e, b, 1048576 / b);
     for (int i = 1; i <= 2000; ++i) {
       printf("barrier %d\n", i), fflush(stdout);
+      for (int k = 0; k < i * 37 % 300; ++k) ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 0, nullptr));
       a_slot(zrt::imm(), slots.size());
     }
     zrt::sync();
