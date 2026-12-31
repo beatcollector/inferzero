@@ -1461,6 +1461,9 @@
     if ((lb > 0 || le < hp.n_layer) && (hp.ds41 || (hp.moe && !hp.moe_std && !hp.inkling) || lb >= le))
       throw std::runtime_error("--split layer: every model but DeepSeek-V4.1 (and GSQ MoE files), and a range of "
                                "layers that is not empty");
+    if (opt.first_layers > 0 && (hp.ds41 || hp.inkling || opt.first_layers >= hp.n_layer))
+      throw std::runtime_error("--first-layers: fewer than the model's " + std::to_string(hp.n_layer) +
+                               " layers, and not DeepSeek-V4.1 or Inkling 2");
     if (pp_last()) load_head();
     if (hp.hc && has_ple()) load_ple_table();
     if (hp.ds41) return load_weights_ds41();

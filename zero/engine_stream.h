@@ -41,7 +41,7 @@
   //  pool for the 16 1.15 MB layers (2.38 GiB padding over all experts), and at 2.08 GiB a 256-slot pool of its own)
   std::vector<char> expert_keep() const {
     std::vector<char> keep;
-    if (opt.pp_size > 1) {
+    if (opt.pp_size > 1 || opt.first_layers > 0) {
       const int lb = std::max(0, opt.pp_begin), le = opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer);
       keep.assign(hp.n_layer + 1, 0);
       for (int il = lb; il < le; ++il) keep[il] = 1;
@@ -792,7 +792,9 @@
     // (multi-GPU: one state per GPU of the split, for its experts)
     xc_->state_path = xc_->st.path.substr(0, xc_->st.path.size() - 8) +
                       (tp_moe() ? ".gpu" + std::to_string(opt.tp_rank) + "of" + std::to_string(opt.tp_size) : std::string()) +
-                      (opt.pp_size > 1 ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end) : std::string()) +
+                      (opt.pp_size > 1 || opt.first_layers > 0
+                           ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end)
+                           : std::string()) +
                       ".lru";
     xc_->state_fixed = opt.expert_list_fixed;
     fit_tier_to_complement(*xc_);
