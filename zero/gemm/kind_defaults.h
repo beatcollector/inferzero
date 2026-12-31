@@ -510,6 +510,10 @@ struct GpuDefaults {
   // KL-checked, not bit for bit): on a B580, a B60 and an A770 since 2026-12-24, a Pro B50 since 2026-12-25,
   // and every XeHPG card with DPAS since 2026-12-26
   bool precise_one = false;
+  // Flash Next's balanced and precise modes with Qwen4's forms (ARC_FN_QWEN4, engine_slots.h q4_forms: here hc_cnorm
+  // and precise_one's dense products; KL-checked, not bit for bit): on Alchemist with DPAS since 2026-12-31 (two A770s,
+  // IQ3_S, lact-lab, #308: precise +1.2 % over a 3,584-token prompt, balanced mixed). The other kinds not timed
+  bool fn_qwen4 = false;
   // ... the experts' part of it alone (ARC_MOE_ONE in the two-pass modes): where precise_one is on, and on Xe-LPG
   bool moe_one_precise = false;
   // ... a tile of 8 slots or fewer without the products of its empty second 8 rows (ARC_MOE_ONE_T8; bit for bit)
@@ -784,6 +788,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   // (8 lanes with DPAS, whatever the thread count: timed on an A770 and an A750, #321; the 140T / 130T by architecture)
   d.precise_one = one_x16 || (x8 && dpas);
   d.moe_one_precise = d.precise_one || k == Kind::XeLPG;
+  d.fn_qwen4 = k == Kind::XeHPG && dpas;
   // (2026-12-28, an A770, Qwen4 balanced pp4096: UD-IQ4_XS +0.8 %, UD-IQ2_XXS +1.4 %; the 140T / 130T by architecture)
   d.moe_one_t8 = x8 && dpas;
   // (2026-12-25, Qwen4 UD-IQ4_XS fast, a 4,096-token chunk's GPU time 2,351 -> 2,241 ms on an A770, the KL level)

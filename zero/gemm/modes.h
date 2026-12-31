@@ -107,4 +107,11 @@ inline const char* mode_states(ModeKind k, int mode) {
   return f.kv == KvForm::Int8Blocks ? "-kv8" : f.runs == 1 ? "-precise" : "";
 }
 
+// Whether Flash Next takes the forms that were Qwen4's alone (Engine::q4_forms). env: ARC_FN_QWEN4, -1 unset, 0 off, 1
+// on in every mode; kind: the GPU kind's default (GpuDefaults::fn_qwen4), for the two-pass modes only: in the fast mode
+// their H8 products cost half again the KL (docs/design-three-modes.md)
+inline bool fn_takes_qwen4(int env, bool kind, const ModeForm& f) { return env >= 0 ? env != 0 : kind && f.two_pass; }
+// (... and what their saved states' folder name ends in, after the mode's)
+constexpr const char* kFnQwen4States = "-q4";
+
 }  // namespace gemm

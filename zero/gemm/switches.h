@@ -181,9 +181,9 @@
   //  2's prompt (#121). The same sums and rounding as on 8 lanes, so the same KL)
   // ARC_H8_DENSE=2: also on an 8-lane GPU without XMX, the DPAS emulated (tests; with ARC_GEMM_XW_LANES=16 the 16-lane
   //  tile). Unset: the GPU kind's default for Inkling 2 and Qwen4 (KindEntry::h8_dense: the B-series since 2026-12-18,
-  //  its fast mode only, as above; not Flash Next, not measured), for Inkling 2 alone (GpuDefaults::h8_dense_ink:
-  //  Alchemist too since 2026-12-18), else off. Qwen3.6 35B-A3B where Qwen4's fast mode has it, by its
-  //  modes (zero/gemm/modes.h: fast and balanced, not precise), since 2026-12-26
+  //  its fast mode only, as above; Flash Next where it takes Qwen4's forms, q4_forms), for Inkling 2 alone
+  //  (GpuDefaults::h8_dense_ink: Alchemist too since 2026-12-18), else off. Qwen3.6 35B-A3B where Qwen4's fast
+  //  mode has it, by its modes (zero/gemm/modes.h: fast and balanced, not precise), since 2026-12-26
   bool h8p_ = false;
   static int h8p_set() {
     static const int e = getenv("ARC_H8_DENSE") ? atoi(getenv("ARC_H8_DENSE")) : -1;
@@ -804,8 +804,9 @@
     }();
     return n;
   }
-  // The default is for the models whose KL was checked with it: the Qwen3.5 / 3.6 / 3.8 family and Qwen4. Flash Next,
-  // and any DeltaNet model added later, keeps gdn_recur until its KL is run. Not where ARC_GDN_CHUNK asks for another
+  // The default is for the models whose KL was checked with it: the Qwen3.5 / 3.6 / 3.8 family and Qwen4. Flash Next
+  // (but with ARC_FN_QWEN4=1; the kind that has it by default has no gdn_ahead), and any DeltaNet model added later,
+  // keeps gdn_recur until its KL is run. Not where ARC_GDN_CHUNK asks for another
   int gdn_ahead() const {
     const int env = gdn_ahead_env();
     if (env >= 0) return env;

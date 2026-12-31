@@ -80,6 +80,25 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, Flash Next's balanced and precise modes with Qwen4's forms by default on Alchemist** (`ARC_FN_QWEN4`,
+  `GpuDefaults::fn_qwen4`; the user, after lact-lab's numbers in #308).
+  - What it turns on there: `ARC_HC_CNORM` (bit for bit) and the larger dense prompt products in H8 with the weights in
+    two int8 planes (`ARC_H8_DENSE=1` with `ARC_H8_W2=2`; other logits). Not `ARC_GDN_AHEAD` (off on Alchemist), not
+    the fast mode's `qfx` and one-plane H8, not a DFlash2 drafter's learned mix, which nobody has timed on Flash Next.
+  - Timed by lact-lab, 2x A770 split by layers, Windows, IQ3_S, main c1502c02, a prompt of 3,584 tokens, off / on / on /
+    off, the mean of runs 1 and 2: precise 97.50 -> 98.65 tok/s, faster in both pairs; balanced 97.73 -> 97.98, mixed
+    (+0.8 % and -0.4 % in the two pairs): the Windows memory budget of one card grew by 0.17 GiB during the series, and
+    its expert cache by 0.40.
+  - KL against f32 on 512 tokens of its own code, over the prompt / token by token: balanced 0.00049 / 0.00049 ->
+    0.00064 / 0.00062, precise 0.00036 / 0.00036 -> 0.00035 / 0.00036; the same top token without near-ties 100 ->
+    99.6 % and 100 -> 99.8 %. On prose: docs/design-three-modes.md.
+  - Memory: 0.14-0.17 GiB a card for the second planes, out of the expert cache; the memory plan counts them.
+  - Saved chats and system prompts of these runs lie in a folder of their own (`-q4`), so none made with the numbers of
+    before is gone on from.
+  - Checked on an A770 and a B580 with the made-up model (tools/make_tiny_flashnext.cpp): the default gives the bits of
+    `ARC_FN_QWEN4=1` in balanced and precise on the A770; fast there, and every mode on the B580, the bits of before.
+    A 512-token chunk on the A770 takes 204 launches for 183 and 741,844,608 activation bytes for 1,059,923,584, a token
+    the same 93; the profiled chunk 67.2 ms for 74.4 (tests/launch_budget.txt says which launches).
 - **2026-12-31, a prompt's experts written into the card by the CPU, an A770: prompts +30 to +57 %** (`ARC_XPF_CPU=1`,
   opt-in). Beside a copy on the card's copy engine nearly every kernel takes 4 to 13 times as long; written by a CPU
   thread through the card's memory window, the same experts leave the kernels at full speed, though the copies are slower

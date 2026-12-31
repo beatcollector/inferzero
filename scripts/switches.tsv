@@ -92,7 +92,7 @@ ARC_FN_HCBF16	a model's own path: Flash Next	yes	docs	registry row
 ARC_FN_KV16	a model's own path: Flash Next	yes	docs	stays hidden: test / log / profile
 ARC_FN_PRECISE	a model's own path: Flash Next	yes	sweep,kind,test	catalog + tuner
 ARC_FN_Q2	a model's own path: Flash Next	yes	docs	retire
-ARC_FN_QWEN4	a model's own path: Flash Next	yes	kind	opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes
+ARC_FN_QWEN4	a model's own path: Flash Next	yes	kind	the default on Alchemist in balanced and precise since 2026-12-31 (Flash Next with the settings held to Qwen4: there hc_cnorm and the dense products in two planes, KL-checked, #308; not the DFlash2 mix); opt-in elsewhere until timed
 ARC_FN_RT32	a model's own path: Flash Next	yes	docs	registry row
 ARC_GC_TRACE	logs, profiles and the KL tools	no	none	stays hidden: test / log / profile
 ARC_GDN_	DeltaNet	yes	sweep	catalog + tuner

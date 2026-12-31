@@ -50,7 +50,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Model | 2, the default | 0, fast | 1, precise (98 %) |
 |---|---|---|---|
 | Qwen4 | as today: int8 cache, the fastest inside the limits; today's mode 1 (f16 cache) is a slower candidate | as today | new: a stricter form, 98 % on both texts; first which part costs it |
-| Flash Next | int8 cache, since 2026-12-27 (prose and code inside the limits, section 4) | as today | as today: f16 cache |
+| Flash Next | int8 cache, since 2026-12-27 (prose and code inside the limits, section 4); on Alchemist with Qwen4's forms since 2026-12-31 | as today | as today: f16 cache; on Alchemist likewise |
 | Nanbeige | H8 wide with q and K rotated, on every GPU kind whose dense models have H8 | the same: without the rotation it is no faster | two passes, q and K rotated, no H8; a one-pass form in its place once a card reads 98 % with it on both texts |
 | Qwen3.6 35B | since 2026-12-26 its larger dense products in H8 (KL 0.0108 / 0.0099, 97.6 / 97.4 %, code / prose, an A770); its experts on one scale a column gained no speed there | the same: no faster form yet | today's form until two passes are measured: it reads 97.2 / 97.3 %, short of 98 % |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
@@ -190,9 +190,9 @@ The prompt speeds are 3,584 tokens on two A770s split by layers, tok/s, one pass
 | Form | Prompt | Token by token | Prompt speed | Mode |
 |---|---|---|---|---|
 | f16 cache (`ARC_FN_PRECISE=1`) | 0.0030, 100 % | 0.0029, 100 % | 93.0-93.2 | 1 |
-| ... with `ARC_FN_QWEN4=1` | 0.0028, 99.1 % | 0.0030, 99.6 % | 97.1-98.1 | 1's candidate |
+| ... with `ARC_FN_QWEN4=1` | 0.0028, 99.1 % | 0.0030, 99.6 % | 97.1-98.1 | 1 on Alchemist since 2026-12-31 |
 | int8 cache (`ARC_FN_PRECISE=2`) | 0.0049, 98.7 % | 0.0047, 99.1 % | 98.0-98.2 | 2, the default |
-| ... with `ARC_FN_QWEN4=1` | 0.0055, 98.7 % | 0.0059, 97.8 % | 101.5-101.8 | 2's candidate |
+| ... with `ARC_FN_QWEN4=1` | 0.0055, 98.7 % | 0.0059, 97.8 % | 101.5-101.8 | 2 on Alchemist since 2026-12-31 |
 | fast (`ARC_FN_PRECISE=0`) | 0.0089, 97.0 % | 0.0074, 97.8 % | 109.9-110.1 | 0 |
 | ... with `ARC_FN_QWEN4=1` | 0.0133, 96.5 % | 0.0104, 97.0 % | 112.4-113.3 | off: about 2 % faster for half again the KL |
 | ... with `ARC_FN_QWEN4=1 ARC_H8_DENSE=0` | 0.0089, 97.0 % | 0.0074, 97.8 % | 110.1-110.9 | 0's candidate |
@@ -205,9 +205,16 @@ near-ties, 501 of the 512:
 |---|---|---|
 | f16 cache (`ARC_FN_PRECISE=1`) | 0.00036 (0.0209), 100 % | 0.00036 (0.0199), 100 % |
 | int8 cache (`ARC_FN_PRECISE=2`) | 0.00049 (0.0109), 100 % | 0.00049 (0.0105), 100 % |
+| f16 cache with `ARC_FN_QWEN4=1` (main c1502c02) | 0.00035 (0.0314), 99.8 % | 0.00036 (0.0315), 99.8 % |
+| int8 cache with `ARC_FN_QWEN4=1` (main c1502c02) | 0.00064 (0.0263), 99.6 % | 0.00062 (0.0134), 99.6 % |
 
-So `ARC_H8_DENSE` stays off for Flash Next: with it the worst position of the prompt reads 0.287 instead of 0.062, and
-without it every number is the plain fast mode's again.
+With `ARC_FN_QWEN4=1`, main c1502c02, two A770s split by layers, 3,584 tokens, off / on / on / off, the mean of the
+second and third reading (the first table's speeds are of another build): precise 97.50 -> 98.65 tok/s, faster in both
+pairs; balanced 97.73 -> 97.98, mixed, as the Windows memory budget moved during the series. The user, 2026-12-31: the
+default in both modes, on Alchemist, the only kind timed.
+
+So `ARC_H8_DENSE` stays off in Flash Next's fast mode: with it the worst position of the prompt reads 0.287 instead of
+0.062, and without it every number is the plain fast mode's again.
 
 Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.0405, 92.2 %; mode 0's candidate.
 

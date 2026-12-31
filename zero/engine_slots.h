@@ -52,25 +52,34 @@
     }();
     return m;
   }
-  // ARC_FN_QWEN4=1 (opt-in, 2026-12-24, the user: "Implement Qwen4 changes to QFN"): Flash Next takes what was held
+  // ARC_FN_QWEN4=1 (2026-12-24, the user: "Implement Qwen4 changes to QFN"): Flash Next takes what was held
   // to Qwen4 until its KL is measured, the GPU kind's defaults (the int8 K/V cache is the default without it since
   // 2026-12-27): hc_cnorm (bit for bit); with other logits gdn_ahead in every mode, h8_dense and qfx in the fast
   // mode, precise_one's dense products in two planes (h8p_precise, ARC_H8_W2=2) in the precise ones; and a DFlash2
-  // drafter's learned mix of the streams (dfl_mixed). Each one's own switch still wins. Not ARC_MOE_ONE, which does
+  // drafter's learned mix of the streams (dfl_mixed). =0: none of it. Unset: on in balanced and precise where the
+  // kind has it (GpuDefaults::fn_qwen4: Alchemist, which makes it hc_cnorm and the two planes), without the drafter's
+  // mix, which nobody has timed on Flash Next. Each one's own switch still wins. Not ARC_MOE_ONE, which does
   // not take experts padded to 768 rows, nor the 4,096-token chunks of small cards (its larger experts need the
   // cache), nor the image encoder's XMX forms (Flash Next magnifies the encoder's rounding)
-  static bool fn_qwen4_env() {
-    static const bool on = getenv("ARC_FN_QWEN4") && atoi(getenv("ARC_FN_QWEN4")) != 0;
-    return on;
+  static int fn_qwen4_env() {  // (-1 unset)
+    static const int v = getenv("ARC_FN_QWEN4") ? (atoi(getenv("ARC_FN_QWEN4")) != 0 ? 1 : 0) : -1;
+    return v;
   }
-  bool q4_forms() const { return hp.qwen4 || (hp.hc && fn_qwen4_env()); }
+  bool fn_q4_forms() const {  // (Flash Next with them)
+    return hp.hc && !hp.qwen4 && gemm::fn_takes_qwen4(fn_qwen4_env(), gemm_defaults().fn_qwen4, mode_form());
+  }
+  bool q4_forms() const { return hp.qwen4 || fn_q4_forms(); }
   // (precise mode with the int8 K/V cache, Qwen4 and Flash Next: ARC_FN_PRECISE=2, Qwen4's default since 2026-12-22,
   //  Flash Next's since 2026-12-27; not with ARC_FN_KV16, and kv8_precise_on not with
   //  --attn-f32 either)
   bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
   // the server's saved states: this mode's folder suffix, and the build their numbers come from (src/state_key.h)
-  const char* state_mode() const { return gemm::mode_states(mode_kind(), mode_form().runs); }
+  // (Flash Next with Qwen4's forms computes other numbers: a folder of its own, so that no state of the runs without
+  //  them is gone on from. The build's key does not change with a default in the C++ code)
+  std::string state_mode() const {
+    return std::string(gemm::mode_states(mode_kind(), mode_form().runs)) + (fn_q4_forms() ? gemm::kFnQwen4States : "");
+  }
   std::string state_build() const { return ahead_stamp(); }
   // the kernel files are not the ones this program was built with (the load's warning, note_kernel_dir)
   bool kernels_foreign() const { return !kernels_warning(kernels_built(), kernels_sum_, "").empty(); }

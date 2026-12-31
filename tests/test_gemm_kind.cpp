@@ -94,6 +94,10 @@ int main() {
           only([](const D& g) { return g.stream_row_wg; }, like_b) &&
           only([](const D& g) { return g.qsa_par_from == 32768; }, like_b) &&
           only([](const D& g) { return g.moe_gemm_q8 == 1; }, like_b));
+  def("Flash Next's precise and balanced modes with Qwen4's forms: Alchemist with DPAS alone (2026-12-31)",
+      only([](const D& g) { return g.fn_qwen4; }, [](K k) { return k == K::XeHPG; }) &&
+          !gemm::defaults_for(K::XeHPG, false, 4096, false).fn_qwen4 &&
+          !gemm::defaults_for(K::XeHPG, false, 0, true).fn_qwen4);
   const auto both = [&](K k) { return like_a770(k) || like_b(k); };
   def("the forms both cards have on the three iGPU kinds with XMX too (2026-12-26)",
       only([](const D& g) { return g.rope_tab; }, both) && only([](const D& g) { return g.mt_stack; }, both) &&
