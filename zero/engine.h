@@ -275,6 +275,9 @@ struct EngineOptions {
   // a layer split (zero/mgpu/engine_pp.h, --split layer): this engine is a stage holding the layers [pp_begin, pp_end)
   // only; the first stage embeds, the last has the norm, the head and the MTP block; -1: every layer (no split)
   int pp_begin = 0, pp_end = -1;
+  // runz --first-layers N (2026-12-31, tests of speed): the model's first N layers alone, then its norm and head, on
+  // one GPU. pp_end = N with it; the text means nothing, but those layers see what they see in the whole model
+  int first_layers = 0;
   int pp_size = 1;  // (the split's stage count: under ARC_TP_SIM a stage's memory checks take GPU 0's divided by it)
   // weights in host memory (iGPU: the same DRAM, read at ~91 % of device memory's speed, not counted in the GPU share),
   // GiB: < 0 automatic (a dense model whose weights fill more than 85 % of the share), 0 none
@@ -1283,7 +1286,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   int pp_lo() const { return std::max(0, opt.pp_begin); }
   int pp_hi() const { return opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer); }
   bool pp_first() const { return opt.pp_begin <= 0; }
-  bool pp_last() const { return opt.pp_end < 0 || opt.pp_end >= hp.n_layer; }
+  bool pp_last() const { return opt.pp_end < 0 || opt.pp_end >= hp.n_layer || opt.first_layers > 0; }
   int ple_local() const { return hp.ple_layer >= pp_lo() && hp.ple_layer < pp_hi() ? hp.ple_layer - pp_lo() : -1; }
   bool has_ple() const { return ple_local() >= 0; }
   int stage_qsa_count() const {

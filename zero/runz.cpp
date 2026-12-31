@@ -1574,6 +1574,9 @@ static int run_main(int argc, char** argv) {
             "engine:\n"
             "  --ctx N               context (default: what the prompt needs)     --chunk N   prompt tokens per step\n"
             "  --feed-step N         feed the prompt in calls of N tokens (tests resuming mid-prompt)\n"
+            "  --first-layers N      a speed test, not a use: the model's first N layers alone, then its norm and\n"
+            "                        head (a MoE model whose experts then all fit the GPU). The text means nothing.\n"
+            "                        With --bench-pp the text goes on in place of the generated tokens\n"
             "  --budget GB           keep decoded weights resident when the model and them fit in GB. Default: as the\n"
             "                        server, resident when they fit the GPU with the context (system RAM on an iGPU: the\n"
             "                        start line says how much), else within 9 GB; Alchemist cards (A770, A750, A580)\n"
@@ -1725,6 +1728,10 @@ static int run_main(int argc, char** argv) {
     else if (a == "--dump-ids") dump_ids = next();  // write the prompt's token ids (comma separated) and exit
     else if (a == "--must-fit") must_fit = true;  // exit (code 6) when the model and context exceed the GPU share
     else if (a == "--feed-step") feed_step = atoi(next());
+    else if (a == "--first-layers") {
+      eo.first_layers = eo.pp_end = atoi(next());
+      if (eo.first_layers < 1) { zlog::eprintf("--first-layers: a number from 1\n"); return 1; }
+    }
     else if (a == "--n") n_gen = atoi(next());
     else if (a == "--chunk") chunk = atoi(next());
     else if (a == "--ctx") ctx = atoi(next());
@@ -1798,6 +1805,10 @@ static int run_main(int argc, char** argv) {
   //  checked, 2026-12-24)
   {
     const bool layers = gpus > 1 && split_mode == "layer";
+    if (eo.first_layers > 0 && (gpus > 1 || eo.mtp || eo.copy_draft)) {
+      zlog::eprintf("--first-layers runs on one GPU, without a drafter\n");
+      return 1;
+    }
     if (gpus > 1) {
       const std::pair<bool, const char*> one[] = {
           {!ppl_file.empty(), "--perplexity"}, {ckpt_check, "--ckpt-check"}, {sample_check, "--sample-check"},
@@ -1865,12 +1876,21 @@ static int run_main(int argc, char** argv) {
     toks = Vocab(g).encode(text_prompt);
     bos_first();
   }
+  std::vector<int> fed;  // (--first-layers: the tokens of --bench-pp's steps)
   // (before anything loads. A file that is missing or empty too: not the made-up ids in its place)
   if (bench_pp > 0 && (prompt_given || !toks.empty())) {
     if ((int)toks.size() < bench_pp) {
       zlog::eprintf("--bench-pp %d: the text has only %zu tokens; give a longer one or a smaller N\n", bench_pp,
                     toks.size());
       return 1;
+    }
+    if (eo.first_layers > 0) {  // (the text's own next tokens for the steps: a wrong one changes the experts used)
+      const size_t want = (size_t)n_gen * (prof_gen ? 2 : 1);
+      fed.assign(toks.begin() + bench_pp, toks.begin() + std::min(toks.size(), bench_pp + want));
+      if (fed.size() < want) {
+        zlog::eprintf("--first-layers: the text has only %zu tokens after the prompt, %zu wanted\n", fed.size(), want);
+        return 1;
+      }
     }
     toks.resize(bench_pp);
   }
@@ -2060,6 +2080,8 @@ static int run_main(int argc, char** argv) {
     }
   }
   Engine eng(model, eo);
+  if (eo.first_layers > 0)
+    printf("TEST, not a speed of this model: --first-layers, %d of its %d layers\n", eo.first_layers, eng.hp.n_layer);
   if (const double w8b = eng.w8_resident_bytes(); w8b > 0)
     zlog::eprintf("inferzero: W8 resident for faster prompts: %.2f GiB of %s hold the decoded weights (a speed choice, not "
                   "a leak; --budget 0 decodes them just in time)\n",
@@ -2953,7 +2975,9 @@ static int run_main(int argc, char** argv) {
     //  ARC_LOGITS_FULL=1: the row read, as before)
     std::vector<Engine::CompactRow> amax;
     std::vector<float> amax_row;
+    size_t fed_at = 0;
     auto gen_step = [&](int t) {
+      if (fed_at < fed.size()) t = fed[fed_at++];
       if (!eng.compact_ok()) {
         const auto& lg = eng.forward(&t, 1);
         return (int)logit_scan::first_max(lg.data(), lg.size());

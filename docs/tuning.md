@@ -1324,6 +1324,16 @@ over 512 MiB is not replayed (said so); a replay that does not finish within `AR
 naming the form: report it, do not run it again. One GPU only. The laptop's 125H, Qwen4 fast: 63 kinds a chunk, the
 fastest same-bits forms -6.4 % of a 4K chunk; Inkling 2 -1.5 %.
 
+### A model too large for the card: `runz --first-layers N` (2026-12-31)
+
+- It loads the real file's first N layers, then the final norm and the head: the same weights, kernels and routing in
+  those layers, and with few enough of them every expert on the GPU, so no copy hides a kernel's time.
+- With `--bench-pp` the steps take the text's own next tokens. The model's own answer means nothing here, and it would
+  change which experts are used. Give a text longer than the prompt by `--n` tokens (twice that with `--prof-gen`).
+- N: the expert slots the full model prints, divided by the experts a layer has. Check for 0 misses in the output.
+- Never a speed to publish, and a form that wins here is timed on the whole model too, where a miss changes which
+  kernels run. One GPU, no drafter, not DeepSeek-V4.1 or Inkling 2. `serverz` does not have it.
+
 ## 18. Switches for tests, debugging and tuning (not user options)
 
 These are read by the engine but are not in the options catalog (`scripts/options.tsv`, [options.md](options.md)).
