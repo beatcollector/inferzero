@@ -107,6 +107,7 @@ class PpEngine {
       GgufFile g(path);
       const std::string a = g.get_str("general.architecture");
       NL = (int)g.get_int(a + ".block_count", 0) - (int)g.get_int(a + ".nextn_predict_layers", 0);  // (not the MTP layer)
+      if (a == "nanbeige") NL *= std::max(1, (int)g.get_int(a + ".num_loops", 1));  // (Hparams::loop_layers)
       l = loop_of(g);
     }
     std::vector<int> c = cut_layers(NL, n, shares.empty() ? auto_shares(n) : shares);
@@ -488,6 +489,17 @@ class PpEngine {
         LOG_INF("inferzero: ARC_PP_PIPE=1 left out (%s)\n", why);
       }
     }
+    if (!o.dry && !sim() && Engine::Lend::on()) {
+      std::vector<Engine*> es;
+      std::vector<int> gpu;
+      for (int r = 0; r < stages(); ++r) es.push_back(stages_[r].get()), gpu.push_back(gpu_of(r, stages()));
+      try {
+        lend_ = std::make_unique<Engine::Lend>(es, gpu);
+        for (Engine* e : es) e->lend_ = lend_.get();
+      } catch (const std::exception& e) {
+        zlog::eprintf("inferzero: ARC_HYBRID=1 left out: %s\n", e.what());
+      }
+    }
     mtp_on_ = stages_.back()->mtp_placed();
     if (!o.dry && o.mtp) {
       zlog::eprintf("inferzero: MTP drafting on the split: %s\n",
@@ -503,6 +515,14 @@ class PpEngine {
   }
   ~PpEngine() {  // (the workers joined before the stages are freed; each stage freed on its own GPU)
     pipe_join();
+    if (lend_ && !lend_->join()) {  // (a thread stuck in its GPU's driver still uses them)
+      (void)lend_.release();
+      for (auto& s : stages_) (void)s.release();
+      return;
+    }
+    for (auto& s : stages_)
+      if (s) s->lend_ = nullptr;
+    lend_.reset();
     zrt::Dev* const saved = zrt::cur;
     for (int r = stages() - 1; r >= 0; --r) {
       zrt::cur = zrt::devs[gpu_of(r, stages())];
@@ -764,6 +784,11 @@ class PpEngine {
   const std::vector<float>* forward_pipelined(const int* tokens, int n, bool served) {
     const int step_planned = std::exchange(pipe_call_step_, 0);
     if (served && broken_) throw std::runtime_error("a GPU's stage failed earlier: restart (or load the model again)");
+    struct NoLend {  // (the stages all run: no GPU is free to help another)
+      Engine::Lend* h;
+      explicit NoLend(Engine::Lend* x) : h(x) { if (h) h->prompt = true; }
+      ~NoLend() { if (h) h->prompt = false; }
+    } no_lend(lend_.get());
     const int S = stages();
     Engine& last = *stages_.back();
     const int pos0 = last.pos;
@@ -893,6 +918,7 @@ class PpEngine {
   std::vector<std::unique_ptr<Engine>> stages_;
   std::vector<Seg> sched_;  // (a call's segments in order: one a stage, but Inkling 2's)
   std::vector<std::vector<float>> rows_;  // (segment k's output rows, segment k + 1's input)
+  std::unique_ptr<Engine::Lend> lend_;  // (ARC_HYBRID=1, zero/mgpu/engine_lend.h)
   std::vector<PipeCut> pipe_cuts_;  // (stages() - 1 of them; all below but the rows under pipe_mu_)
   std::vector<std::thread> pipe_threads_;
   std::mutex pipe_mu_;
@@ -1042,6 +1068,9 @@ inline size_t pp_pipe_seg_for(const Engine& last) {
   const size_t step = (size_t)std::max(1, last.pp_front_->pipe_plan_step());
   // (several slots: a request that arrives waits for the call's end; partial expert cache uses large segments, so
   //  two pieces keep overlap without multi-minute waits, #319)
-  if (last.opt.slots > 1) return (last.pp_front_->pipe_partial_cache() ? 2 : 8) * step;
+  // (ARC_PP_PIPE_SEG=n: calls of n pieces, 8 unset, where every expert is cached; more keep the GPUs busier between
+  //  two calls, and a request that arrives meanwhile waits longer)
+  static const int seg = getenv("ARC_PP_PIPE_SEG") ? std::clamp(atoi(getenv("ARC_PP_PIPE_SEG")), 2, 64) : 8;
+  if (last.opt.slots > 1) return (size_t)(last.pp_front_->pipe_partial_cache() ? 2 : seg) * step;
   return std::max<size_t>(4 * step, ((size_t)std::max(0, last.ctx) + step - 1) / step * step);
 }

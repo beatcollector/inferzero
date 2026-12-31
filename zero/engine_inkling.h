@@ -314,6 +314,7 @@
       cl_mem m = clCreateSubBuffer(L.stk.w.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
       CL_CHECK(err);
       mems_.push_back(m);
+      host_view_note(m, L.stk.w.raw, row0);  // (a stack in host memory: the CPU's rows of it; stk3's one token too)
       return m;
     };
     for (int i = 0; i < 5; ++i) {

@@ -352,6 +352,23 @@ inline int encoder_xmx_mode(int env, int forced, bool kind, bool enc, bool xmx) 
   return (forced > 0 || (env < 0 ? kind && enc : env != 0)) && xmx ? 1 : 0;
 }
 
+// One token's GEMV: the rows a sub-group for a matrix of N rows on a GPU of t hardware threads, given the choice by
+// type or height (rows). Where that choice fills every round of the threads, or N is not in (t, 4t], it stays; else the
+// fewest rows with which all sub-groups run at once (ARC_GEMV_ROUND, strategies/gemv.h gemv_round_rows)
+inline int one_round_rows(int N, int rows, int t) {
+  if (t <= 0 || rows <= 0 || N <= t || N > 4 * t || (N + rows - 1) / rows % t == 0) return rows;
+  return (N + t - 1) / t;
+}
+// The same for a weight of the model: mode 0 the choice as it is, 1 the rule, 2 the output head (N > 65,536: many
+// rounds, so not the rule's) at 4 rows too. Never Q8_0, the head included: its rows are the longest a weight has, and
+// more of them a sub-group cost more than the part-filled round. On a B580: the 9B's ssm_out (4,096 rows) +9 % at 4
+// rows, the 35B's and Qwen4's Q8_0 matrices of 2,048 rows +5 to +7 % at 2, Spark-X2.6's Q8_0 head level
+inline int round_rule_rows(int mode, bool q8_0, bool head, int N, int rows, int t) {
+  if (mode <= 0 || q8_0) return rows;
+  if (head) return mode >= 2 && N > 65536 ? 4 : rows;
+  return one_round_rows(N, rows, t);
+}
+
 // One GPU's defaults: its kind's entry with the facts that vary inside a kind
 struct GpuDefaults {
   bool gemv_rules = false;  // the 16-lane cards' GEMV rules (discrete, 16 lanes, DPAS offered)
@@ -383,6 +400,8 @@ struct GpuDefaults {
   bool gv_sgnpop = false;   // the codebook types' sign table computed, not read, as ARC_GV_SGNPOP=1
   bool xw_gu48 = false;     // the FFN's gate / up big tile at 4 x 8 sub-groups, as ARC_GEMM_XW_SLM_WG_GU=4,8
   int kv8r = 0;             // Qwen4's balanced mode: the int8 cache's rows rotated, one scale a row, as ARC_KV_V8R
+  int gemv_round = 0;       // one token's rows a sub-group: one round of the threads a matrix (ARC_GEMV_ROUND)
+  bool gemv_q6_first = false;  // one token's Q6_K: every row's reads before the first is used (ARC_GEMV_Q6_FIRST)
   int gemv_mt_rows = 0;     // 2-8 rows: gemv_mt's (not gemv_mt_v's) rows a sub-group at least (0: by the rule)
   // the MTP drafts' output head rows, the most common tokens (ARC_MTP_VOCAB's default; 0: the full head; the text
   // is the same either way, drafts only): 65536 on the B-series since 2026-12-19 (a B70, #122, Qwen4 UD-Q4_K_XL fast
@@ -654,6 +673,11 @@ struct GpuDefaults {
   bool moe_lean_dn2d = false;
   // a 2-8 row pass's stacked matrices in one gemv_mt launch (-DMT_SPLIT, ARC_MT_STACK; set in defaults_for)
   bool mt_stack = false;
+  // the experts' activation scales transposed first (asc_transpose) in passes of 2-8 rows too, not only in prompt
+  // chunks (ARC_MOE_ASCT=0 / 1: every pass; set in defaults_for)
+  bool moe_asct_small = true;
+  // separate DeltaNet q / k / v / gate tensors of one quantized type stacked into L.qz (ARC_STREAMS_QZ; set below)
+  bool streams_qz = false;
   // NemoChonk's stream_read of a 1-8 token pass in one work-group a row (ARC_STREAM_WIDE=0 / 1; set in defaults_for)
   bool stream_row_wg = false;
   // qsa_select over many work-groups in a 1-8 token pass that sees at least this many blocks (0: never; ARC_QSA_PAR;
@@ -960,6 +984,13 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  0.440 -> 0.268 / 0.275. The iGPUs with XMX by architecture)
   d.gv_regs = k == Kind::XeLPG || x8 || x16;
   d.gv_regs_nl = x16 ? 2 : 4;
+  // (2026-12-31, bit for bit, a B580: Nanbeige4.3 Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4;
+  //  docs/before-after.md. A Pro B70 (#122): 68.4 -> 73.2, 83.0 -> 83.5. The other B-series cards, Lunar and Panther
+  //  Lake by architecture. Alchemist, and the 140T with it, wait for an A770's run)
+  d.gemv_round = (k == Kind::Xe2HPG ? threads > 0 : x16) ? 2 : 0;
+  // (2026-12-31, bit for bit, a B580: Nanbeige4.3 Q6_K 50.6 -> 58.0 tok/s, Qwen3.5 9B 60.2 -> 63.7. The other B-series
+  //  cards, Lunar and Panther Lake by architecture: 64-byte registers. On the 32-byte ones the form spills)
+  d.gemv_q6_first = x16;
   d.h8_rows = !d.norm_one;
   // (2026-12-23, #284's approach on 16 lanes, bit for bit: a B580's Qwen4 pp4096, UD-IQ2_XXS / UD-IQ4_XS: hc_upmix fast
   //  127.7 -> 70.5 / 114.3 -> 67.0 ms, precise 101.7 -> 70.1 / 97.2 -> 67.8 ms. The B-series; Lunar Lake
@@ -974,8 +1005,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   // (Qwen4's one-token mixers in their faster forms since 2026-12-25. The B-series, generation: a B70 +2.0-2.7 %
   //  (#299), a B60 +2.5-3.5 % and a B50 +0.6-1.8 % (#302), a B580 +1.8-2.2 % on Windows (#302) and Linux. Alchemist
   //  with hc_up1's form alone: an A770 +0.2-0.9 %; hc_down1's spills there, -2.1 to -2.9 % (#125). The prompt's mixer
-  //  norm in one loop: a B60 +1.2 %, a B580 +0.4-0.9 %, a B50 +0.4 % (#302); a B70 (2,048 threads) is not measured)
-  if (x16 && dpas) d.hc_dec = 3, d.hc_cnorm_ilp = threads <= 1280;
+  //  norm in one loop: a B60 +1.2 %, a B580 +0.4-0.9 %, a B50 +0.4 % (#302), a B70 +0.2-0.5 % (#122))
+  if (x16 && dpas) d.hc_dec = 3, d.hc_cnorm_ilp = true;
   if (x8) d.hc_dec = 2;
   // (the W8 decode with its header first and none for experts without tokens, since 2026-12-25, bit for bit. 4K
   //  prompts: an A770 Qwen4 fast +1.2-2.1 % and Tiel-Coder +3.4 % (#125), a B70 +2.6-4.4 % (#304), a B580 +1.5 %
@@ -1042,6 +1073,14 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  Pro B70s with Qwen4 --mtp, 256 tokens, off / on / on / off: 172.6 / 177.6 / 177.7 / 173.8 tok/s (Chief-Parrott)
   //  and 167.0 / 168.9 / 169.3 / 167.8 (WitcherWanderer), the same text and drafts, #122)
   d.mt_stack = x8 || x16;
+  // (2026-12-30, bit for bit: no asc_transpose launch in passes of 2-8 rows; prompt chunks keep it. A Pro B60,
+  //  NemoChonk UD-IQ2_XXS, 2-8 chats, on / off / off / on: moe_gateup -0.7 to -1.5 %, #357. The iGPUs with 16-lane
+  //  XMX by architecture; the other kinds not measured)
+  d.moe_asct_small = !x16;
+  // (2026-12-30, bit for bit, no memory: NemoChonk UD-Q4_K_XL, all four Q8_0, four Pro B50s and a B60, layer split, off
+  //  / on / on / off: 25.61 / 26.84 / 26.89 / 25.99 tok/s, #356. The iGPUs with 16-lane XMX by architecture; the other
+  //  kinds not measured)
+  d.streams_qz = x16;
   // (2026-12-27, not bit for bit, the sum's order is a prompt row's: NemoChonk on four B50s and a B60, layer split, a
   //  plain token 35.0-35.3 -> 33.5 ms on prose, 35.7-35.9 -> 34.0-34.3 on code; KL to f32 at most 0.0025 on three
   //  texts, before 0.0024. The iGPUs with 16-lane XMX by architecture; the other kinds until measured)

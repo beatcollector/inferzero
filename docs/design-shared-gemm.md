@@ -159,7 +159,7 @@ Each strategy says:
 | `gemv_mt` | `gemv_mt`, `gemv_mt_v` | T 2-8 |
 | `tile_dp4a` | gemm.cl `gemm` (+ `-DMOE_TILES`) | prompts without XMX (the 125H); also the reference |
 | `tile_xmx16` | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | Xe2 prompts |
-| `tile_xmx8` | gemm_x8.cl | 140T, Alchemist |
+| `tile_xmx8` | gemm_x8.cl; gemm_w8x.cl (wide, `ARC_GEMM_W8X`) | 140T, Alchemist |
 | `wide_h8r` | gemm_xw.cl / gemm_xw8.cl, with H8R weights | discrete prompt GEMMs |
 | `wide_blk` | none yet (below) | XMX prompt GEMMs on the file's own weights: experts, and models H8 doesn't fit |
 | `tile_f16` | gemm_x16.cl (not exact) | opt-in |
@@ -301,7 +301,9 @@ It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in 
   describes a layer (`FloatAttnLayer`: heads, the cache's rows, window, RoPE, how V is made, q's scale, whether it
   writes K / V) and calls `float_attention` between its products. `gemm::plan_float_attn`
   (`zero/gemm/float_attn.h`, a plain header) picks the form, build options and grid; `tests/test_float_attn.cpp`
-  checks it against the two attentions it replaced.
+  checks it against the two attentions it replaced. Nemotron-H (no positions, no q / k norms: `-DPREP_PLAIN`) runs it
+  too, and Nanbeige4.3 with `ARC_NB_FLOAT=1` (no q / k norms, RoPE on consecutive pairs: `-DNO_QKNORM -DROPE_NORM`, as
+  in `attn_prep`).
 - **Gemma 4's layers (after Qwen3 dense's).** They run `layer_float_attn` and `layer_ffn` with every other model's:
   `Hparams::post_norms` (the output norms, as Muse Glimmer), `geglu`, and a layer's output scale. `engine_gemma.h` keeps
   what no other model has: the attention's description, the 26B's experts beside the dense FFN, the per-layer
@@ -314,16 +316,29 @@ It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in 
     whose keys are kept in a ring). Its routes are `attn_q8` and the decode kernels, built for the head size, both
     with the layer's window; `attn_ps` (256 dims only) and the XMX forms stay off there until they are checked at
     other sizes (`attn_fx` has no window).
-  The model describes its heads (`Hparams::rope_norm`, `attn_gate_sep`, and each layer's `gemm::AttnLayer` in
-  `Hparams::attn_layers`: its window, its ring, RoPE or not), and the plan picks the form. `layer_attn` passes a
+  The model describes its heads (`Hparams::rope_norm`, `qk_norm`, `attn_gate`, and each layer's `gemm::AttnLayer` in
+  `Hparams::attn_layers`: its window, its ring, RoPE or not, and its own RoPE base and count of dims), and the plan picks the form. `layer_attn` passes a
   layer's (`Layer::att`) to `attn_prep` (its n_rot and the cache's rows), `attn_q8` and the decode kernels; every
   other model's are 0, the context and its n_rot, as before.
   `attn_gate_quant` reads the gate at the head size (`-DGATE_HD`). A model whose output gate is a matrix of its own
   (Muse Glimmer: its quant type differs from q's in the files, layer by layer) keeps it apart: `-DGATE_SEP`, q's rows
   without it, and the gate's own product (`Layer::wg`, its own type) writes it after k and v, where `attn_gate_quant
-  -DGATE_SEP` reads it. Qwen3.5's q | gate rows stay as they are in its files. Gemma 4, Inkling 2 and Qwen3 dense
-  keep their own preps for now and can move onto this one in their own turns.
+  -DGATE_SEP` reads it. Qwen3.5's q | gate rows stay as they are in its files. A model with no gate and no q / k norms
+  (Nanbeige4.3, NemoChonk, 2026-12-24) builds them with `-DGATE_NONE` and `-DNO_QKNORM`, in either form of the prep:
+  NemoChonk's 256-dim heads keep the fixed one and its routes. Spark-X2.6 (2026-12-24) has one gate value a head
+  (`AttnGate::Head`, `-DGATE_HEAD`: the gate's matrix has a row a head, whole on every shard of a split), q, k and v
+  in one matrix of the file (`attn_qkv`, one product; a split takes each shard's heads out of its three parts,
+  `tp_rules::Unit::HeadQkv`), and NEOX RoPE over 256 dims in its window layers and 64 in its full ones
+  (`Hparams::rope_halves`, `-DROPE_HALVES`: the pairs' lanes follow n_rot). Gemma 4, Inkling 2 and Qwen3 dense keep
+  their own preps for now and can move onto this one in their own turns.
   `tests/test_attn_plan.cpp` checks the rule on every kind, and `tests/test_fa.cpp` checks the kernels' new forms.
+- **Layers that run twice (2026-12-24, Nanbeige4.3).** `Hparams::loop_layers`: the file has that many layers and the
+  engine runs them again as further `Layer`s, whose weights are the first run's GPU buffers (`share_loop_weights`) and
+  whose KV caches are their own. Slots, snapshots, context sizing and the splits see plain layers.
+- **One stack, two uses (2026-12-25, Nanbeige4.3).** H8 wants a prompt's q, k, v, gate and up apart (one rotation of
+  the input for each group, fused epilogues); a token wants them in as few launches as it can. `load_w_stack` with its
+  parts stores the raw rows once: up to 8 rows run the stack (`Layer::wqs`, `gus`), a prompt chunk's products read
+  views of it, as the DeltaNet's `qz` does. `takes_stack` keeps the parts for a stack in host memory.
 - **The rings (2026-12-19, Muse Glimmer's G4).** A ring layer's K / V rows are its window and a prompt chunk
   (`Engine::att_cap`, 16-aligned, at most the context: 6,144 at chunks of 4,096, 4,096 at 2,048), so a chunk's first
   query still sees its whole window while the chunk's keys are written. `load_attn` allocates them, `ctx_bytes` counts
@@ -413,6 +428,8 @@ Three of these points aren't obvious:
 | Qwen3 dense, Qwen3-ASR's decoder | [norm → q / k / v] · [attention] · [o + residual] · [norm → gate / up] · [down + residual] | 5 | 11 | |
 | Gemma 4 dense (31B: 60 layers) | as Qwen3 dense. The post-attention norm, residual and FFN norm (`add_norm_quant`) go into gate / up's prologue (two row reductions in a row, both per work-group). The post-FFN norm and out_scale go into the next layer's prologue. KV-shared layers skip k / v inside the same launch | 5. **31B: 301** | 14 | ~840 |
 | Muse Glimmer 1.5 30B (52 layers, 39 sliding; added 2026-12-20) | as Gemma 4 dense: the gate a product of the layer input with q / k / v; the post-attention norm, residual and FFN norm in gate / up's prologue, the post-FFN norm in the next layer's prologue | 5. **261** | 17 (the post norms in launches of their own) | 886 |
+| Nanbeige4.3 3B (22 layers run twice: 44; added 2026-12-25, counted from the code) | as Qwen3 dense, plus the norm between the two runs. Today: norm · qkv · prep · attention · merge + quantization · o · norm · gate / up · SwiGLU · down. Left to the floor: the two norms and SwiGLU in a neighbour's launch, the prep in qkv's epilogue, the merge by way 7 | 5. **222** | 10 (14 with `ARC_DENSE_FOLD=0`) | ~443 (~619) |
+| Spark-X2.6 4B (36 layers; added 2026-12-25, counted from the code) | as Nanbeige4.3, one run, with a gate a head in the merge and gelu for silu. Today: norm · qkv (· gate, where of another type) · prep · attention · merge + gate + quantization · o · norm · gate / up · gelu · down | 5. **180** | 10 or 11 (13 with `ARC_DENSE_FOLD=0`) | ~360 or ~396 (~468) + ~3 |
 | Gemma 4 26B MoE | qkv · attention · o · [the dense FFN's gate / up + the router, each with its own norm as a per-weight prologue] · [the experts' gate / up + the dense down, by way 6] · [the experts' down] | 6 | ~26 | |
 | Gemma 4 E2B / E4B (per-layer embeddings) | 5, plus 2 for the PLE: [`ple_gate`, which reads the layer's whole output] · [`ple_proj`, which reads the gate's whole output]; `gemm_ple_model` once a token | 7 (+1 a token) | ~18 | |
 | Flash Next (48 layers, 3 DeltaNet to 1 attention, hc 4 streams) | before each of the two blocks, the hc mixer is 2 global steps that can't be prologues: `hc_down` (K = 10,240, 6.9 MB of weights) and `hc_up` (10.5 MB), both too large to repeat per work-group. Then the block: the mixer's 3 or the MoE's 3. `hc_combine` goes into the block's last epilogue | 10. **~483**, plus 1 an attention layer for QSA past ~2K positions (scores + top-k in one launch by way 7) and 2 for the PLE at layer 1 | 21-25 | ~1,050 |
@@ -1320,7 +1337,7 @@ code goes by GPU kind:
 | gemm.cl DP4a tile (`gemm`, `-DMOE_TILES`); `matmul1`; `ARC_GEMM_*` tile switches | `tile_dp4a` staged (3.10), the oneDNN Xe-LPG entry | the laptop |
 | decode.cl `gemv` / `gemv_v` / `gemv_mt` / `gemv_mt_v` (+ `GU2`, `SPLITK`, `Q2F`); `ARC_GEMV_*` | `gemv`, `gemv_mt` (merged where one form is as fast) | the laptop, then every family |
 | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | `tile_xmx16` | B-series, B390 |
-| gemm_x8.cl | `tile_xmx8` | 140T, Alchemist |
+| gemm_x8.cl, gemm_w8x.cl | `tile_xmx8` | 140T, Alchemist |
 | gemm_xw.cl / gemm_xw8.cl and the H8R forms; zero/xe2/engine_xw.h; `ARC_GEMM_XW_*`, `ARC_H8_*` | `wide_h8r` / the XMX strategies, fusion rules as catalog data (3.11) | B-series, Alchemist, 140T |
 | gemm_x16.cl; `ARC_GEMM_X16` | `tile_f16` (approximate), or deleted if it never beats int8 | 140T |
 | moe.cl `moe_gateup` / `moe_down` (GSQ legacy) | deleted if no supported model uses it | (check) |

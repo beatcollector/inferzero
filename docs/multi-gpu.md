@@ -42,7 +42,10 @@ Environment variables, read once per process (the one-GPU switches: [tuning.md](
 | `ARC_TP_TIMEOUT=s` | 120 (5 to 3,600) | the failsafe's limit for a sum, counted again from each expert read from the SSD ("When a GPU hangs") |
 | `ARC_XRAM_GB=N` / `0` | up to 32 GiB per GPU, 128 GiB in all | experts kept in RAM ("Experts in RAM") |
 | `ARC_PP_XRAM=1` | off | a layer split: one context a GPU, Windows counts its expert RAM once, not per GPU (#219) |
+| `ARC_HYBRID=1` | off (#341) | `--split layer`: a reply's large dense products (passes of 1-8 rows) computed by all the split's GPUs, each a slice of the rows, bit for bit; the slices are held twice. Fast mode, no streamed experts, all GPUs on one Level Zero driver (an A-series beside a B-series card may be on two: left out, said at load); a helper that throws or gives no answer in time costs no request, a driver error ends the program, as elsewhere; not while an `ARC_PP_PIPE` prompt runs |
+| `ARC_HYBRID_SHARES=a,b,...` | equal | with `ARC_HYBRID=1`: GPU g's share of the rows; 0 leaves a GPU out |
 | `ARC_PP_PIPE=1` | off (#319) | `--split layer` prompt chunk pipeline over all the split's GPUs (bit for bit) |
+| `ARC_PP_PIPE_SEG=n` | 8 | with `ARC_PP_PIPE=1` on a server with several slots: a prompt goes in calls of n pieces (2-64) while every expert is cached (a partial expert cache stays at 2). More pieces keep the GPUs busier between two calls, and a request that arrives meanwhile waits longer (16 vs 8 on a 60K prompt: ~17 % less prompt time, against up to 12.7 s in place of 7.2 s for a short request beside it; #341) |
 | `ARC_SYSMAN_VRAM=0` | on (Linux discrete GPUs) | disables the cross-process free-VRAM cap (`zesMemoryGetState`) on single-GPU and tensor-split memory plans so plans use the driver's reported card memory instead of the tightest card's free VRAM |
 | `ARC_TP_PARALLEL_LOAD=1`, `ARC_TP_LINKS_SIM=1` | off | the shards loaded together; the links timed under `ARC_TP_SIM` (tests) |
 | `ARC_TP_HANG`, `ARC_TP_OOM`, `ARC_TP_F16_LIMIT`, `ARC_FAKE_OOM` | off | failsafe tests ("When a GPU hangs") |
@@ -149,7 +152,8 @@ between two GPUs per chunk or token.
     `ARC_XRAM_GB` still sets each stage's.
   - **`--ctx auto`:** keeps only the cache's floor (one layer's experts) when sizing the context, so it gives the
     largest context with everything on the GPUs. The load's cache then takes what is left, and the rest of the
-    experts come from the RAM tier and the SSD.
+    experts come from the RAM tier and the SSD. See "`--ctx auto` and MoE expert residency" under "The server"
+    below for choosing an explicit `--ctx` when full GPU residency is preferred over maximum context.
   - **At load:** each stage says what its GPU holds: weights and buffers, the context, the expert cache and its share
     of the stage's experts, the RAM tier, any weights in host memory.
   - **Checked:** the 35B over 2 simulated stages, byte for byte one GPU's logits, with every expert cached and with
@@ -869,6 +873,31 @@ against the f32 reference (`--kl-ref`, chunk 512):
 
 **Not yet:** the speed, which needs the cards; what Glimmer lacks on one GPU too.
 
+## Nanbeige4.3 (nanbeige, 2026-12-24)
+
+Split by the rules of Qwen's dense models: attention by kv-head, the FFN by columns, two sums a layer. Its layers run
+twice, so a token has 88 sums, 2 for each of the 44 runs. Every GPU keeps its kv-heads' cache for both runs and one
+copy of its share of the weights. `--split layer` cuts the 44 runs, not the 22 layers of the file: a stage holds the
+weights of the runs it makes.
+
+Its DFlash2 drafter runs on both splits as the other models' do ("DFlash2 on the tensor split" above); its target
+layers count the runs, 0-43. Not run on a GPU yet.
+
+## Spark-X2.6 (spark2_5, 2026-12-24)
+
+Split by the rules of Qwen's dense models, two sums a layer (72 a token), over up to 4 GPUs: it has 4 kv-heads of 4
+q-heads each. What differs:
+- **q, k and v are one matrix** of the file (`attn_qkv`): a GPU takes its q-heads' rows out of the first part and its
+  kv-head's rows out of the other two (the unit `HeadQkv` in `zero/mgpu/tp_rules.h`).
+- **The gate has one row a head**, 16 in all: whole on every GPU, each reading its own heads' values.
+- **The window layers' rings** are kept on every GPU for its kv-heads, as Muse Glimmer's are.
+- **Its DSpark drafter** runs as DFlash2 does ("DFlash2 on the tensor split" above): the drafter on GPU 0, the output
+  head over every GPU's rows, the Markov step on GPU 0. By layers it is on the last stage, and the stages before pass
+  its target layers' rows on with the hand-off.
+
+`bash tests/test_split_features.sh --sim` compares the drafted text with the plain text on every split of the small
+random models; `--model M.gguf --dflash D.gguf --gpus 2,3` does so with a real one. Not run on a GPU yet.
+
 ## Experts in RAM (GPUs with memory of their own)
 
 Experts are read from the SSD unbuffered (no Windows file cache), so a machine with a large RAM never used it for
@@ -1079,12 +1108,43 @@ at 262,144 tokens, 5.41 GiB on each GPU (the dry run's estimate: 5.5). A model t
 GPU (the load then falls back to one GPU, as before). Only GPU 0's memory is probed: a smaller second card is caught by
 the split's own load, which then loads on one GPU. `serverz --list-models --gpus N` lists the contexts the same way;
 `/props` says `gpus`, and zero-server's Pi sync passes it on, so Pi's model list matches a split server.
-`zero-server -Gpus N`, `zero-pi --gpus N` and the launcher's "GPUs (one model split)" start one (kept on a restart and
+`zero-server -Gpus N`, `zero-pi --gpus N` and the launcher's "Run on" with several cards ticked start one (kept on
+a restart and
 a model switch like `-Slots`; `-Gpus 1` goes back to one GPU).
 
 Checked over HTTP on the laptop (35B, ARC_TP_SIM 2): the same greedy answers as the one-GPU server (short questions
 and a 1,710-token prompt), two chats at once the same as each alone, a request cancelled mid-prompt then another one
 the same as before.
+
+### `--ctx auto` and MoE expert residency (#260)
+
+`--ctx auto` prefers a long context to keeping every expert in GPU memory, on both splits:
+
+- **Tensor split (`--gpus N`):** as on one GPU, it leaves room for at most 90 % of the experts. A model whose experts
+  would all fit can so get a longer context and read its last ~10 % from RAM or the SSD, which slows generation.
+- **Layer split (`--split layer`):** it leaves room for one layer's experts only, so it takes the longest context that
+  fits, up to the model's trained one.
+- **For speed:** give a smaller `--ctx N`; it is always kept as given.
+
+Planned on two Arc A770s 16 GB by lact-lab (#358; `serverz --plan-for 15.1 --kind a770 --ram 64 --gpus 2`: 15.1 GiB a
+card under Windows, 64 GB of RAM, one slot, no image encoder; nothing was loaded). At `--ctx 262144` all six keep every
+expert on the GPUs:
+
+| Model / mode | `--ctx auto` (experts) | Max 100 % `--ctx` | Memory at 262,144 |
+|---|---:|---:|---:|
+| Tiel-Coder 35B UD-Q4_K_S, plain | 262,144 (100 %) | 262,144 (trained) | 12.29 / 15.10 GiB |
+| Tiel-Coder 35B UD-Q4_K_S, `--mtp` | 262,144 (100 %) | 262,144 (trained) | 13.17 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode fast` | 663,552 (89 %) | 528,384 | 13.31 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode balanced` | 630,784 (89 %) | 495,616 | 13.52 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode fast --mtp` | 430,080 (89 %) | 315,392 | 14.64 / 15.10 GiB |
+| Qwen4-35B-A3B UD-IQ4_XS, `--mode precise` | 364,544 (89 %) | 286,720 | 14.74 / 15.10 GiB |
+
+The third column is a multiple of 4,096 tokens: one step more and the cache holds 99 %. An image encoder needs room too:
+in the two tightest rows (`--mode precise`, `--mode fast --mtp`) take a smaller `--ctx`, or `--no-mmproj`.
+
+The layer split on the same cards (`--plan-gpus "1,0:layer"`) also keeps every expert on the GPUs at `--ctx 262144` in
+all six (12.02-14.00 GiB on the fuller card), where `--ctx auto` gives Qwen4 1,048,576 tokens and reads experts from RAM
+(balanced) or the SSD (fast with `--mtp`).
 
 ### When a GPU hangs
 

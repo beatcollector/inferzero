@@ -101,13 +101,22 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 // -DPREP_RING: K / V at slot pos % ctx, a ring of ctx positions (a layer with a window)
 // -DGATE_SEP: the output gate is a matrix of its own (Muse Glimmer: its quant type differs from q's in the files), so
 // the row is q (nh * n) | k | v, the gate after them, read by attn_gate_quant -DGATE_SEP
+// -DGATE_NONE: no output gate (Nanbeige4.3, NemoChonk), the row q | k | v; attn_gate_quant only quantizes the output
+// -DGATE_HEAD: the row as -DGATE_SEP's, the gate after it one value a head (Spark-X)
+// -DNO_QKNORM: q and k as projected, not RMS-normed (Nanbeige4.3, NemoChonk, Spark-X; qn and kn are not read)
+// -DROPE_HALVES: NeoX RoPE over any n_rot = 32 x 2^k dims of a 256-dim head (Spark-X: 64 or 256, by layer)
+// -DKV_BLK (ARC_KV_BLK=1, prompt chunks; any of the forms above but V4R; the idea and its first kernel, for Qwen3's
+// prep at 128 dims, are chaples55's, PR #250): the same bytes, K and V written a 16-key block at a time. The cache's
+// blocks hold a key's values 16 apart (K a word, V a byte), so a token's sub-group scatters them, a cache line a word,
+// and V's bytes make each line a read, a merge and a write. Here a work-group is a head's 16 tokens of one block: they
+// put their packed rows in local memory, and each sub-group then writes whole lines of the block. grid (16 * (nh +
+// nkv), lead + M rounded up to 16), local (16, 16), lead = pos0 % 16: row m is y - lead, so a group is always one
+// block; a block the chunk covers in part is written as without it. ctx is a multiple of 16
 #ifndef PREP_HD
 #define PREP_HD 256
 #endif
 #define PREP_VPL (PREP_HD / 16)
-// -DPREP_PLAIN: no norms on q and k (their weights unread) and no gate in the row, q (nh * n) | k | v (NemoChonk,
-// Hparams::attn_plain; attn_gate_quant -DNO_GATE then only quantizes)
-#if defined(GATE_SEP) || defined(PREP_PLAIN)
+#if defined(GATE_SEP) || defined(GATE_NONE) || defined(GATE_HEAD)
 #define PREP_QS PREP_HD
 #else
 #define PREP_QS (2 * PREP_HD)  // (q's stride a head: q | gate interleaved)
@@ -142,6 +151,12 @@ inline void kvr_rotate(float* v, int lane) {
 #if defined(PREP_RING) && defined(V4R)
 #error "attn_prep: V4R's window copy follows the position, not a ring"
 #endif
+#ifdef KV_BLK
+#ifdef V4R
+#error "attn_prep: -DKV_BLK writes V as int8 blocks, not V4R's"
+#endif
+#define KVB_ST (PREP_HD / 4 + 1)  // (a token's words in local memory, one more so that a column's are in other banks)
+#endif
 #ifdef ROPE_TAB
 #define PREP_RPOS __global const float* rt
 #else
@@ -154,14 +169,24 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
                         __global char* qi, __global float* qsc, __global uint* kq, __global float* ksc,
                         __global uchar* vq, __global float* vsc, int f32_attn, int rope_shift,
                         PREP_RPOS, int use_rpos, int4 sect V4W_ARG) {
+#ifdef KV_BLK
+  __local uint kb[16 * KVB_ST], vb[16 * KVB_ST];
+  __local float ksb[16 * SB], vsb[16 * SB];
+  const int m0 = (int)get_group_id(1) * 16 - pos0 % 16, tm = get_local_id(1);  // (the group's first row)
+  const int m = m0 + tm, hs = get_global_id(0) / SG, lane = get_sub_group_local_id();
+  // (the same for all of a group: K / V heads, a block whose 16 keys are this chunk's; only these meet at the barrier)
+  const bool whole = hs >= nh && m0 >= 0 && m0 + 16 <= M_valid && !f32_attn;
+  if (m < 0) return;
+#else
   const int m = get_global_id(1), hs = get_global_id(0) / SG, lane = get_sub_group_local_id();
+#endif
   if (m >= M_valid) return;
   const bool isq = hs < nh;
   __global const float* row = qkv + (size_t)m * ldq;
   __global const float* src = isq ? row + hs * PREP_QS : row + nh * PREP_QS + (hs - nh) * PREP_HD;
   __global const float* nw = isq ? qn : kn;
   float v[PREP_VPL];
-#ifdef PREP_PLAIN
+#ifdef NO_QKNORM
 #pragma unroll
   for (int i = 0; i < PREP_VPL; ++i) v[i] = src[PREP_VPL * lane + i];
 #else
@@ -191,7 +216,8 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
     }
   }
 #else
-  // RoPE (n_rot = 64): pairs (e, e + n_rot/2) live in lanes l and l ^ 2 for l < 4. The rotary position is the cache
+  // RoPE (n_rot = 64): pairs (e, e + n_rot/2) live in lanes l and l ^ 2 for l < 4 (-DROPE_HALVES: l and l ^ (n_rot /
+  // 32) for l < n_rot / 16). The rotary position is the cache
   // position plus rope_shift (text after images, whose tokens advance the rotary position by max(grid w, h) only);
   // with use_rpos the rows carry their own (t, h, w) positions (image tokens, Qwen3-VL interleaved M-RoPE: pair fi
   // takes h when fi % 3 == 1 and fi < 3 * sect.y, w when fi % 3 == 2 and fi < 3 * sect.z, else t)
@@ -206,9 +232,14 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   //  16. v[i] changes only in step i, after its shuffle, so the values are the same. With pv[16] the kernel spilled
   //  224 bytes a thread with -DSB=1 on the Core Ultra 5 125H (driver 32.0.101.9175) and 544 on an A750, as the
   //  drivers report it)
+#ifdef ROPE_HALVES
+  const uint pair = (uint)n_rot / 32;
+#else
+  const uint pair = 2;
+#endif
 #pragma unroll
   for (int i = 0; i < 16; ++i) {
-    const float pvi = intel_sub_group_shuffle_xor(v[i], 2);
+    const float pvi = intel_sub_group_shuffle_xor(v[i], pair);
     if (16 * lane < n_rot) {
       const int e = 16 * lane + i;
 #ifdef ROPE_TAB
@@ -314,6 +345,12 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   // K and V of this position go to 16-key blocks: K as [word HD / 4][key 16] uints, V as [dim HD][key 16] bytes
   const size_t blk = (size_t)kvh * (ctx / 16) + slot / 16;
   const int kk = slot % 16;
+#ifdef KV_BLK
+  if (whole) {
+#pragma unroll
+    for (int c = 0; c < PREP_VPL / 4; ++c) kb[tm * KVB_ST + (PREP_VPL / 4) * lane + c] = pk[c];
+  } else
+#endif
 #pragma unroll
   for (int c = 0; c < PREP_VPL / 4; ++c) kq[(blk * (PREP_HD / 4) + (PREP_VPL / 4) * lane + c) * 16 + kk] = pk[c];
 #ifdef V4R
@@ -392,6 +429,38 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
   inv = vmax > 0.0f ? 127.0f / vmax : 0.0f;
 #ifdef V8R
   vmax /= PREP_HD;  // (R's 1 / sqrt(PREP_HD) and that of its inverse, which the gate leaves out; exact)
+#endif
+#ifdef KV_BLK
+  if (whole) {
+    uint pv[PREP_VPL / 4] = {0};
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) pv[i / 4] |= (uint)(convert_int_rte(vv[i] * inv) & 0xFF) << (8 * (i % 4));
+#pragma unroll
+    for (int c = 0; c < PREP_VPL / 4; ++c) vb[tm * KVB_ST + (PREP_VPL / 4) * lane + c] = pv[c];
+    if (lane % (16 / SB) == 0) {
+      ksb[lane / (16 / SB) * 16 + tm] = amax / 127.0f;
+      vsb[lane / (16 / SB) * 16 + tm] = vmax / 127.0f;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    // (the block's lines of 16 words, PREP_HD / 4 of K's and as many of V's: line l of K is word l of the 16 keys, line
+    //  l of V dims 4l .. 4l + 3, 16 keys' bytes each. Sub-group tm writes lines tm, tm + 16, ...)
+    __global uint* kl = kq + blk * (PREP_HD / 4) * 16;
+    __global uint* vl = (__global uint*)(vq + blk * PREP_HD * 16);
+    const int k4 = 4 * (lane % 4), sh = 8 * (lane / 4);  // (V: this lane's word holds keys k4 .. k4 + 3 of one dim)
+#pragma unroll
+    for (int l = tm; l < PREP_HD / 4; l += 16) {
+      intel_sub_group_block_write(kl + 16 * l, kb[lane * KVB_ST + l]);
+      uint w = 0;
+#pragma unroll
+      for (int j = 0; j < 4; ++j) w |= ((vb[(k4 + j) * KVB_ST + l] >> sh) & 0xFFu) << (8 * j);
+      intel_sub_group_block_write(vl + 16 * l, w);
+    }
+    if (tm < SB) {
+      intel_sub_group_block_write((__global uint*)(ksc + (blk * SB + tm) * 16), as_uint(ksb[tm * 16 + lane]));
+      intel_sub_group_block_write((__global uint*)(vsc + (blk * SB + tm) * 16), as_uint(vsb[tm * 16 + lane]));
+    }
+    return;
+  }
 #endif
 #pragma unroll
   for (int i = 0; i < PREP_VPL; ++i)
@@ -750,7 +819,8 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
 #endif
 // -DGATE_HD=n: heads of n dims (the attention plan's sized prep, Muse Glimmer's 128; 256 when not given): head h's
 // gate at h * 2n + n in its q | gate row; a superblock of 256 may then span several heads. -DGATE_SEP: the gate a
-// matrix of its own, qkv pointing at its first column (row stride ldq): head h's gate at h * n
+// matrix of its own, qkv pointing at its first column (row stride ldq): head h's gate at h * n. -DGATE_HEAD: that
+// matrix with one value a head, at h. -DGATE_NONE: no gate, qkv is not read
 #ifndef GATE_HD
 #define GATE_HD 256
 #endif
@@ -768,6 +838,27 @@ __kernel void qsa_fa_combine(__global const float* parts, int nh, int nsplits, _
 #endif
 KVR_WHT_DEF(kvr_wht_head, 16, GATE_HD / 16)
 #endif
+// a lane's 16 gated values into v (dims d.. of head h, `base` in token m's row of K), for the two kernels below
+#ifdef GATE_NONE
+#define GATE_VALUES(v)                                             \
+  const float16 aa = vload16(0, att + (size_t)m * K + base);       \
+  GATE_ATT(av, aa, d)                                              \
+  _Pragma("unroll") for (int i = 0; i < 16; ++i) v[i] = av[i];
+#elif defined(GATE_HEAD)
+#define GATE_VALUES(v)                                             \
+  const float16 aa = vload16(0, att + (size_t)m * K + base);       \
+  const float g = 1.0f + exp(-qkv[(size_t)m * ldq + h]);           \
+  GATE_ATT(av, aa, d)                                              \
+  _Pragma("unroll") for (int i = 0; i < 16; ++i) v[i] = av[i] / g;
+#else
+#define GATE_VALUES(v)                                                                                      \
+  const float16 ga = vload16(0, GATE_ROW(qkv + (size_t)m * ldq, h, d)),                                     \
+                aa = vload16(0, att + (size_t)m * K + base);                                                \
+  const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7,                             \
+                        ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};                            \
+  GATE_ATT(av, aa, d)                                                                                       \
+  _Pragma("unroll") for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_gate_quant(__global const float* att, __global const float* qkv, int ldq, int K, int M,
                               int M_valid, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
@@ -780,24 +871,9 @@ __kernel void attn_gate_quant(__global const float* att, __global const float* q
        s += get_num_groups(0) * get_num_sub_groups()) {
     const int base = s * 256 + 16 * lane, h = base / GATE_HD, d = base % GATE_HD;
     float v[16];
-#ifdef NO_GATE  // (Hparams::attn_plain: the attention's rows as they are)
-    if (valid) {
-      const float16 aa = vload16(0, att + (size_t)m * K + base);
-      GATE_ATT(av, aa, d)
-#pragma unroll
-      for (int i = 0; i < 16; ++i) v[i] = av[i];
-    } else
-#else
     if (valid) {  // (the row flag tested once, vector loads; the same arithmetic)
-      const float16 ga = vload16(0, GATE_ROW(qkv + (size_t)m * ldq, h, d)),
-                    aa = vload16(0, att + (size_t)m * K + base);
-      const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7, ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};
-      GATE_ATT(av, aa, d)
-#pragma unroll
-      for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
-    } else
-#endif
-    {
+      GATE_VALUES(v)
+    } else {
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = 0.0f;
     }
@@ -817,14 +893,10 @@ __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv
   const bool valid = m < M_valid;
   const int lane = get_sub_group_local_id();
   for (int s = get_sub_group_id(); s < K / 256; s += get_num_sub_groups()) {
-    const int base = s * 256 + 16 * lane, h = base / 256, d = base % 256;
+    const int base = s * 256 + 16 * lane, h = base / GATE_HD, d = base % GATE_HD;
     float v[16];
     if (valid) {  // (attn_gate_quant's arithmetic, unchanged)
-      const float16 ga = vload16(0, qkv + (size_t)m * ldq + h * 512 + 256 + d), aa = vload16(0, att + (size_t)m * K + base);
-      const float gv[16] = {ga.s0, ga.s1, ga.s2, ga.s3, ga.s4, ga.s5, ga.s6, ga.s7, ga.s8, ga.s9, ga.sa, ga.sb, ga.sc, ga.sd, ga.se, ga.sf};
-      GATE_ATT(av, aa, d)
-#pragma unroll
-      for (int i = 0; i < 16; ++i) v[i] = av[i] / (1.0f + exp(-gv[i]));
+      GATE_VALUES(v)
     } else {
 #pragma unroll
       for (int i = 0; i < 16; ++i) v[i] = 0.0f;
@@ -2171,6 +2243,71 @@ __kernel void attn_combine(__global const float* part, int nsplit, int nh, __glo
   const float Ls = sub_group_reduce_add(L);
   out[((size_t)orow * nh + h) * hd + d] = Ls > 0.0f ? acc / Ls : 0.0f;  // (every split empty, QSA: 0, audit 2026-11-18)
 }
+
+#ifdef COMB_HD
+// attn_combine and attn_gate_quant -DGATE_NONE in one launch (a model without an output gate, dense_fold(); with
+// -DGATE_HEAD one gate value a head, row orow of `gate`, as attn_gate_quant takes it: out keeps the row ungated;
+// heads of COMB_HD = 128 or 256 dims): a sub-group merges one superblock of 256 values, 16 dims a lane, and quantizes
+// it. A lane's shares of the splits (weights, sums over 16 at a time, reductions) are attn_combine's, so the values
+// are its values bit for bit. K = nh * COMB_HD, a multiple of 256. grid (K / 16), local 16; a second
+// dimension: rows from prow / orow on, as attn_combine
+#define CQ_H (256 / COMB_HD)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void attn_combine_q(__global const float* part, int nsplit, int nh, __global float* out, int orow, int prow,
+                             int K, int M, __global char* aq, __global float* asc, __global ushort* absum, int act32
+#ifdef GATE_HEAD
+                             , __global const float* gate, int ldq
+#endif
+) {
+  prow += (int)get_global_id(1), orow += (int)get_global_id(1);
+  const int s = get_global_id(0) / SG, lane = get_sub_group_local_id(), hh = 16 * lane / COMB_HD;
+  __global const float* p = part + ((size_t)prow * nsplit * nh + s * CQ_H) * (COMB_HD + 2);
+  const size_t stride = (size_t)nh * (COMB_HD + 2);
+  float Mx[CQ_H], L[CQ_H], w[CQ_H];
+#pragma unroll
+  for (int h = 0; h < CQ_H; ++h) {
+    float m = -INFINITY;
+    for (int t = lane; t < nsplit; t += SG) m = fmax(m, p[t * stride + h * (COMB_HD + 2)]);
+    Mx[h] = sub_group_reduce_max(m);
+    L[h] = 0.0f;
+  }
+  float16 acc = 0.0f;
+  __global const float* d = p + hh * (COMB_HD + 2) + 2 + (16 * lane - hh * COMB_HD);  // (this lane's 16 dims)
+  for (int t0 = 0; t0 < nsplit; t0 += SG) {
+    const int t = t0 + lane;
+#pragma unroll
+    for (int h = 0; h < CQ_H; ++h) {
+      __global const float* ph = p + t * stride + h * (COMB_HD + 2);
+      const float m = t < nsplit ? ph[0] : -INFINITY;
+      w[h] = m == -INFINITY ? 0.0f : exp2(m - Mx[h]);
+      L[h] = fma(t < nsplit ? ph[1] : 0.0f, w[h], L[h]);
+    }
+    const int n = min(SG, nsplit - t0);
+    for (int j = 0; j < n; ++j) {
+      float wj = sub_group_broadcast(w[0], j);
+#if CQ_H == 2
+      const float w1 = sub_group_broadcast(w[1], j);
+      wj = hh ? w1 : wj;
+#endif
+      acc = fma(vload16(0, d + (t0 + j) * stride), (float16)(wj), acc);
+    }
+  }
+  float Ls = sub_group_reduce_add(L[0]);
+#if CQ_H == 2
+  const float L1 = sub_group_reduce_add(L[1]);
+  Ls = hh ? L1 : Ls;
+#endif
+  const float16 o = Ls > 0.0f ? acc / Ls : (float16)(0.0f);
+  vstore16(o, 0, out + (size_t)orow * K + s * 256 + 16 * lane);
+  float v[16] = {o.s0, o.s1, o.s2, o.s3, o.s4, o.s5, o.s6, o.s7, o.s8, o.s9, o.sa, o.sb, o.sc, o.sd, o.se, o.sf};
+#ifdef GATE_HEAD
+  const float g = 1.0f + exp(-gate[(size_t)orow * ldq + s * CQ_H + hh]);
+#pragma unroll
+  for (int i = 0; i < 16; ++i) v[i] = v[i] / g;
+#endif
+  quant_store16(v, s, orow, M, K, aq, asc, absum, act32);
+}
+#endif
 
 // MTP (nextn) block input: out[m] = [rmsnorm(e[m]) * ew | rmsnorm(h[m]) * hw] (f32, 2E wide). grid (256, n).
 __kernel void mtp_concat(__global const float* e, __global const float* h, __global const float* ew,

@@ -83,7 +83,8 @@ DFlash2, and the text is identical to plain decoding.
   server finds one next to the model or in a `dflash` folder beside it. A drafter that cannot be
   read logs one line and the model runs without it. The drafter's own attention is split over the keys and its
   16-row products run as 8-row GEMVs (after 2026.12.21.03): on the laptop Qwen3.6 35B-A3B drafts +48 % faster and the
-  27B +7 % on code, flat on prose (`ARC_DFL_ATTN=0` / `ARC_DFL_GEMV=0` bring the old forms back).
+  27B +7 % on code, flat on prose (`ARC_DFL_GEMV=0` brings the products' old form back). Since 2026-12-30 its attention
+  is the shared float attention's, faster again on an A770.
 - **Drafts from the common tokens**: with `--mtp`, the drafts read only the output head's 65,536 most common tokens
   on the B-series and Core Ultra 100 iGPUs (2026.12.19.01; the verification still checks the whole vocabulary): on a
   Pro B70 Qwen4 fast +9.6 % on a code prompt (#122), on the laptop +17 % on code and +11 % on a story.
