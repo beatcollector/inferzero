@@ -253,11 +253,11 @@ int main() {
             d(K::XeLPGPlus, 1024).h8_dense_ink && !gemm::defaults_for(K::XeLPGPlus, false, 1024, false).h8_dense_ink &&
             d(K::XeHPG, 4096).h8_dense && !nod.h8_dense && d(K::XeHPG, 4096).xdeep_off_ink && !nod.h8_dense_ink);
   }
-  {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the discrete kinds timed, 2026-12-31)
+  {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the kinds with XMX, 2026-12-31)
     bool only = d(K::XeHPG, 4096).xpf_next && d(K::Xe2HPG, 1280).xpf_next;
     for (int k = 0; k < (int)K::Count; ++k)
-      only = only && d((K)k, 0).xpf_next == ((K)k == K::XeHPG || (K)k == K::Xe2HPG);
-    def("the next layer with experts read ahead: on Alchemist and the B-series", only);
+      only = only && d((K)k, 0).xpf_next == (gemm::kinds_xmx8((K)k) || gemm::kinds_xmx16((K)k));
+    def("the next layer with experts read ahead: on the kinds with XMX", only);
   }
   {  // (switch, --compare's choice, the kind's default, an encoder it holds for, DPAS offered)
     const auto m = gemm::encoder_xmx_mode;

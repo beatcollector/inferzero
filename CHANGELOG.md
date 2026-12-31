@@ -2,26 +2,29 @@
 
 ## Unreleased
 
-- **Nemotron on Arc A-series and B-series cards: long prompts faster, the answers unchanged.** Not
-  every layer of this model has experts, and a prompt read a layer's missing experts ahead only when the very next
-  layer had some. It now looks for the next layer that has them. Nemotron Cascade 3 IQ4_XS on an A770, prompts of 4,096
-  tokens: the first 613 -> 775 tok/s, later ones 801 -> 809. On a B580: the first 843 -> 1,526, later ones 1,355 ->
-  1,735; NemoChonk there 295 -> 309 and 385 -> 397. `ARC_XPF_NEXT=0` turns it off; iGPUs stay as they were
-  (`ARC_XPF_NEXT=1`).
+- **Nemotron on Arc cards: long prompts faster, the answers unchanged.** Not every layer of this model has experts, and
+  a prompt read a layer's missing experts ahead only when the very next layer had some. It now looks for the next layer
+  that has them. Nemotron Cascade 3 IQ4_XS on a B580, prompts of 4,096 tokens: the first after a load 843 -> 1,526
+  tok/s, later ones 1,355 -> 1,735; on an A770 613 -> 775 and 801 -> 809. NemoChonk on the B580: 295 -> 309 and
+  385 -> 397. On for the A-series, the B-series and the iGPUs with XMX (these not timed); `ARC_XPF_NEXT=0` turns it off.
+
+## 2026-12-31: released as 2026.12.31.02
+
 - **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured
   both on two A770s (#308): Precise reads a 3,584-token prompt at 98.65 tok/s instead of 97.50; Balanced gave 97.98
   against 97.73, a mixed result, as Windows changed the memory it allowed during that series. On code the accuracy
   stays far inside the limits (KL 0.0006 and 0.0004, the same first choice at 99.6 and 99.8 % of the positions). It
   takes 0.14-0.17 GiB a card from the expert cache. Chats and system prompts saved before are processed again once.
   Fast mode and every other GPU stay as they were. `ARC_FN_QWEN4=0` turns it off.
-- **Much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged; opt-in,
-  `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
+- **Experimental: much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged;
+  opt-in, `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
   slows the kernels that run beside it by 4 to 13 times; with the switch a CPU thread writes the experts instead. Qwen4
   UD-IQ4_XS on an A770 in an x4 slot, a 4K prompt: balanced 1,386 -> 2,173 tok/s, fast 1,836 -> 2,879; 15,000 tokens:
   1,612 -> 2,087 and 2,219 -> 3,052. The first prompt after a load is about as fast as before at 4K, 12-16 % faster at
   15,000. Experts that still come from the SSD take the copy engine as before. Not timed in an x16 slot, on other cards
   or on Windows, where the driver may decide differently: the log says who writes. Where the RAM cannot hold every
-  expert, the switch does nothing.
+  expert, the switch does nothing. A later form of it, not in this release, hung once in a prompt; the
+  cause is not known, so this one may hang too.
 - **Mixture-of-experts models on Arc A-series cards: a crash fixed that 2026.12.31.01 brought in.** With a model whose
   experts do not all fit on the card, the program could end in the middle of a prompt with "Abort was called at 94 line
   in file ... linear_stream.h". Seen on an A770 with NemoChonk, in the fourth prompt of 4,096 tokens. The step that

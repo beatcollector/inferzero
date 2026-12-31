@@ -80,7 +80,7 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on Alchemist and the B-series**
+- **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on the GPUs with XMX**
   (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
   nothing ahead. The staging halves now alternate over the layers with experts, not by the layer's number.
   - Nemotron Cascade 3 IQ4_XS on an A770 (x4 slot, Linux), 4K prompts, off / on / on / off, the first prompt and the mean
@@ -91,7 +91,8 @@ That property is what every speed change is held to:
     UD-IQ2_XXS 298.1 / 306.7 / 311.9 / 292.6 and 384.9 / 397.4 / 397.4 / 384.8. One pair each of two models with experts
     in every layer they stream: the 35B 4,732 / 4,732, Inkling 2 Mini 1,457 / 1,456, warm.
   - The logits are equal bit for bit, on the B580 for all four models, and for Nemotron split by tensor, by layer and in
-    the pipeline (simulated on one card). Models with experts in every layer keep their order. Not timed on iGPUs.
+    the pipeline (simulated on one card). Models with experts in every layer keep their order. The iGPUs with XMX
+    have it by architecture, not timed; Xe-LPG not until it is timed there.
 
 - **2026-12-31, the memory ranges after expert copies: one a piece of the expert cache in place of one an expert**
   (`XCache::wait_copies`, `zero/fence_ranges.h`; MoE on discrete cards). A crash of 2026.12.31.01 on Alchemist.
