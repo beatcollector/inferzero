@@ -263,6 +263,7 @@ Remove-Item Env:ARC_GPU_WAIT_S
 Unit "when a remembered --ctx auto row is used again" .\bin\test_ctx_row.exe @() "ALL OK"
 Unit "the expert types decode + GEMM takes, two-pass models unchanged (#122)" .\bin\test_expert_types.exe @() "ALL OK"
 Unit "the shared GEMM layer's GPU kinds by device ID (DG1, the 140T, Lunar Lake)" .\bin\test_gemm_kind.exe @() "ALL OK"
+Unit "the memory ranges after expert copies" .\bin\test_fence_ranges.exe @() "ALL OK"
 Unit "the shared GEMM layer's per-kind defaults against the trait rules they replaced" .\bin\test_gemm_params.exe @() "ALL OK"
 Unit "the accuracy classes: only a test switch gives a two-pass model one pass" .\bin\test_accuracy.exe @() "ALL OK"
 Unit "the MoE models' dense products in H8: the rule by model and by shape" .\bin\test_h8_dense.exe @() "ALL OK"

@@ -229,6 +229,7 @@ inline bool commit_fills_first(bool prompt, size_t pending, int held, int slots,
 
 #ifndef XCACHE_POOLS_ONLY
 #include "expert_store.h"
+#include "fence_ranges.h"
 #include <system_error>
 #include <thread>
 
@@ -1176,14 +1177,13 @@ struct XCache {
   // written, the kernel leaves lines of its old bytes in the GPU's caches, and a plain barrier on the copies' event
   // does not drop them (an A770, kernels sent one by one: old values in 200 of 200 rounds of tests/test_copy_fence.cpp,
   // none with the barrier below; Qwen4 with ARC_XSPLIT=1 gave other logits). So on a discrete card the wait is a
-  // memory-ranges barrier on the slots written. ARC_XFENCE=0: the plain one, as before 2026-12-31. ev: null when the
+  // memory-ranges barrier over the slots written. ARC_XFENCE=0: the plain one, as before 2026-12-31. ev: null when the
   // host has waited for the copies already
   static bool fence_on() {
     static const bool on = !getenv("ARC_XFENCE") || atoi(getenv("ARC_XFENCE")) != 0;
     return on && !zrt::integrated();
   }
-  std::vector<size_t> fence_n_;  // (each range's bytes: the slots of one pool, all the same)
-  void wait_copies(ze_event_handle_t ev, const Pool& P, std::vector<const void*> slots) {
+  void wait_copies(ze_event_handle_t ev, const Pool& P, const std::vector<const void*>& slots) {
     if (!fence_on() || slots.empty()) {
       ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, ev ? 1 : 0, ev ? &ev : nullptr));
       return;
@@ -1196,9 +1196,16 @@ struct XCache {
       zrt::sync();
       return;
     }
-    fence_n_.assign(slots.size(), (size_t)P.rec);
-    ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(zrt::imm(), (uint32_t)slots.size(), fence_n_.data(), slots.data(),
-                                                    nullptr, ev ? 1 : 0, ev ? &ev : nullptr));
+    // (a range a piece of the cache, a barrier each: many ranges in one call run past the runtime's command buffer on
+    //  Alchemist, fence_ranges.h; the first waits for the event, and with it all that follows on the list)
+    bool wait = ev != nullptr;
+    for (const auto& [at, bytes] : fence::ranges(P.chunks, slots, (size_t)P.rec)) {
+      const void* p = at;
+      ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(zrt::imm(), 1, &bytes, &p, nullptr, wait ? 1 : 0,
+                                                      wait ? &ev : nullptr));
+      wait = false;
+    }
+    if (wait) ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &ev));  // (no range: the event all the same)
   }
   // The main list's wait for the last deep prefetch of staging half h, where it still has one. copied: its thread has
   // ended, so the host has waited for the copies and the event may be used again at once

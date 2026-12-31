@@ -80,6 +80,24 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, the memory ranges after expert copies: one a piece of the expert cache in place of one an expert**
+  (`XCache::wait_copies`, `zero/fence_ranges.h`; MoE on discrete cards). A crash of 2026.12.31.01 on Alchemist.
+  - Before: NemoChonk UD-IQ2_XXS on an A770, prompts of 4,096 tokens one after another, ended with "Abort was called at
+    94 line in file ... linear_stream.h" in the fourth prompt in three of five processes: in two of three with
+    `ARC_XPF_CPU=1`, in one of two without. Backtraces of two of them, one of each kind, show the caller:
+    `XCache::wait_prefetched` -> `wait_copies` -> the driver's memory-ranges barrier. With the driver's command buffer
+    cut to 64 KB for the test, the old form ended in the first prompt, with and without the switch.
+  - After: four prompts with the 64 KB buffer, with and without the switch, and twice eight prompts and 1,500 tokens
+    with the driver's own buffer and no switch: no abort.
+  - The likely reason, from the driver's source: an Alchemist cuts every range into aligned pieces and writes them all
+    into one command buffer, for which it makes room for 4 KB only. A test that repeats the old barrier alone did not
+    abort in 4,000, so when exactly the room runs out is not known.
+  - The old bytes are still dropped: `tests/test_copy_fence.cpp` with one range over 1 GiB of slots, 0 of 6,400 rounds
+    read an old value; the plain barrier beside it 1,198 of 6,400.
+  - A layer's barrier for 400 experts, until the GPU is done: 892-957 -> 3.1 us (`bin/test_fence_room time`).
+  - NemoChonk's logits are equal bit for bit. Warm 4K prompts, old / new / new / old: NemoChonk 358.7 / 358.9 / 358.8 /
+    358.6 tok/s, Qwen4 UD-IQ4_XS balanced 1,391 / 1,395 / 1,395 / 1,395.
+
 - **2026-12-31, Flash Next's balanced and precise modes with Qwen4's forms by default on Alchemist** (`ARC_FN_QWEN4`,
   `GpuDefaults::fn_qwen4`; the user, after lact-lab's numbers in #308).
   - What it turns on there: `ARC_HC_CNORM` (bit for bit) and the larger dense prompt products in H8 with the weights in

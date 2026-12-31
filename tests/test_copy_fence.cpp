@@ -10,15 +10,17 @@
 //   the main list waits for the event in one of the ways below,
 //   a kernel counts the words that are not the new value.
 // Ways: event (a plain barrier on the event, the engine's until 2026-12-31), ranges (a memory-ranges barrier on the
-// event, the engine's since: XCache::wait_copies), both (one after the other), host (the host waits for the event and
-// the main list first), done (the host waits for the copies, then a memory-ranges barrier without the event: a
-// prefetch whose layer never came), main (no second list: the copy on the main list between the two kernels, as where
-// the cache copies without a copy engine). 0 bytes touched is the control. Kernels are sent one by one (ARC_BATCH=0),
-// as the engine sends
+// event, the slot alone), wide (the engine's range, fence::ranges, over a 1 GiB piece of the cache whose first slot,
+// last slot and this one were written: XCache::wait_copies), both (one after the other), host (the host waits for the
+// event and the main list first), done (the host waits for the copies, then a memory-ranges barrier without the
+// event: a prefetch whose layer never came), main (no second list: the copy on the main list between the two kernels,
+// as where the cache copies without a copy engine). 0 bytes touched is the control. Kernels are sent one by one
+// (ARC_BATCH=0), as the engine sends
 // a MoE model's: recorded in lists, an A770 shows nothing.
 //   bin/test_copy_fence [ROUNDS]    a line a case, then ALL OK (the plain barrier may leave old values: said, no
 //                                   error) or the other ways that left some (exit code 3); opens a GPU
 #include "../zero/clrt.h"
+#include "../zero/fence_ranges.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -78,8 +80,12 @@ int main(int argc, char** argv) {
     return 0;
   }
   const size_t kLead = 65536, kBytes = 1536 * 1024, kAll = kLead + kBytes, kGroups = 64;
-  char* buf = (char*)zrt::device_alloc(kAll);
+  const size_t kRec = 1970176, kPer = (1ull << 30) / kRec;  // (a NemoChonk expert's slot)
+  char* piece = (char*)zrt::device_alloc(kPer * kRec + 65536);
+  char* buf = piece + 313 * kRec - kLead;
   char* slot = buf + kLead;  // (what the copy engine writes)
+  const auto wide = fence::ranges({piece}, {slot, piece + (kPer - 1) * kRec, piece}, kRec);
+  if (wide.size() != 1 || wide[0].second != kPer * kRec) return printf("the engine's range is not the piece\n"), 4;
   uint32_t* host = (uint32_t*)zrt::host_alloc(kAll);
   cl_mem x = (cl_mem)zrt::wrap(buf, kAll);
   cl_mem out = cl.buffer(CL_MEM_READ_WRITE, kGroups * 4), junk = cl.buffer(CL_MEM_READ_WRITE, kGroups * 4);
@@ -94,8 +100,8 @@ int main(int argc, char** argv) {
     CL_CHECK(clSetKernelArg(k, 7, sizeof to, &to));
     CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 1, nullptr, &gws, &lws, 0, nullptr, nullptr));
   };
-  enum Way { kEvent, kRanges, kBoth, kHost, kDone, kMain, kWays };
-  const char* names[] = {"event", "ranges", "both", "host", "done", "main"};
+  enum Way { kEvent, kRanges, kWide, kBoth, kHost, kDone, kMain, kWays };
+  const char* names[] = {"event", "ranges", "wide", "both", "host", "done", "main"};
   int bad_ways[kWays] = {};
   bool bad_setup = false;
   uint32_t value = 0;
@@ -105,7 +111,7 @@ int main(int argc, char** argv) {
       for (uint32_t spin : {0u, 100000u})
         for (size_t touch : {(size_t)0, (size_t)256, (size_t)4096, kBytes})
           for (int way = 0; way < kWays; ++way) {
-            const bool ranges = way == kRanges || way == kBoth || way == kDone;
+            const bool ranges = way == kRanges || way == kWide || way == kBoth || way == kDone;
             if (ranges && !zeCommandListAppendMemoryRangesBarrier) continue;
             if (way == kMain && during) continue;  // (in order on one list: always after the first kernel)
             int hit = 0, wrong_old = 0;
@@ -133,9 +139,9 @@ int main(int argc, char** argv) {
               if (way == kEvent || way == kBoth)
                 ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &copy_ev));
               if (ranges) {
-                const size_t n = kBytes;
-                const void* p = slot;
-                ze_event_handle_t* w = way == kRanges ? &copy_ev : nullptr;
+                const size_t n = way == kWide ? wide[0].second : kBytes;
+                const void* p = way == kWide ? wide[0].first : slot;
+                ze_event_handle_t* w = way == kRanges || way == kWide ? &copy_ev : nullptr;
                 ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(zrt::imm(), 1, &n, &p, nullptr, w ? 1 : 0, w));
               }
               launch(k, kLead / 4, kBytes / 4, after, 0, 1, out);
