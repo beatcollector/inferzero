@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Faster generation with Q6_K weights on Arc B-series cards, the answers unchanged.** A GPU thread now
+  asks for the weights of all the rows it is working on at once, where it waited for one row after another, and no longer
+  loads part of them twice. On a B580, 256 tokens: Nanbeige4.3 3B Q6_K 50.6 -> 58.0 tok/s after a prompt of 2,048,
+  Qwen3.5 9B UD-Q4_K_XL (Q6_K output head and some layers) 60.2 -> 63.7 after 4,096. Also on for the other B-series cards, the Arc 140V / 130V and the B390, not timed there.
+  `ARC_GEMV_Q6_FIRST=0` turns it off.
 - **Faster generation on Arc B-series cards, the answers unchanged.** For one token a matrix's rows are now
   shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 256
   tokens after a prompt of 2,048: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 ->
