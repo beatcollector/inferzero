@@ -87,7 +87,20 @@ That property is what every speed change is held to:
     rounding error's power over the weights': 1.4e-3 -> 9.9e-5; largest int8 value 31 -> 127.
   - It concerns prompt chunks of 1,280 tokens or more, 2,048 on Xe-LPG (`ARC_MOE_RG_MAX`); shorter ones take another
     product.
-  - Not measured yet: the KL of a whole model. The kernel does the same work, so no speed was timed.
+  - KL against the file's f32 reference and same top token without near-ties, Qwen4 UD-IQ3_XXS (IQ3_S in 24 down and 8
+    gate / up matrices), one chunk of 2,048 tokens, before -> after:
+
+    | GPU, mode | Prose | Code |
+    |---|---|---|
+    | B580, Fast | 0.01857, 95.4 % -> 0.01645, 96.1 % | 0.01912, 95.5 % -> 0.01588, 95.6 % |
+    | B580, Balanced | 0.00834, 97.8 % -> 0.00812, 97.6 % | 0.00749, 97.3 % -> 0.00802, 97.6 % |
+    | B580, Precise | 0.00712, 97.6 % -> 0.00572, 98.5 % | 0.00598, 98.2 % -> 0.00533, 98.0 % |
+    | A770, Balanced | 0.00740, 97.9 % -> 0.00716, 97.8 % | 0.00801, 97.2 % -> 0.00746, 97.4 % |
+    | Core Ultra 5 245K's iGPU, Fast | 0.01557, 95.9 % -> 0.01498, 95.6 % | 0.01677, 95.6 % -> 0.01360, 96.4 % |
+
+    Lower in nine of ten; the B580's Balanced on code is 0.0005 higher.
+  - Speed, B580, Fast, a warm prompt of 4,096 tokens, before after after before: 4,273 / 4,260 / 4,258 / 4,269 tok/s.
+    Qwen4 UD-IQ4_XS bit for bit equal; the launch budget the same on the B580, the A770 and the 245K's iGPU.
 - **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on the GPUs with XMX**
   (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
   nothing ahead. The staging halves now alternate over the layers with experts, not by the layer's number.
