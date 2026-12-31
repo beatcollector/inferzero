@@ -2,12 +2,72 @@
 
 ## Unreleased
 
+- **Qwen4 files with IQ3_S experts: more exact prompts.** Since 2026.12.24.01 the prompt's expert product rounded
+  IQ3_S weights about four times too coarsely (they used 31 of 127 steps). The rounding error's power falls to a 14th;
+  on a B580, Fast, the KL goes from 0.0186 to 0.0165 on prose and from 0.0191 to 0.0159 on code. The speed does not
+  change. Only prompt chunks of 1,280 tokens or more had it (2,048 on iGPUs without XMX), not shorter ones and not
+  generation. It concerns Qwen4 on the GPUs where one scale a row is the default: B580, B60, Pro B50, 140V / 130V,
+  B390 and iGPUs without XMX in every mode, the A-series and the 140T / 130T in Balanced and Precise. Also any model
+  with `ARC_MOE_ONE=1`.
+- **Nemotron on Arc cards: long prompts faster, the answers unchanged.** Not every layer of this model has experts, and
+  a prompt read a layer's missing experts ahead only when the very next layer had some. It now looks for the next layer
+  that has them. Nemotron Cascade 3 IQ4_XS on a B580, prompts of 4,096 tokens: the first after a load 843 -> 1,526
+  tok/s, later ones 1,355 -> 1,735; on an A770 610 -> 772 and 800 -> 810. NemoChonk on the B580: 295 -> 309 and
+  385 -> 397; on the A770 311 -> 337, but later prompts 359 -> 353. On for the A-series, the B-series and the
+  iGPUs with XMX (these not timed); `ARC_XPF_NEXT=0` turns it off.
+
+- **Windows: stopping a server while it still loads no longer ends in an error, and waits as it should.** The start that
+  waited for that server removed its state file first; the stop then failed on the missing file, before its wait for
+  the old server to end and its GPU memory to be freed (CNBFTSDE, #123). A server started right after could load beside
+  that memory. The log's line on the filled expert cache now also says how much of the time went into reading the SSD.
+
+## 2026-12-31: released as 2026.12.31.02
+
+- **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured
+  both on two A770s (#308): Precise reads a 3,584-token prompt at 98.65 tok/s instead of 97.50; Balanced gave 97.98
+  against 97.73, a mixed result, as Windows changed the memory it allowed during that series. On code the accuracy
+  stays far inside the limits (KL 0.0006 and 0.0004, the same first choice at 99.6 and 99.8 % of the positions). It
+  takes 0.14-0.17 GiB a card from the expert cache. Chats and system prompts saved before are processed again once.
+  Fast mode and every other GPU stay as they were. `ARC_FN_QWEN4=0` turns it off.
+- **Experimental: much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged;
+  opt-in, `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
+  slows the kernels that run beside it by 4 to 13 times; with the switch a CPU thread writes the experts instead. Qwen4
+  UD-IQ4_XS on an A770 in an x4 slot, a 4K prompt: balanced 1,386 -> 2,173 tok/s, fast 1,836 -> 2,879; 15,000 tokens:
+  1,612 -> 2,087 and 2,219 -> 3,052. The first prompt after a load is about as fast as before at 4K, 12-16 % faster at
+  15,000. Experts that still come from the SSD take the copy engine as before. Not timed in an x16 slot, on other cards
+  or on Windows, where the driver may decide differently: the log says who writes. Where the RAM cannot hold every
+  expert, the switch does nothing. A later form of it, not in this release, hung once in a prompt; the
+  cause is not known, so this one may hang too.
+- **Mixture-of-experts models on Arc A-series cards: a crash fixed that 2026.12.31.01 brought in.** With a model whose
+  experts do not all fit on the card, the program could end in the middle of a prompt with "Abort was called at 94 line
+  in file ... linear_stream.h". Seen on an A770 with NemoChonk, in the fourth prompt of 4,096 tokens. The step that
+  drops old bytes after experts are copied handed Intel's driver one entry an expert, for hundreds of them at once; it
+  now hands over one entry for each piece of the expert cache. The answers and the speed are unchanged. On
+  2026.12.31.01, `ARC_XFENCE=0` turns that step off.
+
+## 2026-12-31: released as 2026.12.31.01
+
+- **Mixture-of-experts models on Arc A-series cards: right logits with `ARC_XSPLIT=1`.** An expert copied to the card
+  while other experts were running could be read with a few of its old bytes, left in the GPU's caches. Seen on an
+  A770 with this switch, which is off there by default: the logits moved by up to 0.02 and the most likely tokens stayed
+  the same. Every discrete card now drops the old bytes. `ARC_XFENCE=0` turns it off.
+- **Arc 140T / 130T: one of Qwen4's prompt kernels no longer spills registers in fast mode, the answers unchanged.** The
+  mixers' down product ran with tiles too large for its register file since 25 December. An owner's 140T with the same
+  tile size: that kernel 378 -> 299 ms of a 4K prompt, the whole prompt 834.8 -> 847.5 tok/s.
+- **`--prof` counts the bytes of the experts' weight decoding** (`decode_w8`) in a prompt, for every launch and by
+  weight type and matrix; before, only the dense matrices' were known. Logging only.
 - **Faster generation with Q6_K weights on Arc B-series cards, the answers unchanged.** A GPU thread now asks for the
   weights of all the rows it is working on at once, where it waited for one row after another, and no longer loads part
   of them twice. On a B580, 256 tokens: Nanbeige4.3 3B Q6_K 50.6 -> 58.0 tok/s and Qwen3.6 35B UD-IQ4_XS (its output
   head) 80.4 -> 81.7 after a prompt of 2,048, Qwen3.5 9B UD-Q4_K_XL (Q6_K output head and some layers) 60.2 -> 63.7
   after 4,096. Also on for the other B-series cards, the Arc 140V / 130V and the B390, not timed there.
   `ARC_GEMV_Q6_FIRST=0` turns it off.
+- **Fixed: when the GPU had no memory left, an answer could go on with the wrong expert's weights, or the GPU could be
+  lost.** Both needed an expert model that does not fit the card, so that only part of its experts are cached, and a
+  launch that found no GPU memory, for example because another program had taken it. The cache then gives a piece back.
+  That piece could hold experts the layer was about to read (the wrong weights), and a layer that had just read missing
+  experts kept their old addresses in the memory given back (a lost GPU: the program stops). The experts are now kept
+  and the addresses corrected. Nothing changes where no launch runs out of memory.
 - **Faster generation on Arc B-series cards, the answers unchanged.** For one token a matrix's rows are now
   shared out so that every GPU thread gets work once, where a last, part-filled round was left before. On a B580, 256
   tokens after a prompt of 2,048: Nanbeige4.3 3B Q6_K 47.4 -> 50.7 tok/s, Qwen3.5 9B 59.0 -> 60.4, Qwen3.6 35B 81.4 ->

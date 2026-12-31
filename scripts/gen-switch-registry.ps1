@@ -98,7 +98,9 @@ $rules = @(
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^XHOST', 'the expert cache and its file', 'no'),
+  @('^XPF_(CPU|NEXT)', 'the expert cache and its file', 'no'),
   @('^(XCACHE_GB|XRAM_|XBUF|XBUILD_|XCOPY|XPF_MIN|XPLACE|XSTAGE|XTMP_DAYS|XWARM|XLIST_SYNC|ZERO_NO_STREAM|XSPLIT|XALL|XCPU|XDEEP_MIN|XTIER_|XPREDICT)', 'the expert cache and its file', 'no'),
+  @('^XFENCE', 'the expert cache and its file', 'no'),
   @('^(TP_|PP_|GPU_ORDER|HYBRID)', 'multi-GPU', 'no'),
   @('^(DIST_KEEP)', 'packaging and setup', 'no'),
   @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT)', 'drafting', 'no'),
@@ -445,8 +447,9 @@ $overrides["GDN_SPEC_FUSE"] = ("the default on Alchemist and the 140T since 2026
 $overrides["ATTN_PLAN"] = "catalog + tuner: the attention plan by hand (route,key=value; zero/gemm/attn_plan.h)"
 # (PR #233's int8 KV cache in the precise mode: Qwen4's default since 2026-12-22, ARC_FN_PRECISE=2; the switch of
 #  before an alias)
-$overrides["FN_QWEN4"] = "opt-in since 2026-12-24 (Flash Next with the settings held to Qwen4: " +
-  "hc_cnorm, gdn_ahead, h8_dense, qfx, the DFlash2 mix); the default once owners' KL passes"
+$overrides["FN_QWEN4"] = "the default on Alchemist in balanced and precise since 2026-12-31 (Flash Next with the " +
+  "settings held to Qwen4: there hc_cnorm and the dense products in two planes, KL-checked, #308; not the DFlash2 " +
+  "mix); opt-in elsewhere until timed"
 $overrides["KV8_PRECISE"] = "alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line note); retire after a release"
 # (feat/kv-v4r: the int8 cache's V rotated per head and stored in 4 bits, opt-in until KL-checked and measured)
 $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners"

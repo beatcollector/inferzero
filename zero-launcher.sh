@@ -12,8 +12,8 @@
 #   ./zero-launcher.sh --opt copy_draft --no-opt xcpu --opt budget=12 --model 27b   choose some (kept for later starts)
 # Options: --port N (8090), --host H (127.0.0.1), --ctx N (a context of N tokens; default auto, the largest that fits),
 # --gpus N, --mtp (with --model FILE), --dspark auto|off|FILE (with --model inkling or an Inkling 2 .gguf, FILE and off
-# with Spark-X2.6 too: its DSpark
-# drafter; auto, the default: the dspark-*.gguf next to it or in its Hugging Face repository; --no-dspark = off),
+# with Spark-X2.6 too: its DSpark drafter; auto, the default: the dspark-*.gguf next to it or in its Hugging Face
+# repository; --no-dspark = off),
 # --budget auto|off|N (the decoded weights kept to make prompts faster: auto, the default, as many as fit; off: none,
 # less memory and slower prompts; N GiB), --gpu-order a,b (the card to use, e.g. 1, or a split's, GPU 0 first;
 # default: measured),
@@ -1748,7 +1748,7 @@ gpu_pick() {  # MAIN_GPU, GPU_LIST, GPUS -> GPUS (the list's count) and GPU_ORDE
   [ -z "$GPU_LIST" ] || GPUS=${#order[@]}
   local IFS=,; GPU_ORDER="${order[*]}"
 }
-usage() { sed -n '2,32p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^# the server.s options\.$/p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local mode="" arg_model="" arg_dl="" md_add="" md_rm=""

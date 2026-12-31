@@ -196,6 +196,10 @@ Unit "The models' modes: old switches, saved options, presets, kept choices" (Ge
 Unit "zero-server restart: the options it takes over, and the ones it leaves" (Get-Command powershell).Source @(
   "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
   "tests\test_restart_options.ps1") "test_restart_options: all passed"
+Unit "zero-server stop: its state file already gone, the wait for the old server still done" (
+  Get-Command powershell).Source @(
+  "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+  "tests\test_server_stop.ps1") "test_server_stop: all passed"
 Unit "Inkling 2's DSpark drafter: found next to the model, passed by zero-server (dry runs)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_dspark.ps1") "test_dspark: all passed"
 Unit "The list of ARC_* switches the programs read is current (src/arc_switches.h)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_switch_list.ps1") "is current"
 Unit "Every kernel has a route in docs/routes.md (the migration leaves none behind)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_route_table.ps1") " 0 problem\(s\)"
@@ -263,6 +267,7 @@ Remove-Item Env:ARC_GPU_WAIT_S
 Unit "when a remembered --ctx auto row is used again" .\bin\test_ctx_row.exe @() "ALL OK"
 Unit "the expert types decode + GEMM takes, two-pass models unchanged (#122)" .\bin\test_expert_types.exe @() "ALL OK"
 Unit "the shared GEMM layer's GPU kinds by device ID (DG1, the 140T, Lunar Lake)" .\bin\test_gemm_kind.exe @() "ALL OK"
+Unit "the memory ranges after expert copies" .\bin\test_fence_ranges.exe @() "ALL OK"
 Unit "the shared GEMM layer's per-kind defaults against the trait rules they replaced" .\bin\test_gemm_params.exe @() "ALL OK"
 Unit "the accuracy classes: only a test switch gives a two-pass model one pass" .\bin\test_accuracy.exe @() "ALL OK"
 Unit "the MoE models' dense products in H8: the rule by model and by shape" .\bin\test_h8_dense.exe @() "ALL OK"

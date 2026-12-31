@@ -94,6 +94,10 @@ int main() {
           only([](const D& g) { return g.stream_row_wg; }, like_b) &&
           only([](const D& g) { return g.qsa_par_from == 32768; }, like_b) &&
           only([](const D& g) { return g.moe_gemm_q8 == 1; }, like_b));
+  def("Flash Next's precise and balanced modes with Qwen4's forms: Alchemist with DPAS alone (2026-12-31)",
+      only([](const D& g) { return g.fn_qwen4; }, [](K k) { return k == K::XeHPG; }) &&
+          !gemm::defaults_for(K::XeHPG, false, 4096, false).fn_qwen4 &&
+          !gemm::defaults_for(K::XeHPG, false, 0, true).fn_qwen4);
   const auto both = [&](K k) { return like_a770(k) || like_b(k); };
   def("the forms both cards have on the three iGPU kinds with XMX too (2026-12-26)",
       only([](const D& g) { return g.rope_tab; }, both) && only([](const D& g) { return g.mt_stack; }, both) &&
@@ -249,6 +253,12 @@ int main() {
             d(K::XeLPGPlus, 1024).h8_dense_ink && !gemm::defaults_for(K::XeLPGPlus, false, 1024, false).h8_dense_ink &&
             d(K::XeHPG, 4096).h8_dense && !nod.h8_dense && d(K::XeHPG, 4096).xdeep_off_ink && !nod.h8_dense_ink);
   }
+  {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the kinds with XMX, 2026-12-31)
+    bool only = d(K::XeHPG, 4096).xpf_next && d(K::Xe2HPG, 1280).xpf_next;
+    for (int k = 0; k < (int)K::Count; ++k)
+      only = only && d((K)k, 0).xpf_next == (gemm::kinds_xmx8((K)k) || gemm::kinds_xmx16((K)k));
+    def("the next layer with experts read ahead: on the kinds with XMX", only);
+  }
   {  // (switch, --compare's choice, the kind's default, an encoder it holds for, DPAS offered)
     const auto m = gemm::encoder_xmx_mode;
     def("an encoder's XMX form: the kind's default for the encoders it was measured with, with DPAS only",
@@ -305,6 +315,14 @@ int main() {
   def("hc_down at 128 registers on the 140T alone (2026-12-19)",
       d(K::XeLPGPlus, 1024).hc_down_grf128 && !d(K::XeLPG, 896).hc_down_grf128 && !d(K::XeHPG, 4096).hc_down_grf128 &&
           !d(K::Xe2HPG, 2048).hc_down_grf128 && !d(K::Xe3LPG, 0).hc_down_grf128 && !d(K::XeLP, 0).hc_down_grf128);
+  // (the kinds' tile tokens for a 4,096-token chunk of f32 activations: at the kind's registers, and at 128)
+  auto tm = [](const gemm::GpuDefaults& g, bool g128) { return gemm::tile_tokens(g, 4096, true, g128); };
+  def("hc_down's 128-register tile keeps 16 tokens on the 140T, its other f32 products 32 (2026-12-31)",
+      tm(d(K::XeLPGPlus, 1024), true) == 16 && tm(d(K::XeLPGPlus, 1024), false) == 32 &&
+          gemm::tile_tokens(d(K::XeLPGPlus, 1024), 4096, false, false) == 16 &&
+          gemm::tile_tokens(d(K::XeLPGPlus, 1024), 4080, true, false) == 16);
+  for (K k : {K::XeLPG, K::XeHPG, K::Xe2HPG, K::Xe2LPG, K::Xe3LPG, K::XeLP})
+    def("the other kinds: the same tokens with ARC_HC_DOWN_GRF=128", tm(d(k, 0), true) == tm(d(k, 0), false));
   def("32-token tiles for f32 activations on the 140T alone (2026-12-20)",
       d(K::XeLPGPlus, 1024).tile_tm_act32 == 32 && d(K::XeLPGPlus, 1024).tile_tm == 16 &&
           d(K::XeLPG, 896).tile_tm_act32 == 0 && d(K::XeHPG, 4096).tile_tm_act32 == 0 &&

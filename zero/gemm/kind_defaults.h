@@ -510,6 +510,10 @@ struct GpuDefaults {
   // KL-checked, not bit for bit): on a B580, a B60 and an A770 since 2026-12-24, a Pro B50 since 2026-12-25,
   // and every XeHPG card with DPAS since 2026-12-26
   bool precise_one = false;
+  // Flash Next's balanced and precise modes with Qwen4's forms (ARC_FN_QWEN4, engine_slots.h q4_forms: here hc_cnorm
+  // and precise_one's dense products; KL-checked, not bit for bit): on Alchemist with DPAS since 2026-12-31 (two A770s,
+  // IQ3_S, lact-lab, #308: precise +1.2 % over a 3,584-token prompt, balanced mixed). The other kinds not timed
+  bool fn_qwen4 = false;
   // ... the experts' part of it alone (ARC_MOE_ONE in the two-pass modes): where precise_one is on, and on Xe-LPG
   bool moe_one_precise = false;
   // ... a tile of 8 slots or fewer without the products of its empty second 8 rows (ARC_MOE_ONE_T8; bit for bit)
@@ -527,6 +531,11 @@ struct GpuDefaults {
   //  ARC_XDEEP_MIN=1000000: Alchemist since 2026-12-18, an A770 on real text (82 % of the experts streamed): first
   //  prompt +9.5 %, warm +6.0 %, generation +2.4 % (skipzx-lab, #125). Not measured on other kinds)
   bool xdeep_off_ink = false;
+  // (a prompt chunk reads the next layer that has experts ahead, not only the next layer, ARC_XPF_NEXT: Nemotron-H,
+  //  whose layers do not all have experts. Alchemist and the B-series since 2026-12-31: Nemotron Cascade 3 IQ4_XS, 4K:
+  //  an A770's first prompt +26 %, warm +1 %; a B580's +81 % and +28 %; the same bits. The iGPUs with XMX by
+  //  architecture, not timed; not measured on Xe-LPG)
+  bool xpf_next = false;
   // (the H8 / XMX prompt GEMMs' token rows swept together per weight slice, ARC_GEMM_RG, 0: 4; and the 8-lane big
   //  XMX tile's work-groups at 4 x 4 sub-groups for every GEMM, the gate / up too (h8_wide.h xw_big_make;
   //  ARC_GEMM_XW_SLM_WG):
@@ -702,6 +711,12 @@ struct GpuDefaults {
   // 0 off, 1 on (Q5_K from 4 rows a sub-group), >= 2 minimum rows a sub-group for Q4_K and Q5_K
   int gemv_pair64 = 0;
 };
+// The W8 tile's tokens for a chunk of Mp, no switch set: tile_tm_act32 for f32 activations where the chunk is a whole
+// number of such tiles, else tile_tm; tile_tm too for a build at 128 registers, which 32 tokens overflow (hc_down on
+// the 140T: 2,720 bytes a thread spilled, none at 16)
+inline int tile_tokens(const GpuDefaults& d, int Mp, bool act32, bool g128) {
+  return act32 && !g128 && d.tile_tm_act32 > 0 && Mp % d.tile_tm_act32 == 0 ? d.tile_tm_act32 : d.tile_tm;
+}
 // (2026-12-22, Alchemist: lact-lab's A770 (Windows, #125), ARC_ZE_UNORDERED=1 against the default, A B B A, the same
 //  logits, ARC_ZE_GROUP_CHECK clean: Qwen4 IQ2_XXS fast tg +5.3 %, the 27B +5.9 %, the 9B +1.6 %. The other kinds as
 //  before until measured)
@@ -778,6 +793,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   // (8 lanes with DPAS, whatever the thread count: timed on an A770 and an A750, #321; the 140T / 130T by architecture)
   d.precise_one = one_x16 || (x8 && dpas);
   d.moe_one_precise = d.precise_one || k == Kind::XeLPG;
+  d.fn_qwen4 = k == Kind::XeHPG && dpas;
   // (2026-12-28, an A770, Qwen4 balanced pp4096: UD-IQ4_XS +0.8 %, UD-IQ2_XXS +1.4 %; the 140T / 130T by architecture)
   d.moe_one_t8 = x8 && dpas;
   // (2026-12-25, Qwen4 UD-IQ4_XS fast, a 4,096-token chunk's GPU time 2,351 -> 2,241 ms on an A770, the KL level)
@@ -789,6 +805,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_lean_q8 = e.moe_lean_q8 && dpas;
   d.h8_dense_ink = d.h8_dense;
   d.xdeep_off_ink = k == Kind::XeHPG;
+  d.xpf_next = x8 || x16;
   d.prompt_rg = k == Kind::XeHPG ? 8 : 0;
   d.xw_wg44 = k == Kind::XeHPG;
   d.p140_q8 = x8;

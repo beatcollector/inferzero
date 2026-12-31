@@ -41,7 +41,7 @@
   //  pool for the 16 1.15 MB layers (2.38 GiB padding over all experts), and at 2.08 GiB a 256-slot pool of its own)
   std::vector<char> expert_keep() const {
     std::vector<char> keep;
-    if (opt.pp_size > 1) {
+    if (opt.pp_size > 1 || opt.first_layers > 0) {
       const int lb = std::max(0, opt.pp_begin), le = opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer);
       keep.assign(hp.n_layer + 1, 0);
       for (int il = lb; il < le; ++il) keep[il] = 1;
@@ -792,7 +792,9 @@
     // (multi-GPU: one state per GPU of the split, for its experts)
     xc_->state_path = xc_->st.path.substr(0, xc_->st.path.size() - 8) +
                       (tp_moe() ? ".gpu" + std::to_string(opt.tp_rank) + "of" + std::to_string(opt.tp_size) : std::string()) +
-                      (opt.pp_size > 1 ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end) : std::string()) +
+                      (opt.pp_size > 1 || opt.first_layers > 0
+                           ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end)
+                           : std::string()) +
                       ".lru";
     xc_->state_fixed = opt.expert_list_fixed;
     fit_tier_to_complement(*xc_);
@@ -814,7 +816,9 @@
       const uint64_t gpus = tp_on() ? std::max(1, opt.tp_size) : 1;
       xc_->tier_floor = (4ull << 30) + ckpt_reserve() * gpus + ((gpus - 1) << 30);
       xc_->warm();
-      zlog::eprintf("inferzero: cache filled from the SSD: %.2f GB in %.1f s\n", xc_->warm_bytes / 1e9, xc_->warm_ms / 1000);
+      // (the reads' part: a slow fill is the SSD's or the copies', #123)
+      zlog::eprintf("inferzero: cache filled from the SSD: %.2f GB in %.1f s (%.1f s of it reading)\n",
+                    xc_->warm_bytes / 1e9, xc_->warm_ms / 1000, xc_->warm_read_ms / 1000);
     }
     xc_->st.plain.open();
     tier_fit_free_ram();
@@ -1342,7 +1346,11 @@
     static const int pf_min = getenv("ARC_XPF_MIN") ? atoi(getenv("ARC_XPF_MIN")) : 128;
     // (Inkling: the layer that runs next, which after a loop pass's last layer is the loop's first; -1 after the last
     //  layer. I1.7 step 2, engine_inkling.h ink_forward. Other models: the next index, as before)
-    const int next = hp.inkling ? ink_next_il_ : L.il + 1;
+    // (ARC_XPF_NEXT, the GPU kind's default: the next layer that has experts, where the layer after this one has none:
+    //  Nemotron-H, whose prompts read nothing ahead without it)
+    static const int next_env = getenv("ARC_XPF_NEXT") ? atoi(getenv("ARC_XPF_NEXT")) : -1;
+    const bool skip = next_env >= 0 ? next_env != 0 : gemm_defaults().xpf_next;
+    const int next = hp.inkling ? ink_next_il_ : skip ? xc_->next_with_experts(L.il + 1) : L.il + 1;
     // (the tokens that go through the next layer before the layer after it: a layer-major segment's, else the chunk's)
     // (where the prompt's chunks stop before the last layer's experts, TailStop: only the last chunk's)
     int ahead = seg_n_ ? seg_n_ : T;
@@ -1416,6 +1424,19 @@
              (unsigned long long)x.p_hits, (unsigned long long)x.p_reads, (unsigned long long)x.pf_reads,
              x.st.bytes_read / 1e9, x.read_ms, rate);
     std::string r = b;
+    if (const auto& d = x.deep_; d.layers) {  // (read ahead from RAM: the link's rate, and whether a layer waited)
+      char m[224];
+      snprintf(m, sizeof m, " | read ahead from RAM: %llu layers, %.2f GB at %.2f GB/s, %.1f ms a layer, %llu late by "
+               "%.1f ms", (unsigned long long)d.layers, d.bytes / 1e9, d.bytes / 1e6 / std::max(1e-3, d.ms),
+               d.ms / d.layers, (unsigned long long)d.late, d.late ? d.late_ms / d.late : 0.0);
+      r += m;
+    }
+    if (const auto& d = x.deep_; d.by_cpu) {  // (ARC_XPF_CPU: who wrote the records read ahead)
+      char m[128];
+      snprintf(m, sizeof m, " | read ahead: %llu records written by the CPU, %llu by the copy engine",
+               (unsigned long long)d.by_cpu, (unsigned long long)d.by_engine);
+      r += m;
+    }
     if (x.st.plain.on()) {
       const PlainTier& p = x.st.plain;
       char m[224];
@@ -1526,6 +1547,10 @@
     cl_mem tab = xc_->xtab[L.il];
     if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
+    // (--prof: a row and superblock's raw bytes read, its int8 words and header written, of the experts decoded)
+    const uint64_t hdr = std::string(extra).find("W8_NV16") != std::string::npos ? 64
+                         : is_per32_type(type) && !mins ? 32 : 40;
+    prof_decode_x(L, i, e0, G, skip_e, (uint64_t)N * nsb * (sb_b + 256 + hdr));
     if (sl) {
       int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
       // (more of an expert's rows a work-group, so more of them share the tables' copy and the barrier, within 512

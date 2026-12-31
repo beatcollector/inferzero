@@ -642,12 +642,13 @@
     dfl_cap_end_ = p0 + n;
   }
   // what the drafter reads of a model with several residual streams: the next layer's attention input, the model's own
-  // learned mix of them (Qwen4), or their mean after the target layer (Flash Next, where the mix is not measured;
-  // ARC_DFL_MIX=1 / 0 sets either). Qwen4 precise, 200 tokens of code / prose, tokens a pass: the mean 2.41 / 1.94, the
-  // mix 3.77 / 2.47 (2026-12-13). The model's last layer has no next one: its mean
+  // learned mix of them (Qwen4), or their mean after the target layer (Flash Next, where the mix is not measured, so
+  // not with a kind's fn_qwen4 either, only with ARC_FN_QWEN4=1; ARC_DFL_MIX=1 / 0 sets either). Qwen4 precise, 200
+  // tokens of code / prose, tokens a pass: the mean 2.41 / 1.94, the mix 3.77 / 2.47 (2026-12-13). The model's last
+  // layer has no next one: its mean
   bool dfl_mixed(int il) const {
     static const char* const e = getenv("ARC_DFL_MIX");
-    return (e ? atoi(e) != 0 : q4_forms()) && hp.hc && il + 1 < hp.n_layer;
+    return (e ? atoi(e) != 0 : hp.qwen4 || fn_qwen4_env() == 1) && hp.hc && il + 1 < hp.n_layer;
   }
   // after target layer il: its rows' contribution to fc (the chunk at `pos`, when it overlaps the window).
   // mixed: hco_ holds the next layer's attention input, else the layer's output is read
