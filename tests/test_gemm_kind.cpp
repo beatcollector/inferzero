@@ -305,6 +305,14 @@ int main() {
   def("hc_down at 128 registers on the 140T alone (2026-12-19)",
       d(K::XeLPGPlus, 1024).hc_down_grf128 && !d(K::XeLPG, 896).hc_down_grf128 && !d(K::XeHPG, 4096).hc_down_grf128 &&
           !d(K::Xe2HPG, 2048).hc_down_grf128 && !d(K::Xe3LPG, 0).hc_down_grf128 && !d(K::XeLP, 0).hc_down_grf128);
+  // (the kinds' tile tokens for a 4,096-token chunk of f32 activations: at the kind's registers, and at 128)
+  auto tm = [](const gemm::GpuDefaults& g, bool g128) { return gemm::tile_tokens(g, 4096, true, g128); };
+  def("hc_down's 128-register tile keeps 16 tokens on the 140T, its other f32 products 32 (2026-12-31)",
+      tm(d(K::XeLPGPlus, 1024), true) == 16 && tm(d(K::XeLPGPlus, 1024), false) == 32 &&
+          gemm::tile_tokens(d(K::XeLPGPlus, 1024), 4096, false, false) == 16 &&
+          gemm::tile_tokens(d(K::XeLPGPlus, 1024), 4080, true, false) == 16);
+  for (K k : {K::XeLPG, K::XeHPG, K::Xe2HPG, K::Xe2LPG, K::Xe3LPG, K::XeLP})
+    def("the other kinds: the same tokens with ARC_HC_DOWN_GRF=128", tm(d(k, 0), true) == tm(d(k, 0), false));
   def("32-token tiles for f32 activations on the 140T alone (2026-12-20)",
       d(K::XeLPGPlus, 1024).tile_tm_act32 == 32 && d(K::XeLPGPlus, 1024).tile_tm == 16 &&
           d(K::XeLPG, 896).tile_tm_act32 == 0 && d(K::XeHPG, 4096).tile_tm_act32 == 0 &&

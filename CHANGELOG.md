@@ -6,6 +6,8 @@
   while other experts were running could be read with a few of its old bytes, left in the GPU's caches. Seen on an
   A770 with this switch, which is off there by default: the logits moved by up to 0.02 and the most likely tokens stayed
   the same. Every discrete card now drops the old bytes. `ARC_XFENCE=0` turns it off.
+- **Arc 140T / 130T: one of Qwen4's prompt kernels no longer spills registers in fast mode, the answers unchanged.** The
+  mixers' down product ran with tiles too large for its register file since 25 December. Not timed yet.
 - **Faster generation with Q6_K weights on Arc B-series cards, the answers unchanged.** A GPU thread now asks for the
   weights of all the rows it is working on at once, where it waited for one row after another, and no longer loads part
   of them twice. On a B580, 256 tokens: Nanbeige4.3 3B Q6_K 50.6 -> 58.0 tok/s and Qwen3.6 35B UD-IQ4_XS (its output

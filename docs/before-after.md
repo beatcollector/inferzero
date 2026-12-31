@@ -90,6 +90,13 @@ That property is what every speed change is held to:
     in 18 of 33 rows of logits (up to 0.019, the same top tokens).
   - After (a memory-ranges barrier on the slots written): 0 rounds; 33 of 33 rows equal. Also at the prompt's prefetch
     and the background copies of `ARC_XCPU`, where no wrong value was seen.
+- **2026-12-31, the 140T's `hc_down` at 16 tokens a tile again** (#127; `gemm::tile_tokens`, `plan_tile`).
+  - Before: the 140T gives products of f32 activations 32 tokens a tile (2026-12-20), and `hc_down` its own build at 128
+    registers with 16. Since `hc_w8_one` (2026-12-25) fast mode's one pass is such a product, so it got 32 at 128
+    registers: 2,720 bytes a thread spilled (ocloc 26.40, arl-h). An owner's 4K prompt: `hc_down` 378 ms of 4,631.
+  - After: a tile built at 128 registers keeps 16 tokens: 0 bytes spilled. The same sums, so bit for bit. The plan now
+    says which build it is (`TileParams::g128`). Other kinds: the same tokens and builds as before.
+  - Not timed yet: the owner of a 140T has been asked.
 - **The test machine and the laptop timed again (2026-12-31, main e0280b37, after 2026.12.30.01; no change of its own).**
   The numbers the README and the website show. `runz --bench-pp 4096 --n 128` on a real text (a kernel source of this
   repository), nothing set, no drafting. The cards: one uncounted start, then two; each start's first prompt is left

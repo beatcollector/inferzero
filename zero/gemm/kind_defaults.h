@@ -702,6 +702,12 @@ struct GpuDefaults {
   // 0 off, 1 on (Q5_K from 4 rows a sub-group), >= 2 minimum rows a sub-group for Q4_K and Q5_K
   int gemv_pair64 = 0;
 };
+// The W8 tile's tokens for a chunk of Mp, no switch set: tile_tm_act32 for f32 activations where the chunk is a whole
+// number of such tiles, else tile_tm; tile_tm too for a build at 128 registers, which 32 tokens overflow (hc_down on
+// the 140T: 2,720 bytes a thread spilled, none at 16)
+inline int tile_tokens(const GpuDefaults& d, int Mp, bool act32, bool g128) {
+  return act32 && !g128 && d.tile_tm_act32 > 0 && Mp % d.tile_tm_act32 == 0 ? d.tile_tm_act32 : d.tile_tm;
+}
 // (2026-12-22, Alchemist: lact-lab's A770 (Windows, #125), ARC_ZE_UNORDERED=1 against the default, A B B A, the same
 //  logits, ARC_ZE_GROUP_CHECK clean: Qwen4 IQ2_XXS fast tg +5.3 %, the 27B +5.9 %, the 9B +1.6 %. The other kinds as
 //  before until measured)
