@@ -80,6 +80,12 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, IQ3_S experts with one scale a row: the right largest value** (`ONE_TOPQ` in `decode_w8_one`). The row's
+  scale comes from the blocks' scales times the codebook's largest value. IQ3_S took IQ3_XXS's 62, but its codebook ends
+  at 15 and its `d` has no factor of 1/4, so the rows used -31..31 of int8.
+  - Computed on the CPU from 1,092 rows of the 91 IQ3_S expert matrices of Qwen4 35B-A3B GSQ-RCO IQ3_S (123 in all), the
+    rounding error's power over the weights': 1.4e-3 -> 9.9e-5; largest int8 value 31 -> 127.
+  - Not measured yet: the KL of a whole model. The kernel does the same work, so no speed was timed.
 - **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on the GPUs with XMX**
   (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
   nothing ahead. The staging halves now alternate over the layers with experts, not by the layer's number.
