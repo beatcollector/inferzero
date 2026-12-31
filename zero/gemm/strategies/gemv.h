@@ -707,6 +707,15 @@ void plan_gemv_mt(const GpuWeight& w, int acc, gemm::GemvMtParams& m) const {
 }
 
 // the one-token kernel's options for w and its plan g (mm_gemv; gemv_g3 adds -DG3 to the same: the same arithmetic)
+// ARC_GEMV_Q6_FIRST=1 / 0 (else the kind's, GpuDefaults::gemv_q6_first; 2026-12-31): one token's Q6_K matrices at 2-4
+// rows a sub-group on decode.cl -DGV_Q6F, every row's reads before the first is used. Bit-identical. =1 only on kinds
+// with 64-byte registers: 0.6-4.4 KB of spill a thread on the others (ocloc 26.40, dg2-g10, arl-h, mtl-h)
+bool gemv_q6_first(const GpuWeight& w, bool vk, int rows, int split, bool fused) const {
+  static const int env = getenv("ARC_GEMV_Q6_FIRST") ? atoi(getenv("ARC_GEMV_Q6_FIRST")) : -1;
+  const gemm::GpuDefaults& gd = gemm_defaults();
+  return (env < 0 ? gd.gemv_q6_first : env != 0 && gd.grf128) && vk && w.type == GGML_Q6_K && rows >= 2 && rows <= 4 &&
+         split <= 1 && !fused;
+}
 std::string gemv1_defs(const GpuWeight& w, const gemm::GemvParams& g) {
   const int fz = g.fused ? 1 : 0;
   const bool vk = g.vk;
@@ -737,7 +746,8 @@ std::string gemv1_defs(const GpuWeight& w, const gemm::GemvParams& g) {
                            (wide ? " -DGEMV_WIDE=" + std::to_string(wide) : gemv_pf_def(g.pf)) + iq3t_def(w) +
                            gv_words_def(w) + gv_mask_def(w, vk) + gv_sgn_def() +
                            (fz ? std::string() : gv_deep_def(w, vk)) +
-                           (g.pair64 ? " -DGEMV_PAIR64" : "");
+                           (g.pair64 ? " -DGEMV_PAIR64" : "") +
+                           (gemv_q6_first(w, vk, grows, split, g.fused) ? " -DGV_Q6F" : "");
   return defs;
 }
 // (ARC_ZE_GROUP_CHECK, zrt::group_note: the next GEMV reads its weight and writes C's columns c_off .. c_off + N - 1

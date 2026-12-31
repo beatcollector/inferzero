@@ -435,6 +435,12 @@ int main() {
       d(K::Xe2HPG, 0).gemv_round == 0 && d(K::XeHPG, 4096).gemv_round == 0 &&
           d(K::XeLPGPlus, 1024).gemv_round == 0 && d(K::XeLPG, 896).gemv_round == 0 &&
           d(K::XeHPC, 4096).gemv_round == 0 && d(K::XeLP, 672).gemv_round == 0);
+  def("one token's Q6_K, every row's reads first: the kinds with 64-byte registers (ARC_GEMV_Q6_FIRST, 2026-12-31)",
+      d(K::Xe2HPG, 1280).gemv_q6_first && d(K::Xe2HPG, 2048).gemv_q6_first && d(K::Xe2HPG, 0).gemv_q6_first &&
+          d(K::Xe2LPG, 512).gemv_q6_first && d(K::Xe3LPG, 960).gemv_q6_first);
+  def("... not on Alchemist, the 140T, Xe-LPG, a Max or Xe-LP",
+      !d(K::XeHPG, 4096).gemv_q6_first && !d(K::XeLPGPlus, 1024).gemv_q6_first && !d(K::XeLPG, 896).gemv_q6_first &&
+          !d(K::XeHPC, 4096).gemv_q6_first && !d(K::XeLP, 672).gemv_q6_first);
   // (the rows the box's runs printed, before and after: {matrix rows, before, after} on 1,280 threads)
   struct Rows { int N, was, now; bool q8_0, head; };
   const Rows seen[] = {{3072, 2, 3, false, false},     // Nanbeige4.3 Q6_K: down

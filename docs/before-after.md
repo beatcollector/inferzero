@@ -80,6 +80,36 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-31, one token's Q6_K matrices: every row's reads before the first is used, the default on the B-series and
+  on Lunar and Panther Lake** (`ARC_GEMV_Q6_FIRST=1`; `zero/kernels/decode.cl` `-DGV_Q6F`,
+  `zero/gemm/strategies/gemv.h` `gemv_q6_first`). Before (`=0`): the compiled loop waited for one row's weights
+  before it asked for the next row's, so a thread had one row's bytes under way at any number of rows, and two lanes
+  each loaded the same low bits. Now it asks for all 3 or 4 rows' first, and at 2 and 4 rows a lane reads one row of
+  each pair, with no load made twice for the low bits: 1,152 bytes asked for a pair of rows instead of 2,176, for 840
+  used.
+  The box's B580 (Linux, 1,280 threads), real text, `runz --tokens-file`, a prompt of 2,048 tokens (Nanbeige4.3)
+  and 4,096 (the 9B), then 256 generated, off / on / on / off twice. The runs used the test form of this default
+  (`ARC_GV_Q6=9`, the same kernel code); the 35B (a prompt of 2,048, off / on / on / off once) the default itself. The
+  logits are equal bit for bit, with Spark-X2.6 Q6_K and Qwen4 UD-IQ4_XS too:
+
+  | Model | off, tok/s | on, tok/s | |
+  |---|---|---|---|
+  | Nanbeige4.3 3B Q6_K | 50.66, 50.64, 50.63, 50.63 | 57.96, 57.96, 57.95, 57.95 | +14.4 % |
+  | Qwen3.5 9B UD-Q4_K_XL | 60.20, 60.20, 60.18, 60.20 | 63.69, 63.69, 63.69, 63.68 | +5.8 % |
+  | Qwen3.6 35B-A3B UD-IQ4_XS (only its head is Q6_K) | 80.40, 80.39 | 81.75, 81.58 | +1.6 % |
+
+  - GPU ms a token and the bytes read a second (the card reads 453 GB/s). Nanbeige4.3: gate + up 7.25 -> 6.20 ms (329
+    -> 385 GB/s), down 4.12 -> 3.57 (290 -> 334), qkv 2.90 -> 2.52 (299 -> 344), `o` 2.40 -> 2.08 (284 -> 329), the
+    head 1.18 -> 1.00 (355 -> 417). The 9B: the head 2.36 -> 1.96 (355 -> 425), its Q6_K down 2.09 -> 1.72 (297 ->
+    360), qkv 0.93 -> 0.77 (296 -> 356); `v`, 1 row a sub-group and so not on this form, 0.114 -> 0.116.
+  - What gives it, by rows (Nanbeige4.3, the order alone against both): at 2 rows gate + up 7.25 -> 7.04 against 6.20,
+    qkv 2.90 -> 2.93 against 2.52: the shared low bits. At 3 rows (down, `o`) there is no shared form, and the order
+    alone is the gain above. 4 rows (the heads, the 9B's down) were timed with both only.
+  - Alchemist, the 140T and Xe-LPG keep the old loop: on 32-byte registers the form needs 0.6 to 4.4 KB of spill a
+    thread (ocloc 26.40).
+  - Qwen4 does not take the form: its only Q6_K product a token, the head, runs two int8 passes in one read (`-DQ2F`).
+  - Not timed: the B70, B60, B570, B50 and the iGPUs (set by architecture).
+
 - **2026-12-31, one token's rows a sub-group by rounds of the threads, the default on the B-series and on Lunar
   and Panther Lake** (`ARC_GEMV_ROUND=2`; `zero/gemm/kind_defaults.h` `one_round_rows`,
   `round_rule_rows`; `zero/gemm/strategies/gemv.h`). Before (`=0`): the rows by weight type and height, which left a

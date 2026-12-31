@@ -401,6 +401,7 @@ struct GpuDefaults {
   bool xw_gu48 = false;     // the FFN's gate / up big tile at 4 x 8 sub-groups, as ARC_GEMM_XW_SLM_WG_GU=4,8
   int kv8r = 0;             // Qwen4's balanced mode: the int8 cache's rows rotated, one scale a row, as ARC_KV_V8R
   int gemv_round = 0;       // one token's rows a sub-group: one round of the threads a matrix (ARC_GEMV_ROUND)
+  bool gemv_q6_first = false;  // one token's Q6_K: every row's reads before the first is used (ARC_GEMV_Q6_FIRST)
   int gemv_mt_rows = 0;     // 2-8 rows: gemv_mt's (not gemv_mt_v's) rows a sub-group at least (0: by the rule)
   // the MTP drafts' output head rows, the most common tokens (ARC_MTP_VOCAB's default; 0: the full head; the text
   // is the same either way, drafts only): 65536 on the B-series since 2026-12-19 (a B70, #122, Qwen4 UD-Q4_K_XL fast
@@ -987,6 +988,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  docs/before-after.md. A Pro B70 (#122): 68.4 -> 73.2, 83.0 -> 83.5. The other B-series cards, Lunar and Panther
   //  Lake by architecture. Alchemist, and the 140T with it, wait for an A770's run)
   d.gemv_round = (k == Kind::Xe2HPG ? threads > 0 : x16) ? 2 : 0;
+  // (2026-12-31, bit for bit, a B580: Nanbeige4.3 Q6_K 50.6 -> 58.0 tok/s, Qwen3.5 9B 60.2 -> 63.7. The other B-series
+  //  cards, Lunar and Panther Lake by architecture: 64-byte registers. On the 32-byte ones the form spills)
+  d.gemv_q6_first = x16;
   d.h8_rows = !d.norm_one;
   // (2026-12-23, #284's approach on 16 lanes, bit for bit: a B580's Qwen4 pp4096, UD-IQ2_XXS / UD-IQ4_XS: hc_upmix fast
   //  127.7 -> 70.5 / 114.3 -> 67.0 ms, precise 101.7 -> 70.1 / 97.2 -> 67.8 ms. The B-series; Lunar Lake
