@@ -10,6 +10,11 @@
   15,000. Experts that still come from the SSD take the copy engine as before. Not timed in an x16 slot, on other cards
   or on Windows, where the driver may decide differently: the log says who writes. Where the RAM cannot hold every
   expert, the switch does nothing.
+- **Mixture-of-experts models on Arc A-series cards: a crash fixed that 2026.12.31.01 brought in.** With a model whose
+  experts do not all fit on the card, the program could end in the middle of a prompt with "Abort was called at 94 line
+  in file ... linear_stream.h". The step that drops old bytes after experts are copied handed Intel's driver one entry
+  an expert; for some hundred experts that is more than the driver makes room for. It now hands over one entry for each
+  piece of the expert cache. On 2026.12.31.01, `ARC_XFENCE=0` avoids the crash. B-series cards were not affected.
 
 ## 2026-12-31: released as 2026.12.31.01
 
