@@ -85,6 +85,7 @@ That property is what every speed change is held to:
   at 15 and its `d` has no factor of 1/4, so the rows used -31..31 of int8.
   - Computed on the CPU from 1,092 rows of the 91 IQ3_S expert matrices of Qwen4 35B-A3B GSQ-RCO IQ3_S (123 in all), the
     rounding error's power over the weights': 1.4e-3 -> 9.9e-5; largest int8 value 31 -> 127.
+  - It concerns prompt chunks of 1,152 tokens or more (`ARC_MOE_GEMM_MIN`); shorter ones take another product.
   - Not measured yet: the KL of a whole model. The kernel does the same work, so no speed was timed.
 - **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on the GPUs with XMX**
   (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
