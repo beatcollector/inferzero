@@ -249,7 +249,8 @@ struct AttnPlan {
   //  shows the cost; one GPU never reads it)
   int qsh = 0;
   // (qsl with the int8 KV cache's f16 ring, attn_decode: the ring's keys a split, 16, 32, 64 or 128 (-DRING_KEYS,
-  //  2026-12-26); 0: one split reads the whole ring, one value a lane at a time)
+  //  2026-12-26); 0: one split reads the whole ring, one value a lane at a time. The kind's entry,
+  //  KindAttn::dec_rk)
   int rk = 32;
 };
 
@@ -572,6 +573,7 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   if (p.ds_from < 0) p.ds_from = -1;
   p.qsl = qsl.set ? std::clamp(qsl.v, 0, 2) : 1;
   p.qsh = qsh.set ? std::clamp(qsh.v, 0, 512) : 0;
+  p.rk = k.dec_rk;
   if (rk.set) p.rk = rk.v <= 0 ? 0 : rk.v <= 16 ? 16 : rk.v <= 32 ? 32 : rk.v <= 64 ? 64 : 128;
   return p;
 }

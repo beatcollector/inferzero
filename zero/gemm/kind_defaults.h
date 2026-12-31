@@ -89,6 +89,10 @@ struct KindAttn {
   //  Qwen4 only, Flash Next's KL was not run. Off until a card of the kind has timed it; the B-series on, below)
   bool qfx = false;
   bool q8_buf2 = false;  // (above, beside q8_k4)
+  // (one token of Qwen4's / Flash Next's balanced mode: the f16 window's keys a split of attn_decode, the plan's rk,
+  //  2027-01-01, KL-checked. 32 on every kind: a B580 timed it, the others by architecture, the same kernel and no
+  //  register spill more on any)
+  int dec_rk = 32;
 };
 // (Alchemist, no 16-lane XMX: attn_q8 on DP4a, attn_dsplit from 16,384 (a discrete card), attn_fa at 1 sub-group a
 //  work-group (fz 1) since 2026-12-11: hansong80's A770, #125, A B B A, Qwen4 35B precise tg128 +2.4 % after 512 and
