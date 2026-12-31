@@ -364,7 +364,7 @@ __kernel void gx_recur(__global const ushort* y, __global const float* g, __glob
 __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(FS_T * 16, 1, 1)))
 __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, __global const float* cw,
     __global const float* g, __global const float* S, __global ushort* o, __global float* Sout,
-                      int tiles, float eps) {
+                      int T, int tiles, float eps) {
   __local ulong8 slm[FS_N / 64];
   const uint sb = (uint)(ulong)slm;
   const int kh = get_group_id(0), sg = get_sub_group_id(), sl = sg % 8, h = kh + sg / 8 * NK, lane =
@@ -395,6 +395,13 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
       if (b + 3 < tiles) { FX_AHEAD(xa + (size_t)(b + 3) * 16 * C, sl) FX_AHEAD(xv + (size_t)(b + 3) * 16 * C, sl) }
       ushort16 ra, rv;
       FX_RD(ra, xa + (size_t)(b + 1) * 16 * C, sl) FX_RD(rv, xv + (size_t)(b + 1) * 16 * C, sl)
+      // (rows past the chunk's end hold whatever the buffer held: their gates are 0, but 0 x inf is NaN, in the state)
+      if ((b + 2) * 16 > T) {
+        _Pragma("unroll") for (int i = 0; i < 16; ++i) {
+          const bool on = (b + 1) * 16 + i < T;
+          ((ushort*)&ra)[i] = on ? ((const ushort*)&ra)[i] : 0, ((ushort*)&rv)[i] = on ? ((const ushort*)&rv)[i] : 0;
+        }
+      }
       half16 y;
       if (qk) {
         float16 y2;
@@ -514,11 +521,14 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
 #define GX_GATED(x, z) ((x) * (z) / (1.0f + native_exp(-(z))))
 #endif
 // The rows of ssm_out's input: o to unit root mean square over a head times the norm's weights times the gate of z,
-// floats [T][NV 128] (what engine_h8.h's rotation reads). grid (16 * NV, tiles), local (16, 1)
+// floats [M][NV 128] (what engine_h8.h's rotation reads), zeros from T on. grid (16 * NV, M / 16), local (16, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void gx_norm(__global const ushort* o, __global const float* z, __global const float* w, __global float* out,
     int T, int tiles, float eps) {
   const int h = get_group_id(0), b = get_group_id(1);
+  for (int tt = max(b * 16, T); tt < b * 16 + 16; ++tt)
+    intel_sub_group_block_write8((__global uint*)out + (size_t)tt * NV * 128 + h * 128, (uint8)0);
+  if (b >= tiles) return;
   const float8 wv = as_float8(intel_sub_group_block_read8((__global const uint*)w));
   __global const ushort* op = o + ((size_t)h * tiles + b) * TB;
   _Pragma("unroll") for (int q = 0; q < 2; ++q) {  // (8 tokens: 4 pieces of 32 v each, a register of 16 pairs a token)

@@ -65,7 +65,7 @@
         run("gdn_gates", k, 2, gws, lws);
       }
       cl_kernel k = gx_recur_kernel(true);
-      set_args(k, 0, qkv, L.conv_state, L.conv_w, g, L.S, o_, L.S, tiles, eps_l2);
+      set_args(k, 0, qkv, L.conv_state, L.conv_w, g, L.S, o_, L.S, T, tiles, eps_l2);
       size_t g1 = (size_t)nv * 128, l1 = (size_t)nv / hp.ssm_nk * 128;
       launch_bytes((uint64_t)T * (C * 4 + nv * 128 * 2) + 2ull * nv * 128 * 128 * 4);
       run("gdn_recur", k, 1, &g1, &l1);
@@ -93,7 +93,7 @@
     {
       cl_kernel k = kernel("gdnxm", "-DGX_NORM" + gx_nv() + (hp.hc ? " -DGATE_SIGMOID" : ""), "gx_norm");
       set_args(k, 0, o_, z, L.ssm_norm, conv_out_, T, tiles, eps);
-      size_t gws[2] = {(size_t)nv * 16, (size_t)tiles}, lws[2] = {16, 1};
+      size_t gws[2] = {(size_t)nv * 16, (size_t)Mp / 16}, lws[2] = {16, 1};
       launch_bytes((uint64_t)T * nv * 128 * 10);
       run("gated_norm", k, 2, gws, lws);
     }
