@@ -15,7 +15,9 @@ against f32: prose 0.0204 -> 0.0231, code 0.0232 -> 0.0270).
 
 A 4K prompt copies ~10 GB from RAM, ~0.83 s of its ~1 s: about 5,200 tok/s is this card's ceiling with this file,
 whatever the kernels do. So the kernels' full gain shows on cards that hold every expert, with files small enough to
-fit, and on prompts of several chunks, which use a copied expert more than once.
+fit, and on prompts of several chunks, which use a copied expert more than once. Measured so on 2027-01-01, the same
+card and file after a first prompt: 8K 4,144 -> 6,810 tok/s (+64 %), 16K 3,842 -> 6,758 (+76 %), generation after 16K
+61.7 -> 73.1 (+18 %).
 
 The user's rules for it (2026-12-31):
 
@@ -93,10 +95,38 @@ rows' widths, the experts' number, the tokens a tile holds.
 | B580, B60, B50, B70, 140V / 130V, B390 | 16 | threads and local memory of a core, asked from the driver |
 | A770 and the other Alchemist cards | 8 | a tile of its own: the split form (DPASW) where two threads share inputs, its own registers and local memory |
 | Arc 140T / 130T | 8 | from the A770's tile |
-| iGPUs without XMX | - | only what needs no XMX: turned records, halves between steps, fewer launches |
+| iGPUs without XMX (245K, 125H) | - | only what needs no XMX, on DP4a (below) |
 
 No fixed sizes in the code: the kind's entry and the driver's answer give them, and a plan that does not fit falls
 back to today's kernels before anything is laid out anew.
+
+### The iGPUs
+
+**With XMX they share the cards' kernels,** by the lanes of their XMX: one source file, other parameters.
+
+| iGPU | Shares with | Its own |
+|---|---|---|
+| Arc 140V / 130V, B390 | the B580 (16 lanes) | sizes from the driver: cores, threads, local memory |
+| Arc 140T / 130T | the A770 (8 lanes) | the same, and the plain form: the split one (DPASW) is Alchemist's only |
+
+- A form that wins on the B580 or the A770 becomes these iGPUs' default by architecture, once it compiles for them
+  without spills and passes the bit or KL check. An owner's timing that shows it slower turns it off there.
+- What was timed slower by owners stays off (docs/tuning.md), whatever the card gained.
+- Nobody waits for an iGPU's owner before the cards' merge.
+
+**All iGPUs, with XMX or not, share the computer's RAM.** So the turned records take the place of the file's, never a
+second copy; there is no PCIe copy to save; and what saves memory traffic (halves between steps, fewer reads) counts
+for more than on a card.
+
+**Without XMX (Xe-LPG: the 245K, the 125H)** each part is a DP4a or float form, timed on the 245K:
+
+1. A profile of Qwen4 UD-IQ4_XS, Fast, a 4K prompt (485 tok/s today): the share of each part.
+2. What Xe-LPG has already is ticked off: one scale a row is on there in Fast and Precise.
+3. The rest in the order of the profile. Candidates: records turned at load, IQ4_XS's values from a formula instead of a
+   table, longer integer sums before the float step, the mixers' streams as halves with the norm folded in, the DeltaNet
+   in blocks of 16 tokens, small launches merged.
+4. H, the output head in two steps, needs no XMX: its 245K run is in the queue.
+5. A form that wins on the 245K is the default on the 125H too, the same kind of GPU.
 
 ## The modes
 
@@ -120,7 +150,9 @@ Each step: bits or KL, A B B A, the launch budget, off by default first, then a 
 5. **M merged for Qwen4 and Flash Next,** then for Alchemist; NemoChonk's streams.
 6. **H, the output head in two steps:** no DPAS needed, so for every kind and every model; one-token generation gains.
 7. **L and S:** the launches of a token, model by model; the state's updates in a list for the DeltaNet hybrids.
-8. **D and A:** the dense products and the sparse attention, against our H8 and shared key lists; whichever is faster
+8. **The iGPUs:** those with XMX with each merge above, by architecture; Xe-LPG from its profile on, beside the steps
+   above and behind the cards' generation work.
+9. **D and A:** the dense products and the sparse attention, against our H8 and shared key lists; whichever is faster
    stays, for each kind.
 
 Steps 4 and 6 do not wait for one another, and a step that waits for the box does not hold up the writing of the next.
