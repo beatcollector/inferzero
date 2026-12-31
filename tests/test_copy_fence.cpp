@@ -11,9 +11,10 @@
 //   a kernel counts the words that are not the new value.
 // Ways: event (a plain barrier on the event, the engine's until 2026-12-31), ranges (a memory-ranges barrier on the
 // event, the engine's since: XCache::wait_copies), both (one after the other), host (the host waits for the event and
-// the main list first), done (the host waits for the copies, then a memory-ranges barrier without the event: a prefetch
-// whose layer never came), main (no second list: the copy on the main list between the two kernels, as where the cache
-// copies without a copy engine). 0 bytes touched is the control. Kernels are sent one by one (ARC_BATCH=0), as the engine sends
+// the main list first), done (the host waits for the copies, then a memory-ranges barrier without the event: a
+// prefetch whose layer never came), main (no second list: the copy on the main list between the two kernels, as where
+// the cache copies without a copy engine). 0 bytes touched is the control. Kernels are sent one by one (ARC_BATCH=0),
+// as the engine sends
 // a MoE model's: recorded in lists, an A770 shows nothing.
 //   bin/test_copy_fence [ROUNDS]    a line a case, then ALL OK (the plain barrier may leave old values: said, no
 //                                   error) or the other ways that left some (exit code 3); opens a GPU
