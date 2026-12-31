@@ -24,6 +24,19 @@
     return kernel("hxm", (big ? "-cl-intel-256-GRF-per-thread " : "") + defs, name);
   }
   static std::string hx1_defs(int T) { return " -DTR=" + std::to_string(T); }
+  // hx1_up's outputs a work-group where it quantizes the block's input itself (-DHX_QEND, one row to four), 0: a launch
+  // of its own does (hx1_quant). A group's threads are all four streams' of those outputs, and there are as many groups
+  // as the cores hold one each, in powers of two: 16 of 128 on 20 cores, 8 of 256 on 8
+  int hx1_qend(int T) const {
+    if (T > 4) return 0;
+    int n = 256;
+    while (n > 64 && (size_t)hp.n_embd / n * 2 <= xm_groups()) n /= 2;
+    return n;
+  }
+  std::string hx1_qdefs(int T) const {
+    const int n = hx1_qend(T);
+    return n ? " -DHX_QEND=" + std::to_string(n) : "";
+  }
   bool hx_on(int T) const { return hx_turned_ && T > 8; }
   // hc_gate_'s parts: down's sums [T][4][272] halves, the up projection's input [T][256] halves, the streams' weights
   // [T][4] floats (the last block's and the next one's), the block's input [T][E] halves
@@ -131,20 +144,25 @@
       launch_bytes((uint64_t)hx_n() * (hp.hce() / 256) * 272 + (uint64_t)T * (hp.hce() * 4 + hp.n_embd * 4));
       run("hc_down1", k, 1, &g1, &l1);
     }
+    const int qend = hx1_qend(T);
+    int MM = Mp;
     {
-      cl_kernel k = hx_kernel("hx1_up", "-DHX1_UP" + hx1_defs(T), big);
+      cl_kernel k = hx_kernel("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T), big);
       set_args(k, 0, x_, hco_, hc_lo_, L.hc_norm[b], L.hc_up[b].raw, p, sq, gw, mp, eps, add);
+      if (qend) set_args(k, 11, hco_, aq_, asc_, absum_, MM);
       launch_bytes((uint64_t)hp.hce() * 216 + (uint64_t)T * hp.hce() * 12);
       // (a thread makes 16 outputs and no more: as many groups as all of them take)
-      size_t gu = std::max(g1, ((size_t)hp.hce() + l - 1) / l * l);
-      run("hc_up1", k, 1, &gu, &l1);
+      size_t lu = qend ? (size_t)qend * hp.hc_n : l;
+      size_t gu = qend ? (size_t)hp.hce() : std::max(g1, ((size_t)hp.hce() + l - 1) / l * l);
+      run("hc_up1", k, 1, &gu, &lu);
     }
-    cl_kernel k = hx_kernel("hx1_quant", "-DHX1_QUANT", false);
-    int MM = Mp;
-    set_args(k, 0, mp, hco_, aq_, asc_, absum_, MM, T);
-    const size_t lq = hp.n_embd / 8;
-    size_t gws[2] = {lq, (size_t)Mp}, lws[2] = {lq, 1};
-    run("quant", k, 2, gws, lws);
+    if (!qend) {
+      cl_kernel k = hx_kernel("hx1_quant", "-DHX1_QUANT", false);
+      set_args(k, 0, mp, hco_, aq_, asc_, absum_, MM, T);
+      const size_t lq = hp.n_embd / 8;
+      size_t gws[2] = {lq, (size_t)Mp}, lws[2] = {lq, 1};
+      run("quant", k, 2, gws, lws);
+    }
     rd_bytes += (uint64_t)hx_n() * (hp.hce() / 256) * 272 + (uint64_t)hp.hce() * 216;
     hx_pend_ = false;
     h8_pre_live_ = false, h8_last_K_ = -1;
@@ -243,7 +261,8 @@
       need("hx_quant", "-DHX_QUANT", false);
       for (const char* k : {"hx_stage_down", "hx_stage_up"}) need(k, "-DHX_STAGET");
       for (int T = 1; T <= 8; ++T)
-        need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), T > 4), need("hx1_up", "-DHX1_UP" + hx1_defs(T), T > 4);
+        need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), T > 4),
+            need("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T), T > 4);
       need("hx1_quant", "-DHX1_QUANT", false);
       const auto room = [&](size_t n) { made.push_back(buf(n)); };
       for (int b = 0; b < 2; ++b) room((size_t)hx_n() * W * 2 + 4096), room(W * hp.hc_lr * 2 + 4096);

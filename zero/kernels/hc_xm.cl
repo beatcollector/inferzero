@@ -531,7 +531,8 @@ __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global
 // ==== A pass of 1 - 8 rows (TR): generation, a check of drafts. The projections' rows lie 16 side by side (dword x of
 // the group's row r at x * 16 + r; zero/gemm/strategies/mixer_xm.h turns them at load): down Q8_0 (68 dwords for 256
 // values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d). The
-// streams stay floats. Three launches a mixer, the block output's step into the streams inside the first two
+// streams stay floats. Two launches a mixer, three from five rows on; the block output's step into the streams is in
+// the first two
 #define KS (HC * E / 512)   // (slices of 512 values the down projection's sums are made in, KC a stream)
 #define KC (KS / HC)
 #define DNR (LR + 16)      // (the down projection's rows)
@@ -728,11 +729,14 @@ __kernel void hx1_downg(__global const float* x, __global const float* out, __gl
 // (add); lo's inject logits into inj for the next step. A work-group makes the up projection's input once. An item is
 //  16 rows of w. grid (groups * L), local L
 // (the 16 rows' values of a stream: the block's output added, normed, gated)
-// -DHX_QEND (one row to four): a work-group has 256 outputs of all four streams, so it adds the streams itself and
-// makes the block's input as hx1_quant does (mixed, aq, asc, absum); mp is not written. hx1_quant's launch and the wait
-// for it go
+// -DHX_QEND=n (one row to four): a work-group has n outputs (64, 128 or 256) of all four streams, so it adds the
+// streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum; rows T .. M - 1 are left as they
+// are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L), local L = n * HC: a thread for
+// 16 rows of w
 #ifdef HX_QEND
-#define HX_OUTV(val) intel_sub_group_block_write((__local uint*)ms + (size_t)(t * HC + c) * 256 + e % 256, as_uint(val))
+#define QG (HX_QEND / 16)  // (a stream's threads in a work-group)
+#define HX_OUTV(val) \
+  intel_sub_group_block_write((__local uint*)ms + (size_t)(t * HC + c) * HX_QEND + e % HX_QEND, as_uint(val))
 #define HX_QARG , __global float* mixed, __global char* aq, __global float* asc, __global ushort* absum, int M
 #else
 #define HX_OUTV(val) intel_sub_group_block_write((__global uint*)mp + ((size_t)t * HC + c) * E + e, as_uint(val))
@@ -759,7 +763,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
                          int add HX_QARG) {
   __local ushort la[TR * LR];
 #ifdef HX_QEND
-  __local float ms[TR * HC * 256];
+  __local float ms[TR * HC * HX_QEND];
 #endif
   const int ng = get_num_groups(0), nsg = get_num_sub_groups(), sg = get_sub_group_id(), lane =
       get_sub_group_local_id();
@@ -822,7 +826,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 #else
   // (the rows asked for before the wait)
 #ifdef HX_QEND
-  const int vi = sg / 16 * (E / 16) + get_group_id(0) * 16 + sg % 16;
+  const int vi = sg / QG * (E / 16) + get_group_id(0) * QG + sg % QG;
 #else
   const int vi = get_group_id(0) + sg * ng;
 #endif
@@ -860,11 +864,11 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
   HX_EPILOGUE
 #ifdef HX_QEND
   barrier(CLK_LOCAL_MEM_FENCE);
-  for (int i = sg; i < TR * 8; i += nsg) {  // (32 values of a row)
-    const int t = i / 8, b = i % 8, e0 = get_group_id(0) * 256 + b * 32;
+  for (int i = sg; i < TR * (QG / 2); i += nsg) {  // (32 values of a row)
+    const int t = i / (QG / 2), b = i % (QG / 2), e0 = get_group_id(0) * HX_QEND + b * 32;
     float2 v = 0;
     _Pragma("unroll") for (int c = 0; c < HC; ++c) v += as_float2(intel_sub_group_block_read2((__local const uint*)ms
-        + (t * HC + c) * 256 + b * 32));
+        + (t * HC + c) * HX_QEND + b * 32));
     intel_sub_group_block_write2((__global uint*)mixed + (size_t)t * E + e0, as_uint2(v));
     const float a = sub_group_reduce_max(fmax(fabs(v.x), fabs(v.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
     const int i0 = convert_int_rte(v.x * r), i1 = convert_int_rte(v.y * r), s0 = sub_group_reduce_add(i0), s1 =

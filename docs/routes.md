@@ -65,7 +65,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `hc_x.cl` | `hc_upmix` | Phase 2 (the Qwen4 pilot, its blocks) | the HC mixers' up projection and gated mean in one launch, `zero/gemm/strategies/mixer.h` | test_hc, golden Qwen4 | old default |
 | `hc_xm.cl` | `hx1_down` | item 7 | Mixer strategy, the down projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_downg` | item 7 | Mixer strategy, the same for 8 cores (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx1_quant` | item 7 | Mixer strategy, the block input of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx1_quant` | item 7 | Mixer strategy, the block input of 5-8 rows (up to 4: inside `hx1_up`) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_up` | item 7 | Mixer strategy, the up projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_add` | item 7 | Mixer strategy, a block's output into a chunk's streams | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_down` | item 7 | Mixer strategy, a chunk's down projection and the streams' rms | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
