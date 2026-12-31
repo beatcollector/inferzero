@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-31: released as 2026.12.31.01
+
 - **Mixture-of-experts models on Arc A-series cards: right logits with `ARC_XSPLIT=1`.** An expert copied to the card
   while other experts were running could be read with a few of its old bytes, left in the GPU's caches. Seen on an
   A770 with this switch, which is off there by default: the logits moved by up to 0.02 and the most likely tokens stayed
