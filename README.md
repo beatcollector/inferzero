@@ -184,8 +184,8 @@ Plain generation, no drafting; the B-series rows read a real text.
 |---|---|---|---|
 | Arc Pro B70, Windows, IQ4_NL | 2,689-2,691 / 2,806-2,807 | 64.6-64.8 | 2026.12.18.05 |
 | Arc Pro B60, Linux, GSQ-RCO IQ3_S | 2,048-2,049 / 1,941-1,942 | 52.9-53.1 | 2026.12.18.05 |
-| Arc B580 12 GB, Linux, UD-IQ4_XS (our test machine) | 1,361-1,362 / – | 34.5; 46.6 after a 2K prompt | prompt: 2026.12.25.01; generation: 2026.12.30.01's code |
-| Arc A770 16 GB, Linux, UD-IQ4_XS (our test machine) | 1,282-1,289 / – | 35.8; 39.9 after a 2K prompt | prompt: 2026.12.25.01; generation: 2026.12.30.01's code |
+| Arc B580 12 GB, Linux, UD-IQ4_XS (our test machine) | 1,468 / – | 43.7; 46.6 after a 2K prompt | 31 December's code, after 2026.12.30.01 |
+| Arc A770 16 GB, Linux, UD-IQ4_XS (our test machine) | 1,321-1,324 / – | 40.0 | 31 December's code, after 2026.12.30.01 |
 | Arc 140T (Core Ultra 9 285H), Linux, UD-Q4_K_XL | 338 / – | 13.2 | 2026.12.18.06 |
 
 </details>
