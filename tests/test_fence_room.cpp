@@ -1,10 +1,6 @@
 // The barrier after expert copies against the command buffer's room (zero/fence_ranges.h). SLOTS slots of 1.97 MB lie
-// in chunks of up to 1 GiB, as in the expert cache of a NemoChonk layer.
-//   bin/test_fence_room old [SLOTS]   one barrier with a range a slot, as until 2026-12-31, over and over, 0 to
-//                                     299 plain barriers before each: on an Alchemist the runtime aborts the process
-//                                     at the buffer's end. Each count is printed before its barrier. (Without the
-//                                     plain ones every buffer takes the same whole number and ends well: no abort in
-//                                     2,000 on an A770)
+// in chunks of up to 1 GiB, as in the expert cache of a NemoChonk layer. (The form until 2026-12-31, a range a slot,
+// aborted NemoChonk itself on an A770, but never this program in 4,000 barriers: it is only timed here)
 //   bin/test_fence_room new [SLOTS]   the engine's form, 12,000 layers, 0 to 299 plain barriers before each so that
 //                                     the buffer's end is met at every fill; then ALL OK
 //   bin/test_fence_room time [SLOTS]  us a layer, host and until the GPU is done: a range a slot, in calls of 16, and
@@ -47,26 +43,6 @@ int main(int argc, char** argv) {
       ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(l, 1, &len, &p, nullptr, 0, nullptr));
     }
   };
-  if (!strcmp(mode, "old")) {
-    size_t e = 0;  // (the runtime's entries a barrier: whole pages, powers of two aligned to their size)
-    for (const void* s : slots)
-      for (uint64_t a = (uint64_t)(uintptr_t)s / 4096 * 4096, end = ((uint64_t)(uintptr_t)s + rec + 4095) / 4096 * 4096;
-           a < end; ++e) {
-        uint64_t p = 1ull << 32;
-        while (p > end - a || a % p) p /= 2;
-        a += p;
-      }
-    const size_t b = e * 8 + (e + 125) / 126 * 20;
-    printf("%d slots, %zu entries, %zu bytes a barrier: a buffer of 1048576 holds %zu\n", n, e, b, 1048576 / b);
-    for (int i = 1; i <= 2000; ++i) {
-      printf("barrier %d\n", i), fflush(stdout);
-      for (int k = 0; k < i * 37 % 300; ++k) ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 0, nullptr));
-      a_slot(zrt::imm(), slots.size());
-    }
-    zrt::sync();
-    printf("no abort\n");
-    return 0;
-  }
   if (!strcmp(mode, "time")) {
     using clk = std::chrono::steady_clock;
     const char* names[] = {"a range a slot, one call", "a range a slot, calls of 16", "a range a chunk"};
