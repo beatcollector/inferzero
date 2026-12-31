@@ -256,8 +256,8 @@ int main() {
   {  // (Qwen4's experts with one scale a row, ARC_MOE_XM: opt-in until a B580's runs decide)
     bool any = false;
     for (int k = 0; k < (int)K::Count; ++k)
-      for (uint32_t t : {0u, 512u, 1280u, 2048u}) any = any || d((K)k, t).moe_xm;
-    def("Qwen4's experts with one scale a row: off by default on every kind", !any);
+      for (uint32_t t : {0u, 512u, 1280u, 2048u}) any = any || d((K)k, t).moe_xm || d((K)k, t).hc_xm;
+    def("Qwen4's experts with one scale a row, its mixers in 16-bit floats: off by default on every kind", !any);
   }
   {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the kinds with XMX, 2026-12-31)
     bool only = d(K::XeHPG, 4096).xpf_next && d(K::Xe2HPG, 1280).xpf_next;
