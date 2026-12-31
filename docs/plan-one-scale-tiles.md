@@ -26,7 +26,8 @@ The user's rules for it (2026-12-31):
 - "we still need to cover all quant";
 - "keep the fastest one as fast mode within our KL threshold, then controlled KL to balanced, and so on";
 - "don't forget to make for Alchemist too";
-- "at least we cover quants offered by unsloth", "and ISTA Daslab, quants that usually come up in the issues".
+- "at least we cover quants offered by unsloth", "and ISTA Daslab, quants that usually come up in the issues";
+- "make sure all one shared design, when KL and top token match, replace old codes entirely" (2027-01-01).
 
 ## What each part is
 
@@ -44,8 +45,8 @@ The user's rules for it (2026-12-31):
 
 The tile takes each of gate, up and down from one of two sources, chosen for each matrix when the model is loaded:
 **decoded in the tile** (fastest, one decoder a type) or **int8 rows from today's decoders** (every type at once). So
-all types run from the first merge on, and the decoders in the tile follow by use. A type that stays faster with
-today's tile keeps it, with its numbers in docs/before-after.md.
+all types run from the first merge on, and the decoders in the tile follow by use. A type or GPU kind that is slower
+with the new tile is work left to do on the tile, not a reason for two designs ("The old code goes", below).
 
 A file's name says little about its experts: most mix three to six types, layer by layer, and gate, up and down differ.
 Read from the headers of every file that unsloth and ISTA-DASLab offer (2026-12-31; the main types):
@@ -135,6 +136,19 @@ Fast takes the fastest form whose KL stays within ~0.05. Balanced (KL <= 0.015, 
 a scale for 256 columns, the largest channel kept apart. A test with one part or group made exact at a time chooses
 them. The user sees the table of forms before a mode changes. Each model has its own KL run: Qwen4's result does not
 stand for another model.
+
+## The old code goes
+
+One shared design: a part is written once, for every model, weight type and GPU kind, and the planner chooses its
+parameters. No model and no GPU gets a path of its own. The new form replaces the old one entirely, its kernels,
+switches, tests and docs, when for every model, type and kind that used the old one:
+
+1. the KL and the same top token are within the mode's limits, or the bits are equal;
+2. it is not slower (timed on the box's three GPUs; iGPUs with XMX by architecture, unless an owner has timed it);
+3. it needs no more GPU memory or RAM than the old one, or the user has agreed to the cost.
+
+Until then the old form stays for what is left, and the merge names what that is, in QUEUE.md. Its removal is a commit
+of its own right after the last case is covered, so that a fault is easy to trace.
 
 ## Order
 
