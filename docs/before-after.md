@@ -90,6 +90,10 @@ That property is what every speed change is held to:
     in 18 of 33 rows of logits (up to 0.019, the same top tokens).
   - After (a memory-ranges barrier on the slots written): 0 rounds; 33 of 33 rows equal. Also at the prompt's prefetch
     and the background copies of `ARC_XCPU`, where no wrong value was seen.
+  - The B580 showed no old value, with or without it.
+  - Its cost, tok/s, runs in turns, before -> after: A770, Qwen4 generation 49.05 -> 48.91 and 4K prompt 1,398.0 ->
+    1,397.3, 35B generation 79.85 -> 79.79 and prompt 3,013.3 -> 3,013.6; B580, Qwen4 65.06 -> 65.08 and 3,096.0 ->
+    3,096.9, 35B 92.87 -> 92.93 and 4,712.9 -> 4,715.8. All within the runs' spread.
 - **2026-12-31, the 140T's `hc_down` at 16 tokens a tile again** (#127; `gemm::tile_tokens`, `plan_tile`).
   - Before: the 140T gives products of f32 activations 32 tokens a tile (2026-12-20), and `hc_down` its own build at 128
     registers with 16. Since `hc_w8_one` (2026-12-25) fast mode's one pass is such a product, so it got 32 at 128
@@ -99,6 +103,7 @@ That property is what every speed change is held to:
   - Timed by pengsolaris (#127) with `ARC_GEMM_TM=16` on 2026.12.30.01, off / on / off, a real 4K text, UD-IQ4_XS:
     `hc_down` 377.5 / 299.3 / 377.9 ms, the prompt 834.8 / 847.5 / 834.8 tok/s; UD-Q4_K_XL 378.2 -> 298.2 ms, the prompt
     +1.6 %. The switch moves the shared experts' small products to 16 tokens too, no difference there.
+    With the switch, their logits are the same bits as without, after the prompt and after 16 more tokens.
 - **2026-12-31, no change: the experts on 8-lane XMX lose on the 140T too** (#127, pengsolaris; `ARC_MOE_XW8=1
   ARC_MOE_X8=1`, 2026.12.30.01, off / on / on / off, a real 4K text). UD-IQ4_XS: 834.3 / 731.6 / 731.0 / 833.0 tok/s, the
   experts 1,263 -> 1,929 ms; UD-Q4_K_XL: 833.2 -> 711.4 tok/s, 1,289 -> 2,108 ms. DP4a stays the default there, as on
