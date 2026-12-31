@@ -16,6 +16,7 @@
   // layer -> its rows' scales, halves: gate and up [NE][2][F], then down [NE][E]
   std::vector<cl_mem> xm_rows_;
   std::vector<std::vector<char>> xm_done_;  // layer -> the experts whose scales are there
+  int xm_forgets_ = 0;                      // (XCache::forgets when they were made)
   cl_mem xm_ids_ = nullptr, xm_span_ = nullptr;
   cl_mem xm_a1_ = nullptr;  // (a small pass's FFN input with one scale a row: 8 rows of int8, then their scales)
   bool xe_done_ = false;    // (this chunk's outputs are in my_ already)
@@ -109,6 +110,9 @@
 
   // the scales of this layer's resident experts that have none yet
   void xm_rows(const Layer& L) {
+    // (the cache forgot its records: some had failed to load and were zeros, and their scales with them)
+    if (std::exchange(xm_forgets_, xc_->forgets) != xc_->forgets)
+      for (auto& d : xm_done_) std::fill(d.begin(), d.end(), (char)0);
     auto& done = xm_done_[L.il];
     std::vector<int> ids;
     for (int e = 0; e < hp.n_expert; ++e)
