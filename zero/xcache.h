@@ -18,7 +18,9 @@
 #include <list>
 #include <map>
 #include <cstdint>
+#include <cstring>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <vector>
 
@@ -290,6 +292,7 @@ struct XCache {
       //  list and 512 events were left behind at every model switch)
       for (const Fill& F : fills_) zrt::event_wait(F.done);  // (guarded: a split model's abort ends it, then return)
       fills_.clear();
+      cpu_write_free();  // (its threads have ended, joined above)
       wait_ens(0);
       wait_ens(1);
       if (tc_live_) { zrt::event_wait(tc_ev_); tc_live_ = false; }
@@ -1715,6 +1718,89 @@ struct XCache {
   static bool copy_overlap_on() {
     return deep_on() && !zrt::integrated() && zrt::has_copy_engine();
   }
+  // ARC_XPF_CPU=N (discrete cards; opt-in): the deep prefetch's records written into the slots by N CPU threads, not
+  // by the copy engine. Beside a copy on an A770's copy engine nearly every kernel takes 8-13 times as long, wherever
+  // in the layer the copy lies (docs/tuning.md), so the overlap gains nothing there. How: a copy of at most 4 MB from
+  // ordinary memory (not host USM) is one Intel's runtime makes with the CPU, through the card's memory as the CPU
+  // sees it, before the call returns. So a record goes through a small buffer of ordinary memory first. The runtime may
+  // still take the copy engine (a card whose memory the CPU sees only in part, a compressed slot): the copy's event is
+  // then not signalled at the call's return; its thread waits for it, and every later copy goes the usual way.
+  // The slots are free as for the copy engine (see above: no kernel queued reads them), and the main list waits for the
+  // same event, which the host signals here. Not in complement mode, whose demotions copy the slots' old experts first
+  struct CpuWriter {
+    ze_command_list_handle_t list = nullptr;
+    ze_event_handle_t ev = nullptr;
+    std::vector<char> buf;
+  };
+  std::vector<CpuWriter> cpu_w_;
+  std::atomic<int> cpu_ok_{-1};  // (-1: not asked yet, 0: the copy engine, 1: the CPU writes)
+  static int cpu_writers() {
+    static const int n = getenv("ARC_XPF_CPU") ? std::clamp(atoi(getenv("ARC_XPF_CPU")), 0, 4) : 0;
+    return n;
+  }
+  // the threads' lists and events, made once on the caller's thread; false: the copy engine as before
+  bool cpu_write_on() {
+    if (!cpu_writers() || comp() || zrt::integrated() || cpu_ok_ == 0) return false;
+    if (!cpu_w_.empty()) return true;
+    std::vector<CpuWriter> w((size_t)cpu_writers());
+    for (size_t i = 0; i < w.size(); ++i) {
+      const char* kind = "";
+      int ord = 0, idx = 0;
+      w[i].list = zrt::new_copy_list(&kind, &ord, &idx);
+      w[i].ev = zrt::copy_event(6 + (int)i);
+    }
+    cpu_w_ = std::move(w);
+    return true;
+  }
+  void cpu_write_free() {
+    for (CpuWriter& w : cpu_w_) {
+      zrt::list_wait(w.list);
+      zeCommandListDestroy(w.list);
+    }
+    cpu_w_.clear();
+  }
+  // one record into its slot; the runtime took the copy engine: waited for here, and cpu_ok_ is 0 from then on
+  void cpu_write(CpuWriter& w, void* slot, const void* src, size_t rec) {
+    if (w.buf.size() < rec) w.buf.resize(rec);
+    memcpy(w.buf.data(), src, rec);
+    ZE_CHECK(zeEventHostReset(w.ev));
+    ZE_CHECK(zeCommandListAppendMemoryCopy(w.list, slot, w.buf.data(), rec, w.ev, 0, nullptr));
+    const bool by_cpu = zeEventHostSynchronize(w.ev, 0) == ZE_RESULT_SUCCESS;
+    if (!by_cpu) zrt::event_wait(w.ev);
+    int first = -1;
+    if (cpu_ok_.compare_exchange_strong(first, by_cpu ? 1 : 0))
+      LOG_INF("inferzero: a prompt's experts read ahead: written by %s (ARC_XPF_CPU=%d)\n",
+              by_cpu ? "the CPU" : "the copy engine, the driver did not use the CPU", cpu_writers());
+    else if (!by_cpu)
+      cpu_ok_ = 0;
+  }
+  // records [b0, b1) of a round, shared out over the threads; an error of any is thrown here, after all have ended
+  void cpu_write_round(const std::vector<std::pair<int, char*>>& todo, const std::vector<ExpertStore::Req>& reqs,
+                       size_t b0, size_t b1, size_t rec, zrt::Dev* dev) {
+    std::atomic<size_t> next{b0};
+    std::exception_ptr err;
+    std::mutex mu;
+    const bool guarded = zrt::tp_guarded;
+    auto work = [&](CpuWriter& w) {
+      zrt::cur = dev;
+      zrt::tp_guarded = guarded;
+      try {
+        for (size_t j; (j = next.fetch_add(1)) < b1;) cpu_write(w, todo[j].second, reqs[j - b0].src, rec);
+      } catch (...) {
+        next = b1;
+        std::lock_guard<std::mutex> g(mu);
+        if (!err) err = std::current_exception();
+      }
+    };
+    std::vector<std::thread> th;
+    try {
+      for (size_t i = 1; i < cpu_w_.size() && b0 + i < b1; ++i) th.emplace_back(work, std::ref(cpu_w_[i]));
+    } catch (const std::exception&) {  // (no more threads: those that run do it)
+    }
+    work(cpu_w_[0]);
+    for (std::thread& t : th) t.join();
+    if (err) std::rethrow_exception(err);
+  }
   void prefetch_deep(int X) {
     const zrt::WhyDefault why_("expert cache: prefetch");  // (ARC_LAUNCH_STATS: its waits and cuts by cause)
     if (pf_.joinable()) {
@@ -1795,7 +1881,9 @@ struct XCache {
       note_wait();
     }
     pf_hits_.clear();
-    pf_ = std::thread([this, todo = std::move(todo), h, cc, rec, X, ev, pev, dev = &zrt::D(), guarded = zrt::tp_guarded,
+    const bool by_cpu = cpu_write_on();
+    pf_ = std::thread([this, by_cpu, todo = std::move(todo), h, cc, rec, X, ev, pev, dev = &zrt::D(),
+                       guarded = zrt::tp_guarded,
                        comp_hits = comp()] {
       // (its GPU and that GPU's wait limits, as the thread that started it: a split model's copy engine that hangs
       //  ends this wait with an error instead of holding join() for good; one GPU waits as before, without a limit)
@@ -1810,13 +1898,18 @@ struct XCache {
       for (size_t b0 = 0, r = 0; b0 < todo.size(); b0 += R, ++r) {
         const int p = (int)(r & 1);
         ze_event_handle_t pe = pev[p];
-        if (r >= 2) zrt::event_wait(pe);
+        if (r >= 2) zrt::event_wait(pe);  // (records the CPU wrote: signalled below)
         ZE_CHECK(zeEventHostReset(pe));
         char* base = stage[h] + (size_t)p * R * stage_rec;
         const size_t b1 = std::min(todo.size(), b0 + R);
         reqs.clear();
         for (size_t j = b0; j < b1; ++j) reqs.push_back({X, todo[j].first, base + (j - b0) * stage_rec});
         st.read(reqs, 1, false, false);  // (no new tier records on this thread: reserved above)
+        if (by_cpu && cpu_ok_ != 0) {
+          cpu_write_round(todo, reqs, b0, b1, rec, dev);
+          ZE_CHECK(zeEventHostSignal(pe));
+          continue;
+        }
         for (size_t j = b0; j < b1; ++j) {
           ZE_CHECK(zeCommandListAppendMemoryCopy(cc, todo[j].second, reqs[j - b0].src, rec, nullptr, 0, nullptr));
           // (complement mode: copied from the tier, so it leaves the tier at join(), once this list has run)
