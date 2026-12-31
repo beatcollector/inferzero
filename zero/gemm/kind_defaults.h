@@ -493,6 +493,9 @@ struct GpuDefaults {
   // where it is not measured, and on the laptop's 125H (at ~95 % of its bandwidth there: hc_cnorm 422 -> 429-440 ms)
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
+  // ARC_GDN_XM: a prompt chunk's DeltaNet in blocks of 16 tokens and halves on 16-lane XMX (strategies/gdn_xm.h):
+  // 1 the convolution in a launch of its own, 2 inside the recurrence. Off on every kind until it is timed
+  int gdn_xm = 0;
   // a prompt chunk's DeltaNet gates in a launch of their own (gdn_gates) before gdn_recur, not in it (bit for bit): in
   // the recurrence they cost each head's sweep an exp and a log a token. A box's A770 and 245K iGPU, 2026-12-25, pp4096
   bool gdn_gates_apart = false;

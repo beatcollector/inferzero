@@ -2540,6 +2540,13 @@ inline void print_last_launch() {
   fflush(stderr);
 }
 }  // namespace zrt
+// The bytes kernel k spills with this driver, ~0 where the driver does not say: kernels whose inline assembly changes
+// values in place must not spill (a value brought back from memory is an old copy), so their users ask at load
+inline uint32_t kernel_spill(cl_kernel k) {
+  ze_kernel_properties_t kp{};
+  kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
+  return zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS ? kp.spillMemSize : ~0u;
+}
 // Whether a built kernel takes a work-group of x work-items (one dimension): the driver's own answer, as the launch
 // would get it (zeKernelSetGroupSize; kept as the kernel's group size when it is taken). limit: the most the driver
 // reports for it (its sub-groups at most times their size; 0 if not reported). For a plan's hand-set values, before
