@@ -11,7 +11,9 @@
 //   a kernel counts the words that are not the new value.
 // Ways: event (a plain barrier on the event, the engine's until 2026-12-31), ranges (a memory-ranges barrier on the
 // event, the engine's since: XCache::wait_copies), both (one after the other), host (the host waits for the event and
-// the main list first). 0 bytes touched is the control. Kernels are sent one by one (ARC_BATCH=0), as the engine sends
+// the main list first), done (the host waits for the copies, then a memory-ranges barrier without the event: a prefetch
+// whose layer never came), main (no second list: the copy on the main list between the two kernels, as where the cache
+// copies without a copy engine). 0 bytes touched is the control. Kernels are sent one by one (ARC_BATCH=0), as the engine sends
 // a MoE model's: recorded in lists, an A770 shows nothing.
 //   bin/test_copy_fence [ROUNDS]    a line a case, then ALL OK (the plain barrier may leave old values: said, no
 //                                   error) or the other ways that left some (exit code 3); opens a GPU
@@ -91,9 +93,9 @@ int main(int argc, char** argv) {
     CL_CHECK(clSetKernelArg(k, 7, sizeof to, &to));
     CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 1, nullptr, &gws, &lws, 0, nullptr, nullptr));
   };
-  enum Way { kEvent, kRanges, kBoth, kHost };
-  const char* names[] = {"event", "ranges", "both", "host"};
-  int bad_ways[4] = {};
+  enum Way { kEvent, kRanges, kBoth, kHost, kDone, kMain, kWays };
+  const char* names[] = {"event", "ranges", "both", "host", "done", "main"};
+  int bad_ways[kWays] = {};
   bool bad_setup = false;
   uint32_t value = 0;
   for (int block = 0; block < 2; ++block) {
@@ -101,8 +103,10 @@ int main(int argc, char** argv) {
     for (bool during : {false, true})
       for (uint32_t spin : {0u, 100000u})
         for (size_t touch : {(size_t)0, (size_t)256, (size_t)4096, kBytes})
-          for (int way = 0; way < 4; ++way) {
-            if ((way == kRanges || way == kBoth) && !zeCommandListAppendMemoryRangesBarrier) continue;
+          for (int way = 0; way < kWays; ++way) {
+            const bool ranges = way == kRanges || way == kBoth || way == kDone;
+            if (ranges && !zeCommandListAppendMemoryRangesBarrier) continue;
+            if (way == kMain && during) continue;  // (in order on one list: always after the first kernel)
             int hit = 0, wrong_old = 0;
             uint64_t words = 0;
             const uint32_t passes = touch == kBytes ? 4 : 64;
@@ -116,16 +120,18 @@ int main(int argc, char** argv) {
               ZE_CHECK(zeEventHostReset(read_ev));
               ZE_CHECK(zeEventHostReset(copy_ev));
               launch(k, 0, (uint32_t)((kLead + touch) / 4), before, spin, passes, junk);
-              if (!during) {
+              if (!during && way != kMain) {
                 ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), read_ev, 0, nullptr));
                 ZE_CHECK(zeCommandListAppendBarrier(cp, nullptr, 1, &read_ev));
               }
-              ZE_CHECK(zeCommandListAppendMemoryCopy(cp, slot, host, kBytes, nullptr, 0, nullptr));
-              ZE_CHECK(zeCommandListAppendBarrier(cp, copy_ev, 0, nullptr));
+              ZE_CHECK(zeCommandListAppendMemoryCopy(way == kMain ? zrt::imm() : cp, slot, host, kBytes, nullptr, 0,
+                                                     nullptr));
+              if (way != kMain) ZE_CHECK(zeCommandListAppendBarrier(cp, copy_ev, 0, nullptr));
+              if (way == kDone) zrt::list_wait(cp);
               if (way == kHost) zrt::event_wait(copy_ev), zrt::sync();
               if (way == kEvent || way == kBoth)
                 ZE_CHECK(zeCommandListAppendBarrier(zrt::imm(), nullptr, 1, &copy_ev));
-              if (way == kRanges || way == kBoth) {
+              if (ranges) {
                 const size_t n = kBytes;
                 const void* p = slot;
                 ze_event_handle_t* w = way == kRanges ? &copy_ev : nullptr;
@@ -158,7 +164,7 @@ int main(int argc, char** argv) {
   std::string s;
   if (bad_ways[kEvent])
     printf("the plain barrier on the event leaves old values on this GPU (%d rounds)\n", bad_ways[kEvent]);
-  for (int w = kRanges; w < 4; ++w)
+  for (int w = kRanges; w < kWays; ++w)
     if (bad_ways[w]) s += std::string(" ") + names[w];
   if (s.empty()) printf("ALL OK\n");
   else printf("OLD VALUES LEFT BY:%s\n", s.c_str());
