@@ -100,6 +100,7 @@ That property is what every speed change is held to:
   | 125H, Qwen4 GSQ-RCO IQ3_S, Fast | 622-670 | 20.1-20.3 | - |
   | 125H, Qwen3.6 35B-A3B UD-IQ4_XS | 784-795 | 19.7-20.2 | 737-875 at 8K; 21.2-22.0 (12-13) |
 
+  The A770 sits in a PCIe 4.0 x4 slot, the B580 runs at x8: experts that are not on the card cross it.
   Old and new were not run in turns, so a difference of a few percent proves nothing. The 125H's lower generation is
   not explained: the laptop has a fast and a slow state, and had 0.4-2 GB of RAM free in these runs.
 

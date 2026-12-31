@@ -166,6 +166,8 @@ The default mode (Balanced) / Fast (`--mode fast`). Generation after a 512-token
 | Core Ultra 5 125H, Windows, GSQ-RCO IQ3_S | – / 622-670 | – / 20.1-20.3 | 31 December's code, after 2026.12.30.01 |
 | Core Ultra 5 245K, Linux, UD-IQ4_XS (our test machine) | 217 (a 16K prompt) / 485 | – / 20.0 | Balanced: 2026.12.30.01's code; Fast: 31 December's |
 
+Our test machine's A770 sits in a PCIe 4.0 x4 slot, its B580 runs at x8. 31 % of UD-IQ4_XS's experts do not fit on the
+A770 and cross that slot, so one at x16 should read prompts faster (not measured); the smaller UD-IQ2_XXS fits.
 Our test machine's rows and the 140T's read a real code text; they are repeat passes, the first prompt after loading is
 slower. The B60's Balanced prompt was timed with the profiler on. With MTP drafting, in Fast mode on code: 187 tok/s on
 the B70, 125-135
