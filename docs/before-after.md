@@ -95,6 +95,42 @@ That property is what every speed change is held to:
   - Memory: 0.14-0.17 GiB a card for the second planes, out of the expert cache; the memory plan counts them.
   - Saved chats and system prompts of these runs lie in a folder of their own (`-q4`), so none made with the numbers of
     before is gone on from.
+  - Checked on an A770 and a B580 with the made-up model (tools/make_tiny_flashnext.cpp): the default gives the bits of
+    `ARC_FN_QWEN4=1` in balanced and precise on the A770; fast there, and every mode on the B580, the bits of before.
+    A 512-token chunk on the A770 takes 204 launches for 183 and 741,844,608 activation bytes for 1,059,923,584, a token
+    the same 93; the profiled chunk 67.2 ms for 74.4 (tests/launch_budget.txt says which launches).
+- **2026-12-31, a prompt's experts written into the card by the CPU, an A770: prompts +30 to +57 %** (`ARC_XPF_CPU=1`,
+  opt-in). Beside a copy on the card's copy engine nearly every kernel takes 4 to 13 times as long; written by a CPU
+  thread through the card's memory window, the same experts leave the kernels at full speed, though the copies are slower
+  (4.7 against 5.2 GB/s). Qwen4 UD-IQ4_XS, an A770 16 GB in a PCIe 4.0 x4 slot, Linux, real code as text, off / on / on /
+  off / off / on, one first prompt after the load and two more a run, the lowest and highest of all:
+
+  | Mode, prompt | Off, tok/s | On, tok/s | | First prompt, off | First prompt, on |
+  |---|---|---|---|---|---|
+  | balanced, 4,096 | 1,385-1,387 | 2,171-2,175 | +57 % | 1,194-1,232 | 1,174-1,223 |
+  | balanced, 15,000 | 1,611-1,612 | 2,087-2,088 | +30 % | 1,549-1,550 | 1,736-1,742 |
+  | fast, 4,096 | 1,835-1,837 | 2,869-2,888 | +57 % | 1,428-1,458 | 1,442-1,457 |
+  | fast, 15,000 | 2,218-2,221 | 3,050-3,055 | +38 % | 2,107-2,117 | 2,436-2,443 |
+
+  The logits of a 15,000-token prompt (four chunks, 3,724 experts written by the CPU and 3,793 by the copy engine) are
+  equal bit for bit, twice. With every expert written by the CPU, those from the SSD too, the first prompt was slower
+  (balanced, 4,096: 1,179-1,235 -> 985-1,026): it read and wrote in turn, so they stay on the copy engine. Two threads
+  gave the same as one in balanced. Closed: starting the copy engine's copies 8, 16, 24 or 32 ms later (the prompt's
+  2,270 ms became 2,255, 2,271, 2,248 and 2,455). Not timed: an x16 slot, other cards, Windows.
+
+- **2026-12-31, decoded experts kept in RAM on an Arc 140T: prompts +12 %** (`ARC_MOE_W8_CACHE_GB=24`, opt-in; a
+  measurement, no change). pengsolaris (#127), 64 GB of RAM, Linux, release 2026.12.30.01, Qwen4 UD-IQ4_XS in fast mode,
+  a real text of 4,096 tokens, off / on / on / off with `ARC_GEMM_TM=16` in every run, passes 1 and 2:
+
+  | | Off | On | |
+  |---|---|---|---|
+  | Prompt, tok/s (mean of 4 passes) | 848.5 | 949.6 | +11.9 % |
+  | `decode_w8` | 794 ms | 275 ms | 842 -> 510 launches |
+  | The GPU's total | 4,790 ms | 4,279 ms | the other kernels unchanged |
+  | The first pass after the start | 843.6-845.1 | 681.0, 775.0 | the copies are made in it |
+
+  332 of 480 expert groups kept, 23.99 GiB of RAM; 36 GiB were left free. The logits are the same bits with nothing set,
+  with `ARC_GEMM_TM=16` and with both switches, after the prompt and after 16 more tokens.
 - **Experts copied while kernels run: the old bytes dropped from the GPU's caches (2026-12-31, `ARC_XFENCE`, on by
   default on discrete cards)** (`zero/xcache.h` `wait_copies`, `tests/test_copy_fence.cpp`).
   - The fault: an expert kernel's block reads run a little past its expert's last row, into the next slot. When the copy
@@ -105,6 +141,10 @@ That property is what every speed change is held to:
     in 18 of 33 rows of logits (up to 0.019, the same top tokens).
   - After (a memory-ranges barrier on the slots written): 0 rounds; 33 of 33 rows equal. Also at the prompt's prefetch
     and the background copies of `ARC_XCPU`, where no wrong value was seen.
+  - The B580 showed no old value, with or without it.
+  - Its cost, tok/s, runs in turns, before -> after: A770, Qwen4 generation 49.05 -> 48.91 and 4K prompt 1,398.0 ->
+    1,397.3, 35B generation 79.85 -> 79.79 and prompt 3,013.3 -> 3,013.6; B580, Qwen4 65.06 -> 65.08 and 3,096.0 ->
+    3,096.9, 35B 92.87 -> 92.93 and 4,712.9 -> 4,715.8. All within the runs' spread.
 - **2026-12-31, the 140T's `hc_down` at 16 tokens a tile again** (#127; `gemm::tile_tokens`, `plan_tile`).
   - Before: the 140T gives products of f32 activations 32 tokens a tile (2026-12-20), and `hc_down` its own build at 128
     registers with 16. Since `hc_w8_one` (2026-12-25) fast mode's one pass is such a product, so it got 32 at 128
@@ -114,6 +154,7 @@ That property is what every speed change is held to:
   - Timed by pengsolaris (#127) with `ARC_GEMM_TM=16` on 2026.12.30.01, off / on / off, a real 4K text, UD-IQ4_XS:
     `hc_down` 377.5 / 299.3 / 377.9 ms, the prompt 834.8 / 847.5 / 834.8 tok/s; UD-Q4_K_XL 378.2 -> 298.2 ms, the prompt
     +1.6 %. The switch moves the shared experts' small products to 16 tokens too, no difference there.
+    With the switch, their logits are the same bits as without, after the prompt and after 16 more tokens.
 - **2026-12-31, no change: the experts on 8-lane XMX lose on the 140T too** (#127, pengsolaris; `ARC_MOE_XW8=1
   ARC_MOE_X8=1`, 2026.12.30.01, off / on / on / off, a real 4K text). UD-IQ4_XS: 834.3 / 731.6 / 731.0 / 833.0 tok/s, the
   experts 1,263 -> 1,929 ms; UD-Q4_K_XL: 833.2 -> 711.4 tok/s, 1,289 -> 2,108 ms. DP4a stays the default there, as on

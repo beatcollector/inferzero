@@ -545,6 +545,7 @@ ARC_XMX_FORCE	the wide-tile XMX GEMM and the GPU kind	yes	sweep,kind	catalog + t
 ARC_XMX_Q8_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_XMX_SPEED	the wide-tile XMX GEMM and the GPU kind	yes	kind	stays hidden: test / log / profile
 ARC_XMX_TRY	the wide-tile XMX GEMM and the GPU kind	yes	kind	stays hidden: test / log / profile
+ARC_XPF_CPU	the expert cache and its file	no	kind	registry row
 ARC_XPF_MIN	the expert cache and its file	no	docs	registry row
 ARC_XPLACE	the expert cache and its file	no	kind	registry row
 ARC_XPLACE_SLOW_TEST	tests	no	docs	stays hidden: test / log / profile

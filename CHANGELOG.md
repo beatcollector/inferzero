@@ -8,6 +8,17 @@
   stays far inside the limits (KL 0.0006 and 0.0004, the same first choice at 99.6 and 99.8 % of the positions). It
   takes 0.14-0.17 GiB a card from the expert cache. Chats and system prompts saved before are processed again once.
   Fast mode and every other GPU stay as they were. `ARC_FN_QWEN4=0` turns it off.
+- **Much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged; opt-in,
+  `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
+  slows the kernels that run beside it by 4 to 13 times; with the switch a CPU thread writes the experts instead. Qwen4
+  UD-IQ4_XS on an A770 in an x4 slot, a 4K prompt: balanced 1,386 -> 2,173 tok/s, fast 1,836 -> 2,879; 15,000 tokens:
+  1,612 -> 2,087 and 2,219 -> 3,052. The first prompt after a load is about as fast as before at 4K, 12-16 % faster at
+  15,000. Experts that still come from the SSD take the copy engine as before. Not timed in an x16 slot, on other cards
+  or on Windows, where the driver may decide differently: the log says who writes. Where the RAM cannot hold every
+  expert, the switch does nothing.
+
+## 2026-12-31: released as 2026.12.31.01
+
 - **Mixture-of-experts models on Arc A-series cards: right logits with `ARC_XSPLIT=1`.** An expert copied to the card
   while other experts were running could be read with a few of its old bytes, left in the GPU's caches. Seen on an
   A770 with this switch, which is off there by default: the logits moved by up to 0.02 and the most likely tokens stayed
