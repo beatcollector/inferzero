@@ -98,7 +98,7 @@ $rules = @(
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^XHOST', 'the expert cache and its file', 'no'),
-  @('^XPF_CPU', 'the expert cache and its file', 'no'),
+  @('^XPF_(CPU|NEXT)', 'the expert cache and its file', 'no'),
   @('^(XCACHE_GB|XRAM_|XBUF|XBUILD_|XCOPY|XPF_MIN|XPLACE|XSTAGE|XTMP_DAYS|XWARM|XLIST_SYNC|ZERO_NO_STREAM|XSPLIT|XALL|XCPU|XDEEP_MIN|XTIER_|XPREDICT)', 'the expert cache and its file', 'no'),
   @('^XFENCE', 'the expert cache and its file', 'no'),
   @('^(TP_|PP_|GPU_ORDER|HYBRID)', 'multi-GPU', 'no'),

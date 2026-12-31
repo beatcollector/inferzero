@@ -551,6 +551,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_XMX_TRY",
     "ARC_XPF_CPU",
     "ARC_XPF_MIN",
+    "ARC_XPF_NEXT",
     "ARC_XPLACE",
     "ARC_XPLACE_SLOW_TEST",
     "ARC_XPREDICT",
