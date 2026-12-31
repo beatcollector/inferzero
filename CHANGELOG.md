@@ -2,20 +2,23 @@
 
 ## Unreleased
 
+## 2026-12-31: released as 2026.12.31.02
+
 - **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured
   both on two A770s (#308): Precise reads a 3,584-token prompt at 98.65 tok/s instead of 97.50; Balanced gave 97.98
   against 97.73, a mixed result, as Windows changed the memory it allowed during that series. On code the accuracy
   stays far inside the limits (KL 0.0006 and 0.0004, the same first choice at 99.6 and 99.8 % of the positions). It
   takes 0.14-0.17 GiB a card from the expert cache. Chats and system prompts saved before are processed again once.
   Fast mode and every other GPU stay as they were. `ARC_FN_QWEN4=0` turns it off.
-- **Much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged; opt-in,
-  `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
+- **Experimental: much faster prompts on an Arc A770 for expert models that do not fit the card, the answers unchanged;
+  opt-in, `ARC_XPF_CPU=1`.** While a prompt runs, the next layer's missing experts are copied to the card. The card's copy engine
   slows the kernels that run beside it by 4 to 13 times; with the switch a CPU thread writes the experts instead. Qwen4
   UD-IQ4_XS on an A770 in an x4 slot, a 4K prompt: balanced 1,386 -> 2,173 tok/s, fast 1,836 -> 2,879; 15,000 tokens:
   1,612 -> 2,087 and 2,219 -> 3,052. The first prompt after a load is about as fast as before at 4K, 12-16 % faster at
   15,000. Experts that still come from the SSD take the copy engine as before. Not timed in an x16 slot, on other cards
   or on Windows, where the driver may decide differently: the log says who writes. Where the RAM cannot hold every
-  expert, the switch does nothing.
+  expert, the switch does nothing. A later form of it, not in this release, hung once in a prompt; the
+  cause is not known, so this one may hang too.
 - **Mixture-of-experts models on Arc A-series cards: a crash fixed that 2026.12.31.01 brought in.** With a model whose
   experts do not all fit on the card, the program could end in the middle of a prompt with "Abort was called at 94 line
   in file ... linear_stream.h". Seen on an A770 with NemoChonk, in the fourth prompt of 4,096 tokens. The step that
