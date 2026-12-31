@@ -96,7 +96,13 @@ That property is what every speed change is held to:
     registers: 2,720 bytes a thread spilled (ocloc 26.40, arl-h). An owner's 4K prompt: `hc_down` 378 ms of 4,631.
   - After: a tile built at 128 registers keeps 16 tokens: 0 bytes spilled. The same sums, so bit for bit. The plan now
     says which build it is (`TileParams::g128`). Other kinds: the same tokens and builds as before.
-  - Not timed yet: the owner of a 140T has been asked.
+  - Timed by pengsolaris (#127) with `ARC_GEMM_TM=16` on 2026.12.30.01, off / on / off, a real 4K text, UD-IQ4_XS:
+    `hc_down` 377.5 / 299.3 / 377.9 ms, the prompt 834.8 / 847.5 / 834.8 tok/s; UD-Q4_K_XL 378.2 -> 298.2 ms, the prompt
+    +1.6 %. The switch moves the shared experts' small products to 16 tokens too, no difference there.
+- **2026-12-31, no change: the experts on 8-lane XMX lose on the 140T too** (#127, pengsolaris; `ARC_MOE_XW8=1
+  ARC_MOE_X8=1`, 2026.12.30.01, off / on / on / off, a real 4K text). UD-IQ4_XS: 834.3 / 731.6 / 731.0 / 833.0 tok/s, the
+  experts 1,263 -> 1,929 ms; UD-Q4_K_XL: 833.2 -> 711.4 tok/s, 1,289 -> 2,108 ms. DP4a stays the default there, as on
+  Alchemist.
 - **The test machine and the laptop timed again (2026-12-31, main e0280b37, after 2026.12.30.01; no change of its own).**
   The numbers the README and the website show. `runz --bench-pp 4096 --n 128` on a real text (a kernel source of this
   repository), nothing set, no drafting. The cards: one uncounted start, then two; each start's first prompt is left
