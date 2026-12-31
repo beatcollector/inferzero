@@ -13,6 +13,11 @@
   385 -> 397; on the A770 311 -> 337, but later prompts 359 -> 353. On for the A-series, the B-series and the
   iGPUs with XMX (these not timed); `ARC_XPF_NEXT=0` turns it off.
 
+- **Windows: stopping a server while it still loads no longer ends in an error, and waits as it should.** The start that
+  waited for that server removed its state file first; the stop then failed on the missing file, before its wait for
+  the old server to end and its GPU memory to be freed (CNBFTSDE, #123). A server started right after could load beside
+  that memory. The log's line on the filled expert cache now also says how much of the time went into reading the SSD.
+
 ## 2026-12-31: released as 2026.12.31.02
 
 - **Flash Next on Arc A-series cards: Balanced and Precise take Qwen4's prompt steps by default.** lact-lab measured

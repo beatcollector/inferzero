@@ -816,7 +816,9 @@
       const uint64_t gpus = tp_on() ? std::max(1, opt.tp_size) : 1;
       xc_->tier_floor = (4ull << 30) + ckpt_reserve() * gpus + ((gpus - 1) << 30);
       xc_->warm();
-      zlog::eprintf("inferzero: cache filled from the SSD: %.2f GB in %.1f s\n", xc_->warm_bytes / 1e9, xc_->warm_ms / 1000);
+      // (the reads' part: a slow fill is the SSD's or the copies', #123)
+      zlog::eprintf("inferzero: cache filled from the SSD: %.2f GB in %.1f s (%.1f s of it reading)\n",
+                    xc_->warm_bytes / 1e9, xc_->warm_ms / 1000, xc_->warm_read_ms / 1000);
     }
     xc_->st.plain.open();
     tier_fit_free_ram();
