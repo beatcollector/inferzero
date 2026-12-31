@@ -3,8 +3,19 @@
 Part of QUEUE.md's row of the same name. It starts from the kernels of a fork tuned on one Arc 140V for Qwen4
 UD-IQ4_XS in Fast mode. On a B580 they read a 4K prompt 2.4 times as fast as ours (the first 16 of 40 layers, every
 expert on the card: 10,290 -> 24,450 tok/s; generation 199 -> 267) at nearly the same KL (Fast, 4,096 positions
-against f32: prose 0.0204 -> 0.0231, code 0.0232 -> 0.0270). A whole model that streams its experts gains less: no
-kernel makes the copies from RAM faster.
+against f32: prose 0.0204 -> 0.0231, code 0.0232 -> 0.0270). 
+
+**The whole model gains less where the experts are streamed.** The same B580 (12 GB, PCIe 4.0 x8) with all 40 layers:
+
+| | Ours | The fork | |
+|---|---|---|---|
+| prompt, 4,096 tokens | 4,043 tok/s | 4,292 | +6 % |
+| prompt, 1,024 tokens | 1,024 | 1,388 | +35 % |
+| generation | 69.8 | 75.9 | +9 % |
+
+A 4K prompt copies ~10 GB from RAM, ~0.83 s of its ~1 s: about 5,200 tok/s is this card's ceiling with this file,
+whatever the kernels do. So the kernels' full gain shows on cards that hold every expert, with files small enough to
+fit, and on prompts of several chunks, which use a copied expert more than once.
 
 The user's rules for it (2026-12-31):
 
@@ -12,7 +23,8 @@ The user's rules for it (2026-12-31):
   models as well";
 - "we still need to cover all quant";
 - "keep the fastest one as fast mode within our KL threshold, then controlled KL to balanced, and so on";
-- "don't forget to make for Alchemist too".
+- "don't forget to make for Alchemist too";
+- "at least we cover quants offered by unsloth", "and ISTA Daslab, quants that usually come up in the issues".
 
 ## What each part is
 
@@ -33,27 +45,43 @@ The tile takes each of gate, up and down from one of two sources, chosen for eac
 all types run from the first merge on, and the decoders in the tile follow by use. A type that stays faster with
 today's tile keeps it, with its numbers in docs/before-after.md.
 
-What the files on the test box hold (gate / up, then down):
+A file's name says little about its experts: most mix three to six types, layer by layer, and gate, up and down differ.
+Read from the headers of every file that unsloth and ISTA-DASLab offer (2026-12-31; the main types):
 
-| Model | File | Gate / up | Down |
+| Model | Files | Gate / up | Down |
 |---|---|---|---|
-| Qwen4 35B-A3B | UD-IQ4_XS | IQ4_XS | Q4_K |
-| | UD-IQ3_XXS | IQ3_XXS, some IQ4_XS and IQ3_S | IQ3_S, some Q4_K and IQ4_XS |
-| | UD-IQ2_XXS | IQ2_XXS, some IQ2_XS and IQ2_S | IQ2_XS, some IQ2_S and IQ3_XXS |
-| Qwen3.6 35B-A3B | UD-IQ4_XS | IQ3_S | IQ4_XS, some Q6_K |
-| Flash Next | UD-IQ4_XS | IQ3_XXS, IQ4_XS, some IQ2_S | Q5_0, IQ4_NL, some Q2_0 |
-| Inkling 2 Mini | UD-IQ4_XS | NVFP4, one matrix for both; some Q5_K | NVFP4, some Q5_0 |
-| Nemotron 30B-A3B | IQ4_XS and IQ2_XXS | IQ4_NL, no gate | IQ4_NL |
-| NemoChonk 95B-A7B | UD-IQ2_XXS | IQ2_XXS, some IQ2_XS, no gate | IQ1_S, IQ2_S, IQ2_XXS |
-| | UD-Q4_K_XL | MXFP4, no gate | MXFP4 |
+| Qwen4 35B-A3B, unsloth | IQ4_XS | IQ4_XS | Q4_K |
+| | IQ4_NL, Q4_K_S / M / XL | Q4_K, IQ4_XS, Q5_K | Q5_K, Q6_K, Q4_K |
+| | Q5_K, Q6_K, Q8_0, Q8_K_XL | Q5_K, Q6_K, Q8_0 | Q6_K, Q8_0 |
+| | IQ2_M, IQ3, Q2_K_XL, Q3_K_XL | IQ3_XXS, IQ3_S, IQ4_XS | IQ3_S, IQ4_XS, Q4_K |
+| | IQ1, IQ2_XXS / XS / S | IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S, IQ1_M | IQ2_XS, IQ2_S, IQ3_XXS |
+| Qwen4 35B-A3B, ISTA GSQ-RCO | IQ3_S, IQ3_XXS, IQ2_S, Q2_K_XL | IQ3_S, IQ2_S, IQ2_XXS, IQ2_XS | IQ3_S, IQ2_S |
+| | Q3_K, Q3_K_XL, Q3_K_XXS, Q4_K_S | Q3_K, Q2_K, IQ4_XS, some Q2_0 | Q3_K, Q2_K, IQ4_XS, Q4_K |
+| Inkling 2 Mini, unsloth | Q3_K_XL and up | NVFP4 | NVFP4 |
+| | IQ1 - IQ3_XXS, Q2_K_XL | IQ2_XXS, IQ2_S, IQ1_S, IQ3_XXS | Q2_0, NVFP4, IQ4_NL |
+| Inkling 2 Mini, ISTA | all | IQ2_XXS, IQ2_S, IQ2_XS, IQ3_XXS | IQ4_NL, Q2_0 |
+| Flash Next, unsloth | up to Q3_K_XL | IQ2_S, IQ3_XXS, IQ2_XXS, IQ4_XS | IQ4_NL, Q2_0, Q5_0 |
+| | Q4_K_XL and up | Q4_K, Q5_K, Q6_K, Q8_0 | Q8_0, Q5_1 |
+| Flash Next, ISTA | IQ3, IQ2_XS, Q2_0 | IQ2_S, IQ3_S, IQ3_XXS, Q2_0 | IQ4_NL, Q2_0 |
+| Qwen3.6 35B-A3B, unsloth | up to IQ4_NL | IQ3_S, IQ2_S, IQ3_XXS, IQ2_XXS | IQ4_XS, IQ3_XXS, IQ3_S, IQ4_NL |
+| | Q4_K and up, MXFP4 | Q4_K, Q5_K, Q6_K, MXFP4 | Q5_K, Q6_K, Q8_0 |
+| NemoChonk 95B-A7B (no gate) | unsloth Q3_K_XL and up | MXFP4 | MXFP4 |
+| | unsloth and ISTA, smaller | IQ3_XXS, IQ3_S, IQ2_S, IQ2_XXS, IQ2_XS | IQ2_S, IQ3_XXS, IQ2_XS, IQ1_S |
+| Nemotron 30B-A3B (no gate) | the box's two files | IQ4_NL | IQ4_NL |
 | Gemma 4 26B QAT | Q4_0 | Q4_0, one matrix for both | Q4_0 |
 
-Decoders in the tile, in this order:
+Files named most in the issues since 2026-12-10: Qwen4 UD-IQ4_XS (226 times), Qwen4 GSQ-RCO IQ3_S (107), Qwen4
+UD-Q4_K_XL (46) and Q4_K_M (41), Inkling 2 GSQ-RCO IQ3_S (36), Flash Next GSQ-RCO IQ3_S (34), Inkling 2 UD-IQ4_XS (32),
+Qwen4 GSQ-RCO Q2_K_XL (24) and IQ3_XXS (18).
 
-1. IQ4_XS, Q4_K (there), Q5_K;
-2. the 4-bit types with a scale every 32 values, which share most of the code: IQ4_NL, Q4_0, MXFP4, NVFP4, Q5_0;
-3. the codebook types: IQ3_XXS, IQ3_S, then IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S;
-4. the rest (Q2_K, Q3_K, Q6_K, Q8_0, Q2_0 and the others) stay on the int8 rows unless a profile asks for more.
+So the decoders in the tile come in this order (the int8 rows serve every type until its decoder is there):
+
+1. IQ4_XS, Q4_K (there), Q5_K, Q6_K: Qwen4's IQ4_XS and Q4 - Q6 files;
+2. IQ3_S, IQ3_XXS, IQ2_S: most of ISTA's files, the IQ3 files, Flash Next. Codebooks: a table, no curve;
+3. NVFP4, IQ4_NL, MXFP4, Q4_0, Q5_0: 4 and 5 bits with a scale for 32 values or fewer. Inkling 2, NemoChonk, Nemotron,
+   Gemma 4;
+4. IQ2_XXS, IQ2_XS, IQ1_S, IQ1_M: the smallest files, which fit a 12 GB card best;
+5. Q2_0, Q3_K, Q2_K, Q8_0, Q5_1. BF16 experts (one layer of the Q8_K_XL files) keep today's route.
 
 The tile's **shapes** are parameters too: with a gate or without (squared ReLU), gate and up apart or in one matrix, the
 rows' widths, the experts' number, the tokens a tile holds.
