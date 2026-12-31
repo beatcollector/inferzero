@@ -1346,6 +1346,7 @@ user's log could not show whether it ran).
 | `ARC_DS_LM=n` | DeepSeek-V4.1: the layer-major segment's length (0: the default) |
 | `ARC_HCF_NB=1/2/4` | Flash Next's f32 HC GEMM: output columns a work-item; bit-identical at any value |
 | `ARC_XSPLIT_TAB=0/1/2` | MoE: the split-layer expert table's host wait (1, the default on every GPU since 2026-11-21; 2 only that wait; 0 as before) |
+| `ARC_XFENCE=0` | MoE on discrete cards: the wait for experts copied while kernels run is a plain barrier, as before 2026-12-31. Default 1: a memory-ranges barrier on the slots written, which also drops their old bytes from the GPU's caches (`tests/test_copy_fence.cpp`) |
 | `ARC_XLIST_SYNC=1` | MoE: the expert hit / miss lists, and the split layer's expert table (since 2026-12-03), written with a blocking write (a test) |
 | `ARC_XCPU_KCOPY=1` | `ARC_XCPU`: the CPU's expert rows copied into the GPU's sum by a kernel reading host memory, not an appended copy (no cut a miss; opt-in until a B60 / B70 hashes it bit for bit against `=0`) |
 | `ARC_GEMV_DEEP=2..16` | the one-token GEMV with D read windows in flight, in place of `ARC_GEMV_DB` / `_PF`; bit-identical |

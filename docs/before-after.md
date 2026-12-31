@@ -80,6 +80,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **Experts copied while kernels run: the old bytes dropped from the GPU's caches (2026-12-31, `ARC_XFENCE`, on by
+  default on discrete cards)** (`zero/xcache.h` `wait_copies`, `tests/test_copy_fence.cpp`).
+  - The fault: an expert kernel's block reads run a little past its expert's last row, into the next slot. When the copy
+    engine is writing that slot, old bytes of it stay in the caches, and the plain barrier on the copies' event does not
+    drop them.
+  - Before, on an A770, kernels sent one by one: the test finds old values in 199-200 of 200 rounds of every case where a
+    running kernel touched the slot before its copy; Qwen4 UD-IQ4_XS with `ARC_XSPLIT=1` differs from `ARC_XSPLIT=0`
+    in 18 of 33 rows of logits (up to 0.019, the same top tokens).
+  - After (a memory-ranges barrier on the slots written): 0 rounds; 33 of 33 rows equal. Also at the prompt's prefetch
+    and the background copies of `ARC_XCPU`, where no wrong value was seen.
 - **The test machine and the laptop timed again (2026-12-31, main e0280b37, after 2026.12.30.01; no change of its own).**
   The numbers the README and the website show. `runz --bench-pp 4096 --n 128` on a real text (a kernel source of this
   repository), nothing set, no drafting. The cards: one uncounted start, then two; each start's first prompt is left

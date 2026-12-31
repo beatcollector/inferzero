@@ -1284,8 +1284,8 @@ inline ze_command_list_handle_t new_copy_list(const char** kind, int* ord_out, i
   return l;
 }
 // Events the copy list signals after a batch of copies: 0 and 1 (used alternately) the main list waits on before
-// kernels read the copied memory (the wait, device scope, has the compute side invalidate its caches, which a host
-// synchronization alone does not promise); 2 and 3 the copy thread waits on before it reuses a part of its staging.
+// kernels read the copied memory (by a memory-ranges barrier on discrete cards: a plain one leaves an A770's caches
+// holding old lines, XCache::wait_copies); 2 and 3 the copy thread waits on before it reuses a part of its staging.
 // 4 and 5: the prompt checkpoints' two staging halves, signalled by the main list (CkptGather, engine_prompt.h).
 inline ze_event_handle_t copy_event(int i) {
   if (!D().copy_ev[0]) {
