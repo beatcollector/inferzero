@@ -6,6 +6,7 @@
 #include "../zero/gemm/modes.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 using namespace gemm;
 
@@ -98,6 +99,20 @@ int main() {
   check(!strcmp(mode_states(ModeKind::Qwen4, 2), "-kv8") && !*mode_states(ModeKind::Qwen4, 0) &&
             !*mode_states(ModeKind::Qwen35Moe, 2) && !*mode_states(ModeKind::Other, 2),
         "all", "a folder name of the releases before changed", -1, 0);
+  // (Flash Next with Qwen4's forms: the switch in every mode and on every kind; unset, the kind's default in the two
+  //  two-pass modes, never in fast)
+  for (int mode = 0; mode <= 2; ++mode)
+    for (int kind = 0; kind < 2; ++kind) {
+      const ModeForm f = mode_form(ModeKind::FlashNext, mode);
+      check(!fn_takes_qwen4(0, kind != 0, f), "Flash Next", "ARC_FN_QWEN4=0 leaves Qwen4's forms on", mode, kind);
+      check(fn_takes_qwen4(1, kind != 0, f), "Flash Next", "ARC_FN_QWEN4=1 does not take them", mode, kind);
+      check(fn_takes_qwen4(-1, kind != 0, f) == (kind != 0 && mode != 0), "Flash Next", "their default", mode, kind);
+    }
+  // (... whose states are in a folder no mode of Flash Next has without them)
+  for (int a = 0; a <= 2; ++a)
+    for (int b = 0; b <= 2; ++b)
+      check(std::string(mode_states(ModeKind::FlashNext, a)) + kFnQwen4States != mode_states(ModeKind::FlashNext, b),
+            "Flash Next", "states with and without Qwen4's forms share a folder", a, b);
   // (the model whose class asks for two passes, Qwen3 dense, is "other": no mode lowers it)
   check(accuracy_of(AccuracyModel{true}) == Accuracy::TwoPass, "Qwen3 dense", "its class", -1, 0);
   printf("test_modes: %d cases, %d failed\n%s\n", cases, fails, fails ? "FAILED" : "ALL OK");

@@ -121,7 +121,12 @@ Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0x
 # Measured 2026-12-26 on main 08f68644 in the default mode (balanced), twice a card with equal counts. The A770's chunk
 # was 180 then: gdn_gates (63437932) added 3 on purpose, one launch a DeltaNet layer for chunks of 256 tokens or more
 # (the same bits, prompts up to about 3 % faster there).
-flashnext-tiny.gguf	Intel(R) Arc(TM) A770 Graphics 0x56a0	93	-	183	-	-	1021312	1059923584	310
+# 204 since 2026-12-31, on purpose: Qwen4's forms are the default on Alchemist (ARC_FN_QWEN4). The larger dense products
+# run once in H8 on XMX instead of twice in int8 (gemm_qkv, z, ssm_out, q and o: 22 -> 11 launches, and fewer
+# activation bytes), and pay for it with h8_act 8, h8_weights 6, h8_decode 3 and 15 more decode_w8. The profiled chunk
+# took 67.2 ms for 74.4. The decodes are this small model's: its experts fit on the card, so without the forms its dense
+# weights stay decoded; the real file's experts do not fit, and its weights are decoded just in time either way.
+flashnext-tiny.gguf	Intel(R) Arc(TM) A770 Graphics 0x56a0	93	-	204	-	-	1021312	741844608	310
 flashnext-tiny.gguf	Intel(R) Arc(TM) B580 Graphics 0xe20b	97	-	164	-	-	1021312	1059923584	190
 #
 # The features of a model: the launches of one step of each, beside the two runs above. Both scripts read these lines:
