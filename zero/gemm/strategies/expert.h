@@ -602,6 +602,14 @@ static uint64_t prof_x_bytes(const ProfX& p, uint64_t N, uint64_t K, uint64_t wr
   return p.experts * N * wrow + p.slots * passes * (K + K / 32 * 4) + p.slots * N * 4 * (acc ? 2 : 1);
 }
 static uint64_t prof_x_ops(const ProfX& p, uint64_t N, uint64_t K, int passes = 1) { return 2ull * p.padded * N * K * passes; }
+// (a decode of the experts e0 .. e0 + G of matrix i, expert_b bytes each: its bytes, and its weight type and matrix.
+//  skip: only the experts with slots are decoded; where they are not known, no bytes)
+void prof_decode_x(const Layer& L, int i, int e0, int G, bool skip, uint64_t expert_b) {
+  if (!profile) return;
+  const ProfX p = skip ? prof_x(16, e0, e0 + G) : ProfX{true, (uint64_t)G};
+  if (p.known) launch_bytes(p.experts * expert_b);
+  launch_tag(L.ex_type[i], i == 2 ? "down" : i == 1 ? "up" : "gate");
+}
 
 // ARC_MOE_GU_SWQ=1 (opt-in, 2026-12-22): one token's shared-expert swiglu_quant in the routed experts' gate / up
 // launch, decode_moe.cl -DGU_SWQ: one more row of work-groups runs ops.cl's swiglu_sb (the same function, so the same
@@ -1118,7 +1126,8 @@ void decode_w8_one(Layer& L, int i, int e0, int G, int N, int K, cl_mem wq, cl_m
     if (skip_e) set_args(k, 7, mtstart_, e0, N);
   }
   size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, (size_t)nsb};
-  launch_tag(t, i == 2 ? "down" : i == 1 ? "up" : "gate");
+  // (--prof: the raw rows read, the int8 words, a scale a row and the 4-bit residual written)
+  prof_decode_x(L, i, e0, G, skip_e, (uint64_t)N * (nsb * (raw_padded_sb_bytes(t) + 256 + (res ? 128 : 0)) + 4));
   run("decode_w8", k, 2, gws, lws);
 }
 // gate then up (part 0) or the down projection (2) of a prompt chunk

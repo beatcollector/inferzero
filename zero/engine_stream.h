@@ -1528,6 +1528,10 @@
     cl_mem tab = xc_->xtab[L.il];
     if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
+    // (--prof: a row and superblock's raw bytes read, its int8 words and header written, of the experts decoded)
+    const uint64_t hdr = std::string(extra).find("W8_NV16") != std::string::npos ? 64
+                         : is_per32_type(type) && !mins ? 32 : 40;
+    prof_decode_x(L, i, e0, G, skip_e, (uint64_t)N * nsb * (sb_b + 256 + hdr));
     if (sl) {
       int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
       // (more of an expert's rows a work-group, so more of them share the tables' copy and the barrier, within 512
