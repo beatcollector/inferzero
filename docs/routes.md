@@ -64,18 +64,13 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `h8.cl` | `h8r_weights` | Phase 2 (the 4B / 9B take H8 on the iGPU; the 27B does not) | the H8 rotation as the GEMM prologue (activations) and the weight loader (weights) | golden 4B / 9B, gemm_check | old default |
 | `hc_x.cl` | `hc_upmix` | Phase 2 (the Qwen4 pilot, its blocks) | the HC mixers' up projection and gated mean in one launch, `zero/gemm/strategies/mixer.h` | test_hc, golden Qwen4 | old default |
 | `hc_xm.cl` | `hx1_down` | item 7 | Mixer strategy, the down projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx1_downg` | item 7 | Mixer strategy, the same for 8 cores (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_quant` | item 7 | Mixer strategy, the block input of 5-8 rows (up to 4: inside `hx1_up`) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_up` | item 7 | Mixer strategy, the up projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_add` | item 7 | Mixer strategy, a block's output into a chunk's streams | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_down` | item 7 | Mixer strategy, a chunk's down projection and the streams' rms | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_in` | item 7 | Mixer strategy, a chunk's streams into tiles of 16-bit floats | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_in1` | item 7 | Mixer strategy, a chunk's embeddings into the tiles (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_lo` | item 7 | Mixer strategy, its low-rank rows and the streams' weights | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_out` | item 7 | Mixer strategy, and back to floats | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_ple_conv` | item 7 | Mixer strategy, its convolution (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_ple_gate` | item 7 | Mixer strategy, the n-gram block on the tiles (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_ple_tail` | item 7 | Mixer strategy, its last rows (not launched yet) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8 | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_stage_down` | item 7 | Mixer strategy, the down rows in 16-bit floats, once a layer | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_stage_up` | item 7 | Mixer strategy, the up rows in 16-bit floats, once a layer | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |

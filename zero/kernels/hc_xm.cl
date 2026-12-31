@@ -22,7 +22,6 @@
 #define LR 256
 #endif
 #define NGR (LR / 16 + 1)  // (groups of 16 outputs of the down projection: the low-rank ones and the inject logits)
-#define RD us8
 // piece q (of E / 16) of stream c of token tile t, in halves
 #define HX_AT(t, c, q) (((size_t)(t) * HC + (c)) * (E / 16) + (q)) * 256
 #define H16(v) as_half16(v)
@@ -58,111 +57,6 @@ __kernel void hx_out(__global float* x, __global const ushort* xh, int r0, int T
 }
 #endif
 
-#ifdef HX_PLE
-// A chunk's first rows and its n-gram block on streams of halves (ARC_HX_ROWS; ops_flashnext.cl's ple_gate,
-// ple_conv_add on float rows before: the streams as floats, the gated values and their norms, 1.9 GB of traffic a
-// 4,096-token chunk; here ~0.5)
-#define RF8(p) as_float8(intel_sub_group_block_read8((__global const uint*)(p)))
-#define RF4(p) as_float4(intel_sub_group_block_read4((__global const uint*)(p)))
-// the embeddings [T][E], floats, into every stream's tiles; zeros past T. grid (16 * tiles), local 16
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_in1(__global const float* r, __global ushort* xh, int T) {
-  const int t = get_group_id(0);
-  __attribute__((opencl_unroll_hint(1))) for (int q = 0; q < E / 16; q += 8) {
-    half16 h[8];
-    _Pragma("unroll") for (int j = 0; j < 8; ++j) h[j] = 0;
-    _Pragma("unroll") for (int i = 0; i < 16; ++i)
-      if (t * 16 + i < T) {
-        const float8 v = RF8(r + (size_t)(t * 16 + i) * E + q * 16);
-        _Pragma("unroll") for (int j = 0; j < 8; ++j) ((half*)&h[j])[i] = convert_half(((const float*)&v)[j]);
-      }
-    _Pragma("unroll") for (int c = 0; c < HC; ++c)
-      _Pragma("unroll") for (int j = 0; j < 8; ++j) wr16(xh + HX_AT(t, c, q + j), as_ushort16(h[j]));
-  }
-}
-// The gates of rows r0 .. (a multiple of 16): gs [row][stream] = (g, g / the gated value's rms). key: the piece's rows
-// [row - r0][HC E], val: all rows [T][E]. A work-group a tile, a sub-group a stream. grid (64 * tiles), local 64
-__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(64, 1, 1)))
-__kernel void hx_ple_gate(__global const ushort* xh, __global const float* key, __global const float* val,
-    __global const float* wk, __global const float* wq,
-                          __global float* gs, int r0, float eps, __local float* vs) {
-  const int c = get_sub_group_id(), t = get_group_id(0), lane = get_sub_group_local_id(), t0 = r0 / 16 + t;
-  float16 kk = 0.0f, qq = 0.0f, kq = 0.0f, vv = 0.0f;  // [token], a sixteenth of the sum a lane
-  __attribute__((opencl_unroll_hint(1))) for (int q = 0; q < E / 16; q += 8) {
-    half16 x[8];
-    _Pragma("unroll") for (int j = 0; j < 8; ++j) x[j] = H16(rd16(xh + HX_AT(t0, c, q + j)));
-    const float8 w = RF8(wk + c * E + q * 16) * RF8(wq + c * E + q * 16);
-    _Pragma("unroll") for (int i = 0; i < 16; ++i) {
-      const float8 a = RF8(key + ((size_t)(t * 16 + i) * HC + c) * E + q * 16);
-      _Pragma("unroll") for (int j = 0; j < 8; ++j) {
-        const float ka = ((const float*)&a)[j], b = convert_float(((const half*)&x[j])[i]);
-        ((float*)&kk)[i] = fma(ka, ka, ((float*)&kk)[i]);
-        ((float*)&qq)[i] = fma(b, b, ((float*)&qq)[i]);
-        ((float*)&kq)[i] = fma(ka * ((const float*)&w)[j], b, ((float*)&kq)[i]);
-      }
-    }
-  }
-  // (the value's sum of squares, a quarter a stream's thread)
-  __attribute__((opencl_unroll_hint(1))) for (int q = c * (E / 64); q < (c + 1) * (E / 64); q += 8)
-    _Pragma("unroll") for (int i = 0; i < 16; ++i) {
-      const float8 v = RF8(val + (size_t)(t0 * 16 + i) * E + q * 16);
-      _Pragma("unroll") for (int j = 0; j < 8; ++j) ((float*)&vv)[i] = fma(((const float*)&v)[j], ((const float*)&v)[j],
-          ((float*)&vv)[i]);
-    }
-  float k = 0.0f, x2 = 0.0f, s = 0.0f, v2 = 0.0f;  // (lane i: token i)
-  _Pragma("unroll") for (int i = 0; i < 16; ++i) {
-    const float a = sub_group_reduce_add(((float*)&kk)[i]), b = sub_group_reduce_add(((float*)&qq)[i]), d =
-        sub_group_reduce_add(((float*)&kq)[i]), e = sub_group_reduce_add(((float*)&vv)[i]);
-    if (lane == i) k = a, x2 = b, s = d, v2 = e;
-  }
-  vs[c * 16 + lane] = v2;
-  barrier(CLK_LOCAL_MEM_FENCE);
-  v2 = vs[lane] + vs[16 + lane] + vs[32 + lane] + vs[48 + lane];
-  s = s * rsqrt(k / E + eps) * rsqrt(x2 / E + eps) / sqrt((float)E);
-  const float g = 1.0f / (1.0f + exp(-(s < 0.0f ? -1.0f : s > 0.0f ? 1.0f : 0.0f) * sqrt(fmax(fabs(s), 1e-6f))));
-  vstore2((float2)(g, g * rsqrt(g * g * v2 / E + eps)), ((size_t)(t0 * 16 + lane)) * HC + c, gs);
-}
-// The streams += g value + silu(the dilated causal convolution over the normed gated values), whose rows before the
-// chunk are the history's: hist [3 PDIL][HC E]. grid (16 * HC, tiles of T), local (16, 1)
-#define PH (3 * PDIL)
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_ple_conv(__global ushort* xh, __global const float* val, __global const float* gs,
-    __global const float* hist, __global const float* cw,
-                          __global const float* wc, int T) {
-  const int c = get_group_id(0), t = get_group_id(1), lane = get_sub_group_local_id(), m = t * 16 + lane;
-  const float2 g1 = m < T ? vload2((size_t)m * HC + c, gs) : (float2)(0.0f), g0 = m >= 16 ? vload2((size_t)(m - 16) * HC
-      + c, gs) : (float2)(0.0f);
-  __attribute__((opencl_unroll_hint(1))) for (int q = 0; q < E / 16; q += 4) {
-    const float4 wn = RF4(wc + c * E + q * 16);
-    float4 u[PH + 16], y[16];  // (the normed gated values of rows 16 t - PH .., the gated ones)
-    _Pragma("unroll") for (int i = 0; i < PH; ++i)
-      if (t == 0) u[i] = RF4(hist + ((size_t)i * HC + c) * E + q * 16);
-      else u[i] = RF4(val + (size_t)(t * 16 - PH + i) * E + q * 16) * sub_group_broadcast(g0.s1, 16 - PH + i) * wn;
-    _Pragma("unroll") for (int i = 0; i < 16; ++i) {
-      const float4 v = RF4(val + (size_t)(t * 16 + i) * E + q * 16);
-      y[i] = v * sub_group_broadcast(g1.s0, i), u[PH + i] = v * sub_group_broadcast(g1.s1, i) * wn;
-    }
-    _Pragma("unroll") for (int j = 0; j < 4; ++j) {
-      const float4 w = vload4(c * E + (q + j) * 16 + lane, cw);
-      half16 x = H16(rd16(xh + HX_AT(t, c, q + j)));
-      _Pragma("unroll") for (int i = 0; i < 16; ++i)
-        if (t * 16 + i < T) {
-          const float a = w.s0 * ((float*)&u[i + PH - 3 * PDIL])[j] + w.s1 * ((float*)&u[i + PH - 2 * PDIL])[j] + w.s2
-              * ((float*)&u[i + PH - PDIL])[j] + w.s3 * ((float*)&u[i + PH])[j];
-          ((half*)&x)[i] = convert_half(convert_float(((half*)&x)[i]) + (((float*)&y[i])[j] + a / (1.0f + exp(-a))));
-        }
-      wr16(xh + HX_AT(t, c, q + j), as_ushort16(x));
-    }
-  }
-}
-// the chunk's last n normed gated rows, for the history (ple_hist_update). grid (HC E, n)
-__kernel void hx_ple_tail(__global const float* val, __global const float* gs, __global const float* wc,
-    __global float* out, int T, int n) {
-  const int ch = get_global_id(0), r = get_global_id(1), m = T - n + r, c = ch / E;
-  out[(size_t)r * HC * E + ch] = val[(size_t)m * E + ch % E] * gs[((size_t)m * HC + c) * 2 + 1] * wc[ch];
-}
-#endif
-
 #ifdef HX_ADD
 // x += g [token][stream] out [token][E]: where no mixer follows, or out is floats (else hx_down does it).
 // grid (16 * HC, T / 16), local (16, 1)
@@ -170,10 +64,6 @@ __kernel void hx_ple_tail(__global const float* val, __global const float* gs, _
 #define HX_OT ushort
 #define HX_OR(t, i, q) convert_float8(as_half8(intel_sub_group_block_read_us8(out + ((size_t)(t) * (E / 128) \
     + (q) / 8) * 2048 + (i) * 128)))
-#elif defined(HX_OUTH)
-#define HX_OT ushort
-#define HX_OR(t, i, q) convert_float8(as_half8(intel_sub_group_block_read_us8(out + (size_t)((t) * 16 + (i)) * E + (q) \
-    * 16)))
 #else
 #define HX_OT float
 #define HX_OR(t, i, q) as_float8(intel_sub_group_block_read8((__global const uint*)out + (size_t)((t) * 16 + (i)) * E \
@@ -448,55 +338,6 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 }
 #endif
 
-#ifdef HX_STAGE
-// The projections' rows as pairs of halves for the units (made again for a chunk: 4.5 and 4.2 MB, kept they would take
-// 0.7 GB). down: Q8_0 rows (272 bytes for 256 values: 8 half scales, then the values), times the norm's weights nw
-// [HC][E]. grid (16 * NGR, HC * E / 256), local (16, 1)
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_stage_down(__global const uchar* w, __global const float* nw, __global ushort* o) {
-  const int g = get_group_id(0), s = get_group_id(1), lane = get_sub_group_local_id(), c = s / (E / 256), s0 =
-      s % (E / 256);
-  __global const uchar* p = w + ((size_t)(g * 16 + lane) * (HC * E / 256) + s) * 272;
-  _Pragma("unroll") for (int q = 0; q < 16; ++q) {
-    const float d = vload_half(q / 2, (__global const half*)p);
-    const float16 v = convert_float16(vload16(q, (__global const char*)(p + 16))) * d;
-    // (lane: value of the piece)
-    const float n = as_float(intel_sub_group_block_read((__global const uint*)nw + s * 256 + q * 16));
-    uint8 r;
-    _Pragma("unroll") for (int i = 0; i < 8; ++i)
-      ((uint*)&r)[i] = as_uint(convert_half2((float2)(((float*)&v)[2 * i] * sub_group_broadcast(n, 2 * i),
-          ((float*)&v)[2 * i + 1] * sub_group_broadcast(n, 2 * i + 1))));
-    intel_sub_group_block_write8((__global uint*)(o + (((size_t)g * HC + c) * (E / 16) + s0 * 16 + q) * 256), r);
-  }
-}
-// up, -DHX_UQ8=n: Q8_0 rows of n bytes (superblocks of 272, the last one's values cut off after LR)
-#ifdef HX_UQ8
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_stage_up(__global const uchar* w, __global ushort* o) {
-  const int g = get_group_id(0), lane = get_sub_group_local_id();
-  __global const uchar* p = w + (size_t)(g * 16 + lane) * HX_UQ8;
-  _Pragma("unroll") for (int q = 0; q < LR / 16; ++q) {
-    const float d = vload_half(q % 16 / 2, (__global const half*)(p + q / 16 * 272));
-    const half16 v = convert_half16(convert_float16(vload16(q % 16, (__global const char*)(p + q / 16 * 272 + 16)))
-        * d);
-    intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * (LR / 16) + q) * 256), as_uint8(v));
-  }
-}
-#else
-// up: Q8S rows (320 bytes for 256 values: 16 float scales, then the values). grid (HC * E, 1), local (16, 1)
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_stage_up(__global const uchar* w, __global ushort* o) {
-  const int g = get_group_id(0), lane = get_sub_group_local_id();
-  __global const uchar* p = w + (size_t)(g * 16 + lane) * (LR / 256 * 320);
-  _Pragma("unroll") for (int q = 0; q < 16; ++q) {
-    const float d = ((__global const float*)p)[q];
-    const half16 v = convert_half16(convert_float16(vload16(q, (__global const char*)(p + 64))) * d);
-    intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), as_uint8(v));
-  }
-}
-#endif
-#endif
-
 #ifdef HX_QUANT
 // The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
 // [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. grid (16 * E / 128, M / 16), local (16, 1)
@@ -538,7 +379,7 @@ __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global
 #define DNR (LR + 16)      // (the down projection's rows)
 #define HX_STR_(x) #x
 #define HX_STR(x) HX_STR_(x)
-#if defined(HX1_DOWN) || defined(HX1_DOWNG) || defined(HX1_UP) || defined(HX_STAGET)
+#if defined(HX1_DOWN) || defined(HX1_UP) || defined(HX_STAGET)
 #ifndef TR
 #define TR 1
 #endif
@@ -645,85 +486,6 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
 }
 #endif
 
-#ifdef HX1_DOWNG
-// hx1_down with a core's threads on one piece of the input (Qwen4, two rows to four). hx1_down makes 272 items of 16
-// rows x 512 columns, a thread each, half of the GPU's 512, and every slice's inputs 17 times. Here a work-group takes
-// 1,024 columns, half a stream, for all rows of w: its inputs made once, in local memory; then NGR * 32 steps of 32
-// columns, as many to each thread, a thread's parts of the sums added in local memory at the end. p
-// [t][work-group][DNR] (hx1_up -DHX_PG), sq and gw as hx1_down's. grid (8 * 1024), local 1024
-#define GC (HC * E / 8)       // (a work-group's columns)
-#define GPN 5                 // (threads a group of 16 rows has at most: 32 steps, NGR / 2 a thread)
-#if HC * E != 8192 || NGR != 17
-#error "HX1_DOWNG: 8,192 columns, 272 rows"
-#endif
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx1_downg(__global const float* x, __global const float* out, __global const float* inj,
-    __global const float* nw, __global const uint* w,
-                        __global float* p, __global float* sq, __global float* gw, int add) {
-  __local ushort in[TR * GC];
-  __local float ss[TR * 8], part[NGR * GPN * TR * 16];
-  const int g = get_group_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id(), k0 = g * GC, c = k0 / E, e0 =
-      k0 % E;
-  const int from = sg * NGR / 2, to = (sg + 1) * NGR / 2;  // (the thread's steps)
-#define HG_AT(r, b) (w + ((size_t)(r) * (HC * E / 256) + g * (GC / 256) + (b) / 8) * 68 * 16)
-  // (no prefetches: with all of the weights asked for at the start the threads stood in line for 11 - 23 us, the
-  //  inputs' loads behind them; with one to five steps' ahead nothing changed, 27 us of 23 for the bytes. 2026-12-28)
-  if (sg < TR * 8) {  // (128 columns of a row)
-    const int t = sg / 8, q = sg % 8;
-    const float gg = add ? 2.0f / (1.0f + exp(-inj[t * DNR + LR + c] * (1.0f / HC))) : 0.0f;
-    float8 v = as_float8(intel_sub_group_block_read8((__global const uint*)x + (size_t)t * HC * E + k0 + q * 128));
-    if (add) v += gg * as_float8(intel_sub_group_block_read8((__global const uint*)out + (size_t)t * E + e0 + q * 128));
-    intel_sub_group_block_write_us8(in + t * GC + q * 128, as_ushort8(convert_half8(v
-        * as_float8(intel_sub_group_block_read8((__global const uint*)nw + k0 + q * 128)))));
-    const float8 y = v * v;
-    const float4 z = y.lo + y.hi;
-    const float s = sub_group_reduce_add(z.x + z.y + z.z + z.w);
-    if (lane == 0) ss[sg] = s;
-    if (lane == 0 && q == 0 && e0 == 0) gw[t * HC + c] = gg;
-  }
-  barrier(CLK_LOCAL_MEM_FENCE);
-  if (sg == 0 && lane < TR * 2) {  // (a slice is 512 columns)
-    __local const float* q = ss + lane * 4;
-    sq[lane / 2 * KS + g * 2 + lane % 2] = q[0] + q[1] + q[2] + q[3];
-  }
-  hr_t acc = 0;
-  uint4 sc = 0;
-  uint8 cur, nxt = intel_sub_group_block_read8(HG_AT(from / 32, from % 32) + (4 + from % 8 * 8) * 16);
-  __attribute__((opencl_unroll_hint(1))) for (int i = from; i < to; ++i) {
-    const int r = i / 32, b = i % 32;
-    cur = nxt;
-    if (i + 1 < to) nxt = intel_sub_group_block_read8(HG_AT((i + 1) / 32, (i + 1) % 32) + (4 + (i + 1) % 8 * 8) * 16);
-    if (i == from || b % 8 == 0) sc = intel_sub_group_block_read4(HG_AT(r, b));
-    const uint sw = b % 8 < 4 ? (b % 8 < 2 ? sc.x : sc.y) : (b % 8 < 6 ? sc.z : sc.w);
-    const uint s2 = hx_2h(as_half((ushort)(b & 1 ? sw >> 16 : sw)));
-    _Pragma("unroll") for (int h = 0; h < 2; ++h) {
-      hr_t a;
-      _Pragma("unroll") for (int t = 0; t < TR; ++t) ((half*)&a)[t] = as_half(intel_sub_group_block_read_us(in + t * GC
-          + b * 32 + h * 16));
-      uint2 o[4];
-      _Pragma("unroll") for (int j = 0; j < 4; ++j) HX_PAIRS(o[j], ((uint*)&cur)[4 * h + j], s2, "b", "0x6600",
-          "0xE600")
-      const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
-      HX_MULR(acc, a, pw)
-    }
-    if (b == 31 || i + 1 == to) {  // (the thread's part of these 16 rows; the first of their threads has part 0)
-      const int n = sg - (64 * r + 1) / NGR;
-      _Pragma("unroll") for (int t = 0; t < TR; ++t) intel_sub_group_block_write((__local uint*)part + ((r * GPN + n)
-          * TR + t) * 16, as_uint(convert_float(((half*)&acc)[t])));
-      acc = 0;
-    }
-  }
-  barrier(CLK_LOCAL_MEM_FENCE);
-  for (int i = sg; i < NGR * TR; i += get_num_sub_groups()) {
-    const int r = i / TR, t = i % TR, n = (64 * r + 63) / NGR - (64 * r + 1) / NGR + 1;
-    float v = as_float(intel_sub_group_block_read((__local const uint*)part + (r * GPN * TR + t) * 16));
-    for (int j = 1; j < n; ++j) v += as_float(intel_sub_group_block_read((__local const uint*)part + ((r * GPN + j) * TR
-        + t) * 16));
-    intel_sub_group_block_write((__global uint*)p + ((size_t)t * 8 + g) * DNR + r * 16, as_uint(v));
-  }
-}
-#endif
-
 #ifdef HX1_UP
 // mp [t][stream][E] floats: each stream's part of the block's input; x: the streams with the block's output in them
 // (add); lo's inject logits into inj for the next step. A work-group makes the up projection's input once. An item is
@@ -772,58 +534,13 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
     float r4[HC];
     _Pragma("unroll") for (int c = 0; c < HC; ++c) r4[c] = rsqrt(hx_ss(sq + t * KS + c * KC) / E + eps);
     float v = 0;
-#ifdef HX_PG  // (p by hx1_downg)
-    _Pragma("unroll") for (int s = 0; s < 8; ++s) v += r4[s * HC / 8]
-        * as_float(intel_sub_group_block_read((__global const uint*)p + ((size_t)t * 8 + s) * DNR + n * 16));
-#else
     _Pragma("unroll") for (int s = 0; s < KS; ++s) v += r4[s / KC]
         * as_float(intel_sub_group_block_read((__global const uint*)p + ((size_t)t * KS + s) * DNR + n * 16));
-#endif
     if (n < NGR - 1) {
       v *= 1.0f / HC;
       intel_sub_group_block_write_us(la + t * LR + n * 16, as_ushort(convert_half(v / (1.0f + exp(-v)))));
     } else if (get_group_id(0) == 0 && lane < HC) inj[t * DNR + LR + lane] = v;
   }
-#ifdef HX_UQ8
-  // (Q8_0 rows of 320 values, 88 lines for 16 rows: 4 of scales, 64 of values, 4, 16; read 8 lines at a time, two of
-  //  them ahead)
-  int vi = get_group_id(0) + sg * ng;
-  uint8 cur = 0, nx = 0;
-  if (vi < HC * E / 16) cur = intel_sub_group_block_read8(w + (size_t)vi * 88 * 16), nx = intel_sub_group_block_read8(w
-      + (size_t)vi * 88 * 16 + 128);
-  barrier(CLK_LOCAL_MEM_FENCE);
-  for (; vi < HC * E / 16; vi += ng * nsg) {
-    __global const uint* wp = w + (size_t)vi * 88 * 16;
-    hr_t acc = 0;
-    uint4 sc = 0;
-    _Pragma("unroll") for (int i = 0; i < 11; ++i) {
-      const uint8 r = cur;
-      cur = nx;
-      if (i < 9) nx = intel_sub_group_block_read8(wp + (i + 2) * 128);
-      else if (vi + ng * nsg < HC * E / 16) {  // (the next 16 rows' first lines)
-        const uint8 z = intel_sub_group_block_read8(wp + ((size_t)(ng * nsg) * 88 + (i - 9) * 8) * 16);
-        if (i == 9) cur = nx; 
-        nx = z;
-      }
-      _Pragma("unroll") for (int h = 0; h < 2; ++h) {
-        const int l = i * 2 + h;  // (4 lines: 0 and 17 the scales, the others 16 values)
-        const uint4 v = h ? r.hi : r.lo;
-        if (l == 0 || l == 17) { sc = v; continue; }
-        const int q = l < 17 ? l - 1 : l - 2, si = q % 16 / 2;
-        const uint sw = ((const uint*)&sc)[si / 2], s2 = hx_2h(as_half((ushort)(si & 1 ? sw >> 16 : sw)));
-        hr_t a;
-        _Pragma("unroll") for (int t = 0; t < TR; ++t) ((half*)&a)[t] = as_half(intel_sub_group_block_read_us(la + t
-            * LR + q * 16));
-        uint2 o[4];
-        _Pragma("unroll") for (int j = 0; j < 4; ++j) HX_PAIRS(o[j], ((const uint*)&v)[j], s2, "b", "0x6600", "0xE600")
-        const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
-        HX_MULR(acc, a, pw)
-      }
-    }
-    HX_EPILOGUE
-  }
-}
-#else
   // (the rows asked for before the wait)
 #ifdef HX_QEND
   const int vi = sg / QG * (E / 16) + get_group_id(0) * QG + sg % QG;
@@ -881,38 +598,13 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 #endif
 }
 #endif
-#endif
 
 #ifdef HX1_QUANT
 // the block's input: mixed [t][E] floats = the sum of mp's streams, and as int8: aq / asc a scale every 32 values (rows
-// T .. M - 1 zeros), as ops.cl quant_store16 leaves them; -DHX_ONE: a1 / f1 one scale a row too (the experts').
-// -DHX_ROT: those rotated first, H_128 (signs * v) of each 128 values (Gyro's trellis experts, moe_xg.cl). grid (E / 8,
-// M), local (E / 8, 1)
-#ifdef HX_ROT
-// (register j: values 16 j + lane; unnormalized: 1 / sqrt(128) goes into the scale)
-inline float8 hx_rot128(float8 v, uint4 s) {
-  const uint l = get_sub_group_local_id();
-  _Pragma("unroll") for (int j = 0; j < 8; ++j) ((uint*)&v)[j] ^= ((((const uint*)&s)[j / 2] >> (16 * (j % 2)
-      + l)) & 1u) << 31;
-  _Pragma("unroll") for (uint h = 1; h < 16; h <<= 1) _Pragma("unroll") for (int j = 0; j < 8; ++j) {
-    const float a = ((float*)&v)[j], o = intel_sub_group_shuffle_xor(a, h);
-    ((float*)&v)[j] = l & h ? o - a : a + o;
-  }
-  v = (float8)(v.s0 + v.s1, v.s0 - v.s1, v.s2 + v.s3, v.s2 - v.s3, v.s4 + v.s5, v.s4 - v.s5, v.s6 + v.s7, v.s6 - v.s7);
-  v = (float8)(v.s0 + v.s2, v.s1 + v.s3, v.s0 - v.s2, v.s1 - v.s3, v.s4 + v.s6, v.s5 + v.s7, v.s4 - v.s6, v.s5 - v.s7);
-  return (float8)(v.lo + v.hi, v.lo - v.hi);
-}
-#endif
+// T .. M - 1 zeros), as ops.cl quant_store16 leaves them. grid (E / 8, M), local (E / 8, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx1_quant(__global const float* mp, __global float* mixed, __global char* aq, __global float* asc,
-    __global ushort* absum, int M, int T
-#ifdef HX_ONE
-                        , __global uchar* a1, __global float* f1
-#endif
-#ifdef HX_ROT
-                        , __global const uint* signs
-#endif
-                        ) {
+    __global ushort* absum, int M, int T) {
   const int m = get_group_id(1), sg = get_sub_group_id(), lane = get_sub_group_local_id();
   const int c0 = sg * 128;  // (E / 128 threads of 128 values)
   float8 v = 0;
@@ -924,11 +616,10 @@ __kernel void hx1_quant(__global const float* mp, __global float* mixed, __globa
   uchar8 q;
   float4 s;
   int8 ab;  // (each 16 values' sum: the K-quants' minimums)
-  float mx = 0;
   _Pragma("unroll") for (int b = 0; b < 4; ++b) {
     const float u0 = ((float*)&v)[2 * b], u1 = ((float*)&v)[2 * b + 1];
     const float a = sub_group_reduce_max(fmax(fabs(u0), fabs(u1))), r = a > 0.0f ? 127.0f / a : 0.0f;
-    ((float*)&s)[b] = a * (1.0f / 127.0f), mx = fmax(mx, a);
+    ((float*)&s)[b] = a * (1.0f / 127.0f);
     const int i0 = convert_int_rte(u0 * r), i1 = convert_int_rte(u1 * r);
     ((uchar*)&q)[2 * b] = (uchar)(i0 & 255), ((uchar*)&q)[2 * b + 1] = (uchar)(i1 & 255);
     ((int*)&ab)[2 * b] = sub_group_reduce_add(i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add(i1);
@@ -937,27 +628,13 @@ __kernel void hx1_quant(__global const float* mp, __global float* mixed, __globa
   if (lane < 8) absum[(size_t)(c0 / 16 + lane) * M + m] = (ushort)(short)(lane < 4 ? (lane < 2 ? (lane ? ab.s1 : ab.s0)
       : (lane == 2 ? ab.s2 : ab.s3)) : (lane < 6 ? (lane == 4 ? ab.s4 : ab.s5) : (lane == 6 ? ab.s6 : ab.s7)));
   if (lane < 4) asc[(size_t)(c0 / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y : lane == 2 ? s.z : s.w;
-#ifdef HX_ONE
-  if (m < T) {
-#ifdef HX_ROT
-    v = hx_rot128(v, vload4(0, signs + c0 / 32));
-    const float8 av = fabs(v);
-    const float4 a4 = fmax(av.lo, av.hi);
-    mx = fmax(fmax(a4.x, a4.y), fmax(a4.z, a4.w)) * 0.08838834764831845f;
-#endif
-    mx = fmax(work_group_reduce_max(mx), 1e-30f);
-    if (get_local_id(0) == 0) f1[m] = mx * (1.0f / 127.0f);
-#ifdef HX_ROT
-    mx *= 11.313708498984761f;  // (sqrt(128): v is not normalized)
-#endif
-    intel_sub_group_block_write_uc8(a1 + (size_t)m * E + c0, as_uchar8(convert_char8_rte(v * (127.0f / mx))));
-  }
-#endif
 }
 #endif
 
 #ifdef HX_STAGET
-// hx_stage_down / hx_stage_up from the turned rows. grid as theirs
+// The projections' rows as pairs of halves for a chunk's products, from the turned rows (made again for a chunk: 4.5
+// and 4.2 MB, kept they would take 0.7 GB). down: times the norm's weights nw [HC][E], grid (16 * NGR, HC * E / 256);
+// up: grid (HC * E, 1). local (16, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_stage_down(__global const uint* w, __global const float* nw, __global ushort* o) {
   const int g = get_group_id(0), s = get_group_id(1), c = s / (E / 256), s0 = s % (E / 256);
@@ -980,23 +657,6 @@ __kernel void hx_stage_down(__global const uint* w, __global const float* nw, __
         (uint8)(p[0], p[1], p[2], p[3]));
   }
 }
-#ifdef HX_UQ8
-__attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
-  const int g = get_group_id(0);
-  __global const uint* wp = w + (size_t)g * 88 * 16;
-  const uint4 sa = intel_sub_group_block_read4(wp), sb = intel_sub_group_block_read4(wp + 68 * 16);
-  _Pragma("unroll") for (int q = 0; q < LR / 16; ++q) {
-    const uint4 s_ = q < 16 ? sa : sb;
-    const uint sw = ((const uint*)&s_)[q % 16 / 4], s2 = hx_2h(as_half((ushort)(q % 16 / 2 & 1 ? sw >> 16 : sw)));
-    const uint4 r = intel_sub_group_block_read4(wp + (q / 16 * 68 + 4 + q % 16 * 4) * 16);
-    uint2 p[4];
-    _Pragma("unroll") for (int i = 0; i < 4; ++i) HX_PAIRS(p[i], ((const uint*)&r)[i], s2, "b", "0x6600", "0xE600")
-    intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * (LR / 16) + q) * 256), (uint8)(p[0], p[1], p[2],
-        p[3]));
-  }
-}
-#else
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
   const int g = get_group_id(0);
@@ -1017,5 +677,4 @@ __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
     intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), (uint8)(p[0], p[1], p[2], p[3]));
   }
 }
-#endif
 #endif
