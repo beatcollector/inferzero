@@ -1425,6 +1425,12 @@
                d.ms / d.layers, (unsigned long long)d.late, d.late ? d.late_ms / d.late : 0.0);
       r += m;
     }
+    if (const auto& d = x.deep_; d.by_cpu) {  // (ARC_XPF_CPU: who wrote the records read ahead)
+      char m[128];
+      snprintf(m, sizeof m, " | read ahead: %llu records written by the CPU, %llu by the copy engine",
+               (unsigned long long)d.by_cpu, (unsigned long long)d.by_engine);
+      r += m;
+    }
     if (x.st.plain.on()) {
       const PlainTier& p = x.st.plain;
       char m[224];

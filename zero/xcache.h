@@ -1658,7 +1658,9 @@ struct XCache {
   struct DeepStats {
     uint64_t layers = 0, late = 0, bytes = 0;
     double ms = 0, late_ms = 0;
+    uint64_t by_cpu = 0, by_engine = 0;  // (records written by the CPU, ARC_XPF_CPU, and by the copy engine)
   } deep_;
+  uint64_t pf_cpu_ = 0, pf_engine_ = 0;  // (the running one's, as pf_bytes_)
   uint64_t pf_bytes_ = 0;  // (the running one's bytes, 0 where it read from the SSD: set by its thread, read at join())
   std::string pf_err_;  // a prefetch's error (the read failed): join() drops what it read and throws it
   bool pf_err_read_ = false;  // (it was a failed read: thrown as one)
@@ -1676,6 +1678,8 @@ struct XCache {
     const double w = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     wait_ms += w;
     read_ms += pf_ms_;
+    deep_.by_cpu += pf_cpu_, deep_.by_engine += pf_engine_;
+    pf_cpu_ = pf_engine_ = 0;
     if (ra_h_ >= 0) {  // (the read-ahead's records, read: staged for the next ensure() of its layer)
       ra_wait_ms += w;
       ra_read += ra_e_.size();
@@ -1737,7 +1741,8 @@ struct XCache {
   // still take the copy engine (a card whose memory the CPU sees only in part, a compressed slot): the copy's event is
   // then not signalled at the call's return; its thread waits for it, and every later copy goes the usual way.
   // The slots are free as for the copy engine (see above: no kernel queued reads them), and the main list waits for the
-  // same event, which the host signals here. Not in complement mode, whose demotions copy the slots' old experts first
+  // same event, which the host signals here. Records that come from the SSD stay on the copy engine (prefetch_deep's
+  // thread). Not in complement mode, whose demotions copy the slots' old experts first
   struct CpuWriter {
     ze_command_list_handle_t list = nullptr;
     ze_event_handle_t ev = nullptr;
@@ -1918,9 +1923,13 @@ struct XCache {
         const size_t b1 = std::min(todo.size(), b0 + R);
         reqs.clear();
         for (size_t j = b0; j < b1; ++j) reqs.push_back({X, todo[j].first, base + (j - b0) * stage_rec});
+        const uint64_t ssd1 = st.bytes_read;
         st.read(reqs, 1, false, false);  // (no new tier records on this thread: reserved above)
-        if (by_cpu && cpu_ok_ != 0) {
+        // (a round read from the SSD stays on the copy engine: it copies while the next round is read, where the CPU
+        //  would read and write in turn: the first prompt after a load, an A770: 1,235 -> 1,000 tok/s)
+        if (by_cpu && cpu_ok_ != 0 && st.bytes_read == ssd1) {
           cpu_write_round(todo, reqs, b0, b1, rec, dev);
+          pf_cpu_ += b1 - b0;
           ZE_CHECK(zeEventHostSignal(pe));
           continue;
         }
@@ -1929,6 +1938,7 @@ struct XCache {
           // (complement mode: copied from the tier, so it leaves the tier at join(), once this list has run)
           if (comp_hits && reqs[j - b0].src != reqs[j - b0].dst) pf_hits_.push_back({X * NE + todo[j].first, reqs[j - b0].src});
         }
+        pf_engine_ += b1 - b0;
         ZE_CHECK(zeCommandListAppendBarrier(cc, pe, 0, nullptr));
       }
       ZE_CHECK(zeCommandListAppendBarrier(cc, ev, 0, nullptr));  // (signalled once every copy above is done)
