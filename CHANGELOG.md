@@ -5,8 +5,8 @@
 - **Nemotron on Arc cards: long prompts faster, the answers unchanged.** Not every layer of this model has experts, and
   a prompt read a layer's missing experts ahead only when the very next layer had some. It now looks for the next layer
   that has them. Nemotron Cascade 3 IQ4_XS on a B580, prompts of 4,096 tokens: the first after a load 843 -> 1,526
-  tok/s, later ones 1,355 -> 1,735; on an A770 613 -> 775 and 801 -> 809. NemoChonk on the B580: 295 -> 309 and
-  385 -> 397. On for the A-series, the B-series and the iGPUs with XMX (these not timed); `ARC_XPF_NEXT=0` turns it off.
+  tok/s, later ones 1,355 -> 1,735; on an A770 610 -> 772 and 800 -> 810. NemoChonk on the B580: 295 -> 309 and
+  385 -> 397; on the A770 311 -> 337, but later prompts 359 -> 353. On for the A-series, the B-series and the iGPUs with XMX (these not timed); `ARC_XPF_NEXT=0` turns it off.
 
 ## 2026-12-31: released as 2026.12.31.02
 

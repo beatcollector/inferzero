@@ -90,8 +90,13 @@ That property is what every speed change is held to:
     three after it: Nemotron 849.2 / 1534.0 / 1518.9 / 836.4 and 1355.0 / 1734.6 / 1734.7 / 1354.8 tok/s; NemoChonk
     UD-IQ2_XXS 298.1 / 306.7 / 311.9 / 292.6 and 384.9 / 397.4 / 397.4 / 384.8. One pair each of two models with experts
     in every layer they stream: the 35B 4,732 / 4,732, Inkling 2 Mini 1,457 / 1,456, warm.
-  - The logits are equal bit for bit, on the B580 for all four models, and for Nemotron split by tensor, by layer and in
-    the pipeline (simulated on one card). Models with experts in every layer keep their order. The iGPUs with XMX
+  - The A770 again on this branch (x4 slot, Linux, off / on / on / off): Nemotron first prompt 609-610 -> 771-773,
+    later ones 800 -> 809-810 tok/s. NemoChonk UD-IQ2_XXS first prompt 311 -> 337, but later ones 358.4-358.9 ->
+    352.8-353.2 (-1.6 %, in both pairs; 3,931 records read late instead of 13,856; the cause is not known). One pair
+    each: the 35B 3,012-3,019 -> 3,004-3,015 and Inkling 2 Mini 1,288-1,291 -> 1,289-1,291, warm. On by default there all
+    the same: a first prompt gains about 1.0 s, a later one loses about 0.2 s.
+  - The logits are equal bit for bit, on both cards for all four models, and for Nemotron split by tensor, by layer and
+    in the pipeline (simulated on one card). Models with experts in every layer keep their order. The iGPUs with XMX
     have it by architecture, not timed; Xe-LPG not until it is timed there.
 
 - **2026-12-31, the memory ranges after expert copies: one a piece of the expert cache in place of one an expert**
