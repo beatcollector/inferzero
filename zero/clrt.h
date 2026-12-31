@@ -200,7 +200,7 @@ struct Dev {
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
   int integ = -1, xehpc_dev = -1, copy_grp = -2;  // (copy_grp: its copy-only queue group, -1 none, -2 not read yet)
-  int64_t hw_thr = -1, pci_id = -1;
+  int64_t hw_thr = -1, hw_cores = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
@@ -1478,6 +1478,20 @@ inline uint32_t hw_threads() {
                    ? 0 : (int64_t)dp.numSlices * dp.numSubslicesPerSlice * dp.numEUsPerSubslice * dp.numThreadsPerEU;
   }
   return (uint32_t)d.hw_thr;
+}
+// this thread's GPU's Xe-cores of exactly 64 hardware threads (a B580 20, an Arc 140V 8): what a kernel whose
+// work-groups are whole cores is launched for. 0 where a core has another number of threads, or it is not known.
+// ARC_HW_THREADS=N: N / 64
+inline uint32_t cores64() {
+  if (const uint32_t n = hw_threads_override()) return n % 64 == 0 ? n / 64 : 0;
+  Dev& d = D();
+  if (d.hw_cores < 0) {
+    ze_device_properties_t dp{};
+    dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
+    d.hw_cores = zeDeviceGetProperties(d.dev, &dp) != 0 || dp.numEUsPerSubslice * dp.numThreadsPerEU != 64
+                     ? 0 : (int64_t)dp.numSlices * dp.numSubslicesPerSlice;
+  }
+  return (uint32_t)d.hw_cores;
 }
 // kernel timestamps for profiling (engine.profile: clEnqueueNDRangeKernel asked for an event): events come from pools
 // of 4096 host-visible timestamp events and go back to a free list on clReleaseEvent

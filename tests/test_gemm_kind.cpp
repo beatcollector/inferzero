@@ -253,6 +253,12 @@ int main() {
             d(K::XeLPGPlus, 1024).h8_dense_ink && !gemm::defaults_for(K::XeLPGPlus, false, 1024, false).h8_dense_ink &&
             d(K::XeHPG, 4096).h8_dense && !nod.h8_dense && d(K::XeHPG, 4096).xdeep_off_ink && !nod.h8_dense_ink);
   }
+  {  // (Qwen4's experts with one scale a row, ARC_MOE_XM: opt-in until a B580's runs decide)
+    bool any = false;
+    for (int k = 0; k < (int)K::Count; ++k)
+      for (uint32_t t : {0u, 512u, 1280u, 2048u}) any = any || d((K)k, t).moe_xm;
+    def("Qwen4's experts with one scale a row: off by default on every kind", !any);
+  }
   {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the kinds with XMX, 2026-12-31)
     bool only = d(K::XeHPG, 4096).xpf_next && d(K::Xe2HPG, 1280).xpf_next;
     for (int k = 0; k < (int)K::Count; ++k)

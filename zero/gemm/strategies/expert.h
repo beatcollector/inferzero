@@ -645,6 +645,7 @@ SwqOut swq_plan(const gemm::ExpertParams& x, gemm::Route gu, int T, int Mp, int 
 // ran that (a fused build that fails: one line, the tile alone, and the caller launches swiglu_quant)
 bool mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int Mp, cl_mem tiles, cl_mem xtab,
                         const SwqOut* sq = nullptr, cl_mem gu = nullptr, int Fs = 0) {
+  if (xm_turned(L)) return moe_xm_gu1(L, T, tiles, xtab), false;  // (expert_xm.h; no other kernel reads its records)
   SwqOut swq = sq ? *sq : SwqOut();
   const int E = hp.exp_embd(), F = hp.n_ff_exp, Fp = hp.n_ff_exp_pad, NU = hp.n_expert_used, tm = x.tm;
   const bool ink = hp.inkling;
@@ -725,6 +726,7 @@ bool mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
 }
 // ExpertSmall, down: decode.cl moe_down_q over the tiles in `tiles`, routing-weighted into my_
 void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_mem tiles, cl_mem xtab) {
+  if (xm_turned(L)) return moe_xm_dn1(L, T, tiles, xtab);
   const int E = hp.exp_embd(), F = hp.n_ff_exp, Fp = hp.n_ff_exp_pad, NU = hp.n_expert_used, tm = x.tm;
   const int grows = x.dn_rows;
   cl_kernel k = kernel("decode", std::string(x.dn_grf256 ? kGrf256 : "") + "-DMOE_Q -DQT=" + std::to_string(L.ex_type[2]) +
@@ -1218,6 +1220,7 @@ void moe_w8_cache_init() {
   const bool want_auto = env_s ? std::string(env_s) == "auto" : gemm_defaults().moe_w8_cache;
   const double cap_gb = env_s && !want_auto ? std::max(0.0, atof(env_s)) : 0.0;
   if (!want_auto && cap_gb <= 0.0) return;
+  if (xc_ && !xc_->st.turn_rb.empty()) return;  // (ARC_MOE_XM: its kernels decode for themselves)
   if (opt.dry || opt.no_weights || tp_on() || opt.pp_size > 1 || !hp.moe || !hp.moe_std || moe_group_ <= 0 ||
       opt.w8_budget_gb <= 0)
     return;

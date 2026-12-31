@@ -1090,6 +1090,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  (discrete cards with 8-lane DPAS, the Alchemist A-series: XMX checked, then timed on a model-sized GEMM in
     //  xmx_check as an iGPU is; no one has measured gemm_x8 on one. Self audit 2026-11-08: the gate had caught them too)
     init_xmx();  // (the GPU's matrix kernels checked, XMX and its forms chosen: zero/engine_setup.h)
+    if (stream_ && !opt.dry) moe_turn_setup();  // (ARC_MOE_XM: before the first expert is read, expert_xm.h)
     {  // (the scripts' progress bar: the bytes of the tensors uploaded here, not the experts streamed from the SSD)
       // (kept on the host and read row by row: the token embedding when the model has its own output head, and the
       //  per-layer embeddings of Qwen4 and Flash Next; counted, the bar stalled and jumped)
@@ -3003,6 +3004,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "npu/engine_npu.h"  // (the NPU experiment: a share of the Qwen FFN's gate / up on the NPU, ARC_NPU=1)
 
 #include "gemm/strategies/w8_wide.h"  // (the W8 prompt tile on 8-lane XMX in wide tiles, ARC_GEMM_W8X)
+#include "gemm/strategies/expert_xm.h"  // (Qwen4's experts with one scale a row, ARC_MOE_XM)
 #include "gemm/strategies/expert_x.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
 #include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
