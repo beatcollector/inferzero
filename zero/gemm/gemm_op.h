@@ -149,6 +149,7 @@ struct TileParams {
   int splits = 1;  // split-K pieces (ARC_GEMM_SPLIT: ~17 superblocks a piece over K > 8192)
   int wgy = 1;     // token tiles a work-group (up to ARC_GEMM_WGY)
   int rgroup = 4;  // token rows swept together per weight slice (ARC_GEMM_RG)
+  bool g128 = false;  // the default form built at 128 registers (hc_down: ARC_HC_DOWN_GRF, Engine::hc_down_grf128)
 };
 
 // (a tile's kernel and its grid for one product: Engine::tile_launch, zero/gemm/strategies/tile.h)
