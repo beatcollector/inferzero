@@ -94,9 +94,9 @@
         <tr><td>Arc B580 12 GB, Linux <small>UD-IQ4_XS, a real text</small></td>
           <td class="n">3,115-3,119 <small>2,978-2,980 at 16K</small></td>
           <td class="n">57.6-58.4</td>
-          <td class="n">3,908-4,016</td>
-          <td class="n">72.7</td>
-          <td>Balanced prefill: 2026.12.30.01's code; the rest: 2026.12.25.01 <small>our test machine, <a
+          <td class="n">4,059-4,078</td>
+          <td class="n">72.1-72.2</td>
+          <td>Balanced prefill: 2026.12.30.01's code, generation: 2026.12.25.01; Fast: 31 December's code <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Arc Pro B50 16 GB, Linux <small>UD-IQ2_XXS</small></td>
           <td class="n">1,549-1,559</td>
@@ -108,9 +108,16 @@
         <tr><td>Arc A770 16 GB, Linux <small>UD-IQ4_XS, a real text</small></td>
           <td class="n">1,449 <small>1,654-1,655 at 16K</small></td>
           <td class="n">42.9</td>
-          <td class="n">1,814-1,816</td>
-          <td class="n">53.8</td>
-          <td>Balanced prefill: 2026.12.30.01's code; the rest: 2026.12.25.01 <small>our test machine, <a
+          <td class="n">1,890-1,891</td>
+          <td class="n">56.7</td>
+          <td>Balanced prefill: 2026.12.30.01's code, generation: 2026.12.25.01; Fast: 31 December's code <small>our test machine, <a
+            href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
+        <tr><td>Arc A770 16 GB, Linux <small>UD-IQ2_XXS, a real text; every expert on the card</small></td>
+          <td class="n">–</td>
+          <td class="n">–</td>
+          <td class="n">3,397-3,401</td>
+          <td class="n">76.7-76.9</td>
+          <td>31 December's code, after 2026.12.30.01 <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Arc B390, Linux <small>UD-IQ4_XS</small></td>
           <td class="n">–</td>
@@ -154,12 +161,19 @@
           <td class="n">16.9-19.4</td>
           <td>2026.12.13.02 <small>our laptop, <a
             href="https://github.com/rizagp/inferzero/#results-at-a-glance">README</a></small></td></tr>
+        <tr><td>Core Ultra 5 125H, Windows <small>GSQ-RCO IQ3_S, a real text</small></td>
+          <td class="n">–</td>
+          <td class="n">–</td>
+          <td class="n">622-670</td>
+          <td class="n">20.1-20.3</td>
+          <td>31 December's code, after 2026.12.30.01 <small>our laptop, <a
+            href="https://github.com/rizagp/inferzero/#results-at-a-glance">README</a></small></td></tr>
         <tr><td>Core Ultra 5 245K, Linux <small>UD-IQ4_XS</small></td>
           <td class="n">217 <small>a 16K prompt</small></td>
           <td class="n">–</td>
-          <td class="n">–</td>
-          <td class="n">–</td>
-          <td>2026.12.30.01's code <small>our test machine, <a
+          <td class="n">485</td>
+          <td class="n">20.0</td>
+          <td>Balanced: 2026.12.30.01's code; Fast: 31 December's code <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Core Ultra 5 250K Plus, Linux <small>GSQ-RCO IQ3_XXS</small></td>
           <td class="n">–</td>
@@ -246,24 +260,29 @@
           <td>2026.12.18.05 <small>skipzx-lab, <a
             href="https://github.com/rizagp/inferzero/issues/121#issuecomment-7833243628">#121</a></small></td></tr>
         <tr><td>Arc B580 12 GB, Linux <small>UD-IQ4_XS, a real text</small></td>
-          <td class="n">4,328-4,355</td>
+          <td class="n">4,742-4,758</td>
           <td class="n">4,809-4,812 <small>16K</small></td>
-          <td class="n">78.1-78.2</td>
-          <td>2026.12.25.01; the 16K prompt: 2026.12.30.01's code <small>our test machine, <a
+          <td class="n">77.9-78.0</td>
+          <td>31 December's code, after 2026.12.30.01; the 16K prompt: 2026.12.30.01's code <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Arc A770 16 GB, Linux <small>UD-IQ4_XS, a real text</small></td>
-          <td class="n">2,839-2,941</td>
+          <td class="n">3,050-3,056</td>
           <td class="n">3,587-3,593 <small>16K</small></td>
-          <td class="n">64.5-64.6</td>
-          <td>Prefill 4K: 2026.12.28.01's code, 16K: 2026.12.30.01's; generation: 2026.12.25.01 <small>our test
-            machine, <a
+          <td class="n">63.9-65.6</td>
+          <td>31 December's code, after 2026.12.30.01; the 16K prompt: 2026.12.30.01's code <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Core Ultra 5 125H, Windows</td>
-          <td class="n">737-875 <small>8K</small></td>
+          <td class="n">784-795</td>
           <td class="n">590-679 <small>32K</small></td>
-          <td class="n">21.2-22.0 <small>36.0-39.7 with DFlash2 drafting</small></td>
-          <td>2026.12.13.02 <small>our laptop, <a
+          <td class="n">19.7-20.2 <small>21.2-22.0 on 13 December, 36.0-39.7 with DFlash2 drafting</small></td>
+          <td>Prefill 4K and generation: 31 December's code; the rest: 2026.12.13.02 <small>our laptop, <a
             href="https://github.com/rizagp/inferzero/#results-at-a-glance">README</a></small></td></tr>
+        <tr><td>Core Ultra 5 245K, Linux <small>UD-IQ4_XS, a real text</small></td>
+          <td class="n">593</td>
+          <td class="n">–</td>
+          <td class="n">23.8</td>
+          <td>31 December's code, after 2026.12.30.01 <small>our test machine, <a
+            href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
       </tbody>
     </table></div>
     <p class="note">On the B70 a 262K-token prompt is read at 2,348 tok/s, and the answer after it written at
@@ -292,17 +311,17 @@
           <td>2026.12.16.05 <small>skipzx-lab, <a
             href="https://github.com/rizagp/inferzero/issues/121#issuecomment-7687123408">#121</a></small></td></tr>
         <tr><td>Arc B580 12 GB, Linux <small>GSQ-RCO IQ3_S, part of it in RAM</small></td>
-          <td class="n">2,139-2,167</td>
-          <td class="n">18.7</td>
-          <td class="n">23.5 <small>MTP</small></td>
-          <td>Prefill: 2026.12.28.01's code; generation: 2026.12.30.01's <small>our test machine, <a
+          <td class="n">2,226-2,231</td>
+          <td class="n">19.0</td>
+          <td class="n">23.5 <small>MTP, 2026.12.30.01's code</small></td>
+          <td>31 December's code, after 2026.12.30.01 <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Arc A770 16 GB, Linux <small>GSQ-RCO IQ3_S</small></td>
-          <td class="n">1,909-1,923</td>
-          <td class="n">24.3</td>
+          <td class="n">1,967-1,995</td>
+          <td class="n">25.2</td>
           <td class="n">48.4 <small>code; Windows, 2026.12.20.02, lact-lab, <a
             href="https://github.com/rizagp/inferzero/issues/125#issuecomment-7669031179">#125</a></small></td>
-          <td>2026.12.25.01 <small>our test machine, <a
+          <td>31 December's code, after 2026.12.30.01 <small>our test machine, <a
             href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
         <tr><td>Arc Pro B50 16 GB, Linux</td>
           <td class="n">1,089-1,093</td>
@@ -322,6 +341,12 @@
           <td class="n">14.0-14.2</td>
           <td>2026.12.13.02 <small>our laptop, <a
             href="https://github.com/rizagp/inferzero/#results-at-a-glance">README</a></small></td></tr>
+        <tr><td>Core Ultra 5 245K, Linux <small>GSQ-RCO IQ3_S</small></td>
+          <td class="n">82</td>
+          <td class="n">4.0</td>
+          <td class="n">–</td>
+          <td>31 December's code, after 2026.12.30.01 <small>our test machine, <a
+            href="https://github.com/rizagp/inferzero/blob/main/docs/before-after.md">before-after</a></small></td></tr>
       </tbody>
     </table></div>
     <p class="note">On the B70 a 32K prompt is read at 2,577 tok/s and a 262K one at 1,046; generation after them is

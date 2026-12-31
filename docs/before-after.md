@@ -80,6 +80,29 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **The test machine and the laptop timed again (2026-12-31, main e0280b37, after 2026.12.30.01; no change of its own).**
+  The numbers the README and the website show. `runz --bench-pp 4096 --n 128` on a real text (a kernel source of this
+  repository), nothing set, no drafting. The cards: one uncounted start, then two; each start's first prompt is left
+  out. The 245K's iGPU: one uncounted start, then one. The laptop (125H, Windows): one uncounted, then three.
+
+  | Machine, model | Prompt 4K, tok/s | Generation, tok/s | Before (prompt; generation) |
+  |---|---|---|---|
+  | A770, Qwen4 UD-IQ4_XS, Fast (69 % of the experts on the card) | 1,890-1,891 | 56.7 | 1,814-1,816; 53.8 |
+  | A770, Qwen4 UD-IQ2_XXS, Fast (all of them) | 3,397-3,401 | 76.7-76.9 | 3,325-3,328; 74.4-74.5 |
+  | A770, Qwen3.6 35B-A3B UD-IQ4_XS | 3,050-3,056 | 63.9-65.6 | 2,839-2,941; 64.5-64.6 |
+  | A770, Qwen3.8 27B GSQ-RCO IQ3_S | 1,967-1,995 | 25.2 | 1,909-1,923; 24.3 |
+  | B580, Qwen4 UD-IQ4_XS, Fast (45 % on the card) | 4,059-4,078 | 72.1-72.2 | 3,908-4,016; 72.7 |
+  | B580, Qwen3.6 35B-A3B UD-IQ4_XS | 4,742-4,758 (one run 3,848) | 77.9-78.0 | 4,328-4,355; 78.1-78.2 |
+  | B580, Qwen3.8 27B GSQ-RCO IQ3_S (0.68 GiB in RAM) | 2,226-2,231 | 19.0 | 2,139-2,167; 18.7 |
+  | 245K iGPU, Qwen4 UD-IQ4_XS, Fast | 485 | 20.0 | - |
+  | 245K iGPU, Qwen3.6 35B-A3B UD-IQ4_XS | 593 | 23.8 | - |
+  | 245K iGPU, Qwen3.8 27B GSQ-RCO IQ3_S | 82 | 4.0 | - |
+  | 125H, Qwen4 GSQ-RCO IQ3_S, Fast | 622-670 | 20.1-20.3 | - |
+  | 125H, Qwen3.6 35B-A3B UD-IQ4_XS | 784-795 | 19.7-20.2 | 737-875 at 8K; 21.2-22.0 (12-13) |
+
+  Old and new were not run in turns, so a difference of a few percent proves nothing. The 125H's lower generation is
+  not explained: the laptop has a fast and a slow state, and had 0.4-2 GB of RAM free in these runs.
+
 - **2026-12-31, one token's Q6_K matrices: every row's reads before the first is used, the default on the B-series and
   on Lunar and Panther Lake** (`ARC_GEMV_Q6_FIRST=1`; `zero/kernels/decode.cl` `-DGV_Q6F`,
   `zero/gemm/strategies/gemv.h` `gemv_q6_first`). Before (`=0`): the compiled loop waited for one row's weights

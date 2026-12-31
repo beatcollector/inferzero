@@ -88,7 +88,9 @@ One setup per block: open the one you want. Speeds are in tokens a second. Every
 <details open>
 <summary><b>Core Ultra 5 125H laptop</b>: every model (2026-12-13, release 2026.12.13.02)</summary>
 
-32 GB LPDDR5x-6400 shared by the CPU and the iGPU, Windows 11. Not timed again on the releases since. Prompt (pp) with
+32 GB LPDDR5x-6400 shared by the CPU and the iGPU, Windows 11. A 4K prompt on 31 December's code, not in this table:
+Qwen3.6 35B-A3B 784-795 tok/s with 19.7-20.2 generated after it, Qwen4 (GSQ-RCO IQ3_S, Fast) 622-670 and 20.1-20.3; on
+28 December Qwen3.5 9B 596-598 and 4B 1,094-1,099. Prompt (pp) with
 the wait for the first token in brackets; generation (tg) over 256 tokens, plain and with the model's drafters; KL
 against an f32 reference on 480 tokens (0 = identical; every model is held under 0.015). Every number marked * is from
 2026-11-09, not measured again. The others are the lowest and highest of 2 or more runs on 2026-12-13, with
@@ -135,10 +137,11 @@ A 4,096-token prompt and generation, default settings, measured by each card's o
 |---|---|---|---|
 | Arc Pro B70, Linux (GSQ-RCO IQ3_S) | 3,025 | 34.5 | 2026.12.22.07 |
 | Arc Pro B60, Linux | 2,017-2,019 | 24.9-25.1 | 2026.12.16.05 |
-| Arc B580 12 GB, Linux (part of the model in RAM; our test machine) | 2,139-2,167 | 18.7; 23.5 with MTP | prompt: 2026.12.28.01's code; generation: 2026.12.30.01's |
-| Arc A770 16 GB, Linux (our test machine) | 1,909-1,923 | 24.3 | 2026.12.25.01 |
+| Arc B580 12 GB, Linux (part of the model in RAM; our test machine) | 2,226-2,231 | 19.0; 23.5 with MTP | 31 December's code, after 2026.12.30.01; MTP: 2026.12.30.01's |
+| Arc A770 16 GB, Linux (our test machine) | 1,967-1,995 | 25.2 | 31 December's code, after 2026.12.30.01 |
 | Arc Pro B50 16 GB, Linux | 1,089-1,093 | 13.7 | main, 12-09 |
 | Arc 140T (Core Ultra 9 285H), Linux | 399-405 | 5.3-5.4 | 2026.12.11 |
+| Core Ultra 5 245K, Linux (GSQ-RCO IQ3_S; our test machine) | 82 | 4.0 | 31 December's code, after 2026.12.30.01 |
 
 </details>
 
@@ -151,15 +154,17 @@ The default mode (Balanced) / Fast (`--mode fast`). Generation after a 512-token
 |---|---|---|---|
 | Arc Pro B70, Linux, UD-IQ4_XS | 2,318 / 4,810 | 89.0 / 117.8 | 2026.12.28.01 |
 | Arc Pro B60, Linux, UD-IQ4_XS | 2,715-2,735 / 3,662 | 74.3-75.3 / 84.0-84.5 | Balanced prompt: the code of 2026.12.28.01; the rest 2026.12.25.01's defaults, before the release |
-| Arc B580 12 GB, Linux, UD-IQ4_XS (our test machine) | 3,115-3,119 / 3,908-4,016 | 57.6-58.4 / 72.7 | Balanced prompt: 2026.12.30.01's code; the rest 2026.12.25.01 |
-| Arc A770 16 GB, Linux, UD-IQ4_XS (our test machine) | 1,449 / 1,814-1,816 | 42.9 / 53.8 | Balanced prompt: 2026.12.30.01's code; the rest 2026.12.25.01 |
+| Arc B580 12 GB, Linux, UD-IQ4_XS (our test machine) | 3,115-3,119 / 4,059-4,078 | 57.6-58.4 / 72.1-72.2 | Balanced: prompt 2026.12.30.01's code, generation 2026.12.25.01; Fast: 31 December's code |
+| Arc A770 16 GB, Linux, UD-IQ4_XS (our test machine) | 1,449 / 1,890-1,891 | 42.9 / 56.7 | Balanced: prompt 2026.12.30.01's code, generation 2026.12.25.01; Fast: 31 December's code |
+| Arc A770 16 GB, Linux, UD-IQ2_XXS (our test machine) | – / 3,397-3,401 | – / 76.7-76.9 | 31 December's code, after 2026.12.30.01 |
 | Arc Pro B50 16 GB, Linux, UD-IQ2_XXS | 1,549-1,559 / 2,317-2,328 | 50.1-50.3 / 61.5-61.6 | 2026.12.25.01's code, before the release |
 | Arc B390, Linux, UD-IQ4_XS | – / 981 | – / 30.5 | 2026.12.20.01 |
 | Arc 140V (Core Ultra 7 258V), Linux, UD-IQ4_XS | 800-801 / 1,325 | 26.5 / 30.3 | 2026.12.28.01 |
 | Arc 130V (Core Ultra 5 228V), Windows, UD-IQ4_XS | 388 / 648-649 | 22.5 / 25.2 | 2026.12.22.05 |
 | Arc 140T (Core Ultra 9 285H), Linux, UD-Q4_K_XL | 540-541 / 847 | – / 19.4 | 2026.12.28.01; Balanced its code |
 | Core Ultra 5 125H, Windows, UD-IQ4_XS | – / 508-518 | – / 16.9-19.4 | 2026.12.13.02 |
-| Core Ultra 5 245K, Linux, UD-IQ4_XS, a 16K prompt (our test machine) | 217 / – | – | 2026.12.30.01's code |
+| Core Ultra 5 125H, Windows, GSQ-RCO IQ3_S | – / 622-670 | – / 20.1-20.3 | 31 December's code, after 2026.12.30.01 |
+| Core Ultra 5 245K, Linux, UD-IQ4_XS (our test machine) | 217 (a 16K prompt) / 485 | – / 20.0 | Balanced: 2026.12.30.01's code; Fast: 31 December's |
 
 Our test machine's rows and the 140T's read a real code text; they are repeat passes, the first prompt after loading is
 slower. The B60's Balanced prompt was timed with the profiler on. With MTP drafting, in Fast mode on code: 187 tok/s on
