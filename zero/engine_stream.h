@@ -1344,7 +1344,11 @@
     static const int pf_min = getenv("ARC_XPF_MIN") ? atoi(getenv("ARC_XPF_MIN")) : 128;
     // (Inkling: the layer that runs next, which after a loop pass's last layer is the loop's first; -1 after the last
     //  layer. I1.7 step 2, engine_inkling.h ink_forward. Other models: the next index, as before)
-    const int next = hp.inkling ? ink_next_il_ : L.il + 1;
+    // (ARC_XPF_NEXT, the GPU kind's default: the next layer that has experts, where the layer after this one has none:
+    //  Nemotron-H, whose prompts read nothing ahead without it)
+    static const int next_env = getenv("ARC_XPF_NEXT") ? atoi(getenv("ARC_XPF_NEXT")) : -1;
+    const bool skip = next_env >= 0 ? next_env != 0 : gemm_defaults().xpf_next;
+    const int next = hp.inkling ? ink_next_il_ : skip ? xc_->next_with_experts(L.il + 1) : L.il + 1;
     // (the tokens that go through the next layer before the layer after it: a layer-major segment's, else the chunk's)
     // (where the prompt's chunks stop before the last layer's experts, TailStop: only the last chunk's)
     int ahead = seg_n_ ? seg_n_ : T;

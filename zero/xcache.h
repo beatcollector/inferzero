@@ -259,8 +259,17 @@ struct XCache {
   std::vector<int> where;     // layer * NE + expert -> slot, -1 when not cached
   uint64_t* xaddr = nullptr;  // [NL][NE] (host USM)
   std::vector<cl_mem> xtab;   // per layer: its xaddr row as a kernel argument
-  // staging: two halves of S records (host USM); layer l reads into half l % 2, the prefetch of the next layer into
-  // the other one. stage_e[h][i]: the expert in record i (stage_layer[h]: of which layer; prefetched records)
+  // staging: two halves of S records (host USM); layer l reads into half(l), the prefetch of the next layer into
+  // the other one: the layers with experts take them in turn (Nemotron-H's are not next to each other).
+  // stage_e[h][i]: the expert in record i (stage_layer[h]: of which layer; prefetched records)
+  std::vector<uint8_t> half_;
+  int half(int l) const { return half_[l]; }
+  // the first layer from l on that has experts; -1: none
+  int next_with_experts(int l) const {
+    for (; l >= 0 && l < NL; ++l)
+      if (pool_of[l] >= 0) return l;
+    return -1;
+  }
   int S = 64;
   char* stage[2] = {};
   uint64_t stage_rec = 0;
@@ -664,6 +673,9 @@ struct XCache {
     pools.assign(G.rec.size(), Pool{});
     for (size_t p = 0; p < pools.size(); ++p) pools[p].rec = G.rec[p];
     pool_of = G.pool_of;
+    half_.assign(NL, 0);
+    for (int l = 0, k = 0; l < NL; ++l)
+      if (pool_of[l] >= 0) half_[l] = (uint8_t)(k++ % 2);
   }
   // every expert of every layer, each in a record of its own size: the cache that holds them all (set_cache then
   // keeps one pool per size)
@@ -1379,7 +1391,7 @@ struct XCache {
         for (size_t j = 0; j < F.ent.size(); ++j) {
           const int key = F.ent[j].first, l = key / NE, e = key % NE;
           if (pf_.joinable()) break;
-          const int h = l % 2;
+          const int h = half(l);
           if (stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end()) continue;
           if (st.ram_src(l, e) == F.src[j] && !xh_busy((size_t)key))
             if (char* r = st.unhook(l, e)) st.give_back(st.layers[l].rec, r), ++st.comp_reused;
@@ -1416,7 +1428,7 @@ struct XCache {
   ze_event_handle_t tc_ev_ = nullptr;
   bool tc_live_ = false;                                 // (tc_ev_ appended, not waited for yet)
   bool tc_kept_ = false;                                 // (this ensure() copies from records that stay: tc_ev_ too)
-  // 1-token ensure() copy-engine sync (per staging half h = l % 2): signalled on zrt::copy_list() once a layer's
+  // 1-token ensure() copy-engine sync (per staging half h = half(l)): signalled on zrt::copy_list() once a layer's
   // demotions and miss copies finish, waited on by zrt::imm() (wait_copies) before the missed
   // experts' kernels run, and by wait_ens(h) before stage[h] is reused or freed.
   ze_event_pool_handle_t ens_pool_ = nullptr;
@@ -1523,7 +1535,7 @@ struct XCache {
   //  its slots are taken: its thread copies from the records)
   bool tier_in_use(int l, int e) const {
     const size_t key = (size_t)l * NE + e;
-    const int h = l % 2;
+    const int h = half(l);
     return l == ens_l_ || l == last_l || l == pf_layer_ || fill_busy(key) || xh_busy(key) ||
            (stage_layer[h] == l && std::find(stage_e[h].begin(), stage_e[h].end(), e) != stage_e[h].end());
   }
@@ -1654,7 +1666,7 @@ struct XCache {
     return true;
   }
 
-  // ---- prefetch: up to S experts of layer X not in the cache, into stage[X % 2], on a thread
+  // ---- prefetch: up to S experts of layer X not in the cache, into stage[half(X)], on a thread
   std::thread pf_;
   std::vector<ExpertStore::Req> pf_reqs_;
   int pf_half_ = 0;  // (the staging half of the plain prefetch on the thread)
@@ -1721,14 +1733,14 @@ struct XCache {
     if (X < 0) stage_layer[0] = stage_layer[1] = -1;
   }
   // Deep prefetch (prompts; ARC_XCOPY=0: off): EVERY missing expert of layer X gets its slot now and is read on a
-  // thread through stage[X % 2] in rounds of S / 2 records, each round copied into the slots on a second command list
+  // thread through stage[half(X)] in rounds of S / 2 records, each round copied into the slots on a second command list
   // (zrt::copy_list, the copy engine) while the GPU runs the current layer's kernels; ensure(X) waits for it, then
   // every expert of X is a hit. Safe without locks: the thread only reads the file and appends copies, the slots and
   // the LRU lists are set here on the caller's thread; the victims never hold an expert of the current layer (its
   // kernels are the only ones that can still run: ensure() of the current layer came after a blocking read of its
   // routing) or of X; ensure() of the current layer's next chunks while it runs skips X's slots and its own hits when
   // it needs victims (else it waits for the prefetch). The slots go to the back of the list (as the prompt's misses,
-  // see ensure), and the half X % 2 is not the current layer's.
+  // see ensure), and the half of X is not the current layer's.
   // Flash Next (23 % of its experts cached), prompt in 2048-token chunks: 4096 tokens 107 -> 166 tok/s, 9000 tokens
   // 116.9 -> 144.5 tok/s, logits bit for bit the same.
   static bool deep_on() {
@@ -1873,7 +1885,7 @@ struct XCache {
     }
     if (todo.empty()) return;
     pf_reads += todo.size();
-    const int h = X % 2;
+    const int h = half(X);
     wait_ens(0);
     wait_ens(1);
     stage_layer[h] = -1;
@@ -1975,10 +1987,13 @@ struct XCache {
   int deep_min = 2048;
   void prefetch(int X, int tokens) {
     static const int env = getenv("ARC_XDEEP_MIN") ? atoi(getenv("ARC_XDEEP_MIN")) : -1;
+    // (X on the staging half of the layer that runs now, an odd loop of layers: that layer's queued copies still read
+    //  the half and its event may not have been waited for yet. Nothing is read ahead then; ensure(X) reads it)
+    if (X >= 0 && X < NL && last_l >= 0 && half(X) == half(last_l)) return;
     if (deep_on() && last_l >= 0 && tokens >= (env >= 0 ? env : deep_min)) { prefetch_deep(X); return; }
     join();
     if (X < 0 || X >= NL || pool_of[X] < 0) return;
-    const int h = X % 2;
+    const int h = half(X);
     if (stage_layer[h] == X) return;  // (layer-major prompts: already prefetched for an earlier chunk)
     wait_ens(h);
     stage_layer[h] = X;
@@ -2015,7 +2030,7 @@ struct XCache {
     }
   }
   // ---- one token's read-ahead (ARC_XPREDICT=1, engine_stream.h xpredict_*, 2026-12-07): the experts `es` of layer X
-  //      that a prediction ranks first (most likely first), not cached, read on the prefetch thread into stage[X % 2]
+  //      that a prediction ranks first (most likely first), not cached, read on the prefetch thread into stage[half(X)]
   //      as prefetch() does: staging only. No slot is taken and nothing is evicted; ensure(X) copies a staged record
   //      only when the routing chose its expert (its `pre` list), and drops the rest. The routing is not read or
   //      changed. A batch of records at a time (ARC_XPREDICT_BATCH, 2): join() (ensure's first step) stops it
@@ -2023,7 +2038,7 @@ struct XCache {
   //      no tier record is read after the thread; SSD reads do not enter the tier (keep false), so a wrong guess
   //      leaves the tier as it was. A failed read ends the read-ahead without an error: ensure() reads the expert
   //      itself and reports a lasting failure. Called after ensure() of the layer before X, whose copies out of
-  //      stage[X % 2] (two layers back) were queued before that layer's routing read waited for the queue.
+  //      stage[half(X)] (two layers back) were queued before that layer's routing read waited for the queue.
   std::atomic<bool> ra_stop_{false};
   int ra_h_ = -1;                       // (the staging half a running read-ahead fills; -1: none)
   std::vector<int> ra_e_;               // (its experts read so far, in stage order: moved to stage_e at join)
@@ -2035,7 +2050,7 @@ struct XCache {
   void read_ahead(int X, const std::vector<int>& es) {
     join();
     if (X < 0 || X >= NL || pool_of[X] < 0) return;
-    const int h = X % 2;
+    const int h = half(X);
     wait_ens(h);
     stage_e[h].clear();
     stage_src[h].clear();
@@ -2189,15 +2204,15 @@ struct XCache {
     xh_release();  // (prior layer's routing read / zrt::sync() already drained any kernel reading old xh_held_ ptrs)
     prompt_now_.store(prompt, std::memory_order_relaxed);
     // (a deep prefetch of another layer keeps running, unless it uses this layer's staging half)
-    if (pf_layer_ < 0 || pf_layer_ == l || pf_layer_ % 2 == l % 2) join();
+    if (pf_layer_ < 0 || pf_layer_ == l || half(pf_layer_) == half(l)) join();
     const int busy = pf_.joinable() ? pf_layer_ : -1;
     // (this layer's experts came through the copy list: the kernels wait for its event)
-    if (pf_wait_[l % 2] == l) wait_prefetched(l % 2, false);
+    if (pf_wait_[half(l)] == l) wait_prefetched(half(l), false);
     Pool& P = pools[pool_of[l]];
     // (before the experts are looked up: one committed later would be read into a second slot)
     if (commit_fills_first(prompt, fills_.size(), fill_held(P), P.n, std::min(n, (size_t)nloc()))) fill_drain();
     uint64_t* xa = xaddr + (size_t)l * NE;
-    const int h = l % 2;
+    const int h = half(l);
     static thread_local std::vector<uint8_t> seen;
     static thread_local std::vector<int> miss;
     seen.assign(NE, 0);

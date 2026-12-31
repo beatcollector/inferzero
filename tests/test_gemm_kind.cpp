@@ -253,6 +253,11 @@ int main() {
             d(K::XeLPGPlus, 1024).h8_dense_ink && !gemm::defaults_for(K::XeLPGPlus, false, 1024, false).h8_dense_ink &&
             d(K::XeHPG, 4096).h8_dense && !nod.h8_dense && d(K::XeHPG, 4096).xdeep_off_ink && !nod.h8_dense_ink);
   }
+  {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: Alchemist alone, 2026-12-31)
+    bool only = d(K::XeHPG, 4096).xpf_next;
+    for (int k = 0; k < (int)K::Count; ++k) only = only && d((K)k, 0).xpf_next == ((K)k == K::XeHPG);
+    def("the next layer with experts read ahead: on Alchemist only", only);
+  }
   {  // (switch, --compare's choice, the kind's default, an encoder it holds for, DPAS offered)
     const auto m = gemm::encoder_xmx_mode;
     def("an encoder's XMX form: the kind's default for the encoders it was measured with, with DPAS only",
