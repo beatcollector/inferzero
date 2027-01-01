@@ -169,6 +169,31 @@ That property is what every speed change is held to:
     | A770 | 4.32 -> 2.41 | 374.8 -> 373.0 | 162.72 / 162.57 / 162.80 / 162.95 | 163.62 / 163.57 / 162.26 / 163.73 |
 
     +0.5 % on the B580; on the A770 +0.3 % in the mean, with one run below those before. The other kinds are not timed.
+- **2027-01-01, Qwen4's mixers in 16-bit floats, fast mode, the default on the B-series, Lunar and Panther Lake**
+  (`zero/kernels/hc_xm.cl`, `zero/gemm/strategies/mixer_xm.h`; `ARC_HC_XM`, `GpuDefaults::hc_xm`). From
+  MarkusSecundus's fork for the Arc 140V (NOTICE), changed: a prompt's streams stay halves in tiles between the mixers,
+  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's
+  input inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
+  - Prompts, tok/s, two turns each:
+
+    | Part of the model | 4,096 tokens | 1,024 tokens |
+    |---|---|---|
+    | First 16 layers, every expert cached | 10,298 / 10,326 -> 11,787 / 11,780 | 6,200 / 6,218 -> 6,648 / 6,656 |
+    | The whole model | 4,049 / 4,045 -> 4,400 / 4,401 | 1,016 / 1,015 -> 1,045 / 1,044 |
+
+    Experts read in the whole model's 4,096: 2,681 -> 2,660. The kernels of 16 layers: 363.8 -> 313.4 ms. The add
+    inside the down projection alone: 318.7 -> 313.4 ms, 11,607 / 11,593 -> 11,787 / 11,780 tok/s, the same bits.
+  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.37 - 207.49 -> 211.02 - 211.25 (four turns each, no
+    misses): 1.8 %, the kernels' part. The whole model 64.61 / 64.63 (4,731 misses) -> 66.28 / 66.34 (4,539 misses).
+    The down projection's sums in slices of 256 values, a thread each, for one row to four; slices of 512 gave
+    209.63 - 209.67 and 65.62 / 65.63 (4,617 misses). KL one token at a time over 2,048 positions: prose 0.01880 ->
+    0.01849, code 0.02245 -> 0.02219; the same top token 1,908 -> 1,908 and 1,918 -> 1,912.
+  - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
+  - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
+  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at
+    once. The Arc 140V / 130V and the B390 by architecture, not timed: Panther Lake reports 10 threads an engine, but
+    its builds of these kernels with 128 registers run 8 and those with 256 run 4, the B580's group sizes, and none of
+    them spills.
 
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one

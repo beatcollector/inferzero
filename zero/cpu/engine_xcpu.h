@@ -123,7 +123,8 @@ bool xcpu_layer_ok(const Layer& L) {
   // (DeepSeek-V4.1 since 2026-11-19: its MXFP4 / Q5_1 / Q8_0 experts and its SwiGLU clamp)
   // (Inkling 2: not yet; its situ, the gate-up scales and NVFP4's CPU dot come with I2, docs/inkling2.md)
   // (experts without a gate matrix: not yet, their activation is on the GPU alone)
-  if (!xcpu_on() || !hp.moe_std || hp.inkling || !hp.expert_gate()) return false;
+  // (nor records turned for the GPU's kernels, ARC_MOE_XM)
+  if (!xcpu_on() || !hp.moe_std || hp.inkling || !hp.expert_gate() || xm_turned(L)) return false;
   if (xcpu_l_.empty()) xcpu_l_.resize(hp.n_layer + 1);
   if (L.il < 0 || L.il >= (int)xcpu_l_.size()) return false;
   XcpuLayer& X = xcpu_l_[L.il];

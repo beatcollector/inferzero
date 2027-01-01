@@ -200,7 +200,7 @@ struct Dev {
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
   int integ = -1, xehpc_dev = -1, copy_grp = -2;  // (copy_grp: its copy-only queue group, -1 none, -2 not read yet)
-  int64_t hw_thr = -1, pci_id = -1;
+  int64_t hw_thr = -1, hw_cores = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
@@ -1493,6 +1493,23 @@ inline uint32_t hw_threads() {
   }
   return (uint32_t)d.hw_thr;
 }
+// this thread's GPU's Xe-cores that run a work-group of 64 threads with 128 registers each, or 32 with 256 (a B580 20,
+// an Arc 140V 8, an Arc B390 12): what a kernel whose work-groups are whole cores is launched for. Those are the cores
+// of 8 engines with 8 threads each, and Xe3's: 10 threads an engine are reported there, which only kernels of up to 96
+// registers have; with 128 it runs 8 and with 256 it runs 4, as the others do. 0 where a core is another one, or it is
+// not known. ARC_HW_THREADS=N: N over the core's threads
+inline uint32_t cores64() {
+  Dev& d = D();
+  if (d.hw_cores < 0) {
+    ze_device_properties_t dp{};
+    dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
+    const bool ok = zeDeviceGetProperties(d.dev, &dp) == 0 && dp.numEUsPerSubslice == 8 &&
+                    (dp.numThreadsPerEU == 8 || dp.numThreadsPerEU == 10);
+    const uint32_t per = 8 * dp.numThreadsPerEU, n = hw_threads_override();
+    d.hw_cores = !ok ? 0 : n ? (n % per == 0 ? n / per : 0) : (int64_t)dp.numSlices * dp.numSubslicesPerSlice;
+  }
+  return (uint32_t)d.hw_cores;
+}
 // kernel timestamps for profiling (engine.profile: clEnqueueNDRangeKernel asked for an event): events come from pools
 // of 4096 host-visible timestamp events and go back to a free list on clReleaseEvent
 inline ze_event_handle_t ev_get() {
@@ -2554,6 +2571,13 @@ inline void print_last_launch() {
   fflush(stderr);
 }
 }  // namespace zrt
+// The bytes kernel k spills with this driver, ~0 where the driver does not say: kernels whose inline assembly changes
+// values in place must not spill (a value brought back from memory is an old copy), so their users ask at load
+inline uint32_t kernel_spill(cl_kernel k) {
+  ze_kernel_properties_t kp{};
+  kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
+  return zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS ? kp.spillMemSize : ~0u;
+}
 // Whether a built kernel takes a work-group of x work-items (one dimension): the driver's own answer, as the launch
 // would get it (zeKernelSetGroupSize; kept as the kernel's group size when it is taken). limit: the most the driver
 // reports for it (its sub-groups at most times their size; 0 if not reported). For a plan's hand-set values, before

@@ -1003,7 +1003,9 @@ struct XCache {
   }
   // every slot empty and nothing staged; in complement mode the tier empty too, its records free (they are copies of
   // slots). Nothing may run on this GPU meanwhile
+  int forgets = 0;  // (how often: what is made from records, xm_rows, is made again)
   void forget() {
+    ++forgets;
     all_in_ok = false;
     join();
     fill_drain();

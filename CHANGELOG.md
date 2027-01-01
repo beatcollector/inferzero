@@ -27,6 +27,14 @@
   whole prompt is level. And the gate of the n-gram block uses more of the GPU for each written token: 1.0 instead of
   2.4 ms over 64 tokens on the B580, 2.4 instead of 4.3 on the A770, which makes the first 16 layers write 0.5 % and
   about 0.3 % faster. On for every GPU; these two have been timed.
+- **Qwen4 in Fast on Arc B-series cards: prompts about 9 % faster, generation about 2 %.** The steps between the
+  blocks (the mixers of its four streams) now run as 16-bit float products on the matrix units, where they were 8-bit
+  ones with their own rounding launches around them. On a B580 with UD-IQ4_XS a 4,096-token prompt goes from 4,049 to
+  4,400 tok/s, a 1,024-token one from 1,015 to 1,045; one token at a time the gain is 1.8 % where every expert is in
+  the GPU's memory. The answers stay as exact (KL 0.0203 instead of 0.0204 on prose, 0.0229 instead of 0.0232 on
+  code), though not the same bit for bit. No more GPU memory. On for the B-series and, not timed yet, the Arc 140V /
+  130V and B390; Balanced, Precise, split models and a server with DFlash2 are as they were. From MarkusSecundus's
+  fork for the Arc 140V (NOTICE); `ARC_HC_XM=0` turns it off.
 - **Qwen4 in Balanced, the default mode, writes faster once a chat is longer than 2,048 tokens.** The attention of one
   token read the newest keys, up to 128 kept in 16-bit floats, in a single piece for each group of heads. They are now
   shared out 32 at a time, and the older keys are shared over the ones the token really looks at (that part by lact-lab,
