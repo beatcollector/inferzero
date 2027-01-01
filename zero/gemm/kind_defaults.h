@@ -493,9 +493,9 @@ struct GpuDefaults {
   // where it is not measured, and on the laptop's 125H (at ~95 % of its bandwidth there: hc_cnorm 422 -> 429-440 ms)
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
-  // ARC_GDN_XM: a prompt chunk's DeltaNet in blocks of 16 tokens and halves on 16-lane XMX (strategies/gdn_xm.h):
-  // 1 the convolution in a launch of its own, 2 inside the recurrence. Off on every kind until it is timed
-  int gdn_xm = 0;
+  // ARC_GDN_XM: a prompt chunk's DeltaNet in blocks of 16 tokens and halves on 16-lane XMX (strategies/gdn_xm.h;
+  // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-02
+  bool gdn_xm = false;
   // a prompt chunk's DeltaNet gates in a launch of their own (gdn_gates) before gdn_recur, not in it (bit for bit): in
   // the recurrence they cost each head's sweep an exp and a log a token. A box's A770 and 245K iGPU, 2026-12-25, pp4096
   bool gdn_gates_apart = false;
@@ -513,6 +513,12 @@ struct GpuDefaults {
   // KL-checked, not bit for bit): on a B580 and a B60 since 2026-12-24, and a Pro B50 since 2026-12-25
   // Xe-LPG without XMX (DP4a) since 2026-12-27
   bool moe_one_fast = false;
+  // ... from records whose rows lie side by side, IQ4_XS and Q4_K on 16-lane XMX with cores of 64 threads (ARC_MOE_XM,
+  // expert_xm.h; KL-checked, not bit for bit): opt-in until a B580's runs decide
+  bool moe_xm = false;
+  // Qwen4's mixers in fast mode in 16-bit floats, their rows laid side by side at load (ARC_HC_XM, mixer_xm.h;
+  // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-01
+  bool hc_xm = false;
   // Qwen4's precise mode: the same experts with their two residuals, and the larger dense products in H8 with the
   // weights in two int8 planes, three products in one launch (ARC_MOE_ONE, ARC_H8_DENSE, ARC_H8_W2=2 by default there;
   // KL-checked, not bit for bit): on a B580, a B60 and an A770 since 2026-12-24, a Pro B50 since 2026-12-25,
@@ -790,6 +796,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  152.1 -> 149.1. The iGPUs with XMX by architecture)
   d.gdn_slots = k == Kind::XeLPG || x8 || x16;
   d.h8_out = (x8 || x16) && dpas;
+  d.hc_xm = x16 && dpas, d.gdn_xm = x16 && dpas;
   d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = x16;
   // (2026-12-24: at the 1,280 threads of the B580 and B60; 2026-12-25: also at the 1,024 threads of a Pro B50,

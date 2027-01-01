@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- **Qwen3.5, 3.6, 3.8 and Qwen4: prompts 7 to 13 % faster on Arc B-series cards.** The DeltaNet layers take a prompt in
+  blocks of 16 tokens on the matrix units. On a B580 a 4,096-token prompt goes from 3,086 to 3,289 tok/s on Qwen4
+  UD-IQ4_XS in Balanced and from 2,144 to 2,422 on Qwen3.8 27B (IQ3_S); Qwen3.5 9B from 7,278 to 8,093. Not the same bit
+  for bit: Qwen4's KL in Balanced is 0.0104 instead of 0.0102 on prose and 0.0123 instead of 0.0111 on code, under the
+  limit of 0.015; the 27B's is level. On in Fast and Balanced for the B-series and, not timed yet, the Arc 140V / 130V
+  and B390; Precise, Flash Next and split models are as they were. No more GPU memory. From MarkusSecundus's fork for
+  the Arc 140V (NOTICE), with a state that stays as exact over a long prompt as before; `ARC_GDN_XM=0` turns it off.
+- **MoE models: a memory shortage can no longer mix up experts where kernels are recorded in lists.** With every expert
+  on the card, the kernels of several layers go to the GPU in one list. If the card ran out of memory just as such a
+  list was handed over (another program had taken some), the engine gave a part of its expert cache back and kept a
+  place only for the last layer's experts; the earlier layers could then compute with other experts, without an error.
+  Now every layer in the list keeps its experts, or the shortage is reported. Rare, and found by reading the code. It
+  concerns A-series cards on Windows, the Arc 140T / 130T, every GPU under Linux's i915 driver, and any GPU with
+  `ARC_BATCH` set; an A-series card under Linux's xe driver sends a MoE model's kernels one by one and was not
+  affected.
+- **Very large MoE models no longer fill the RAM until the PC swaps** (Linux, one graphics card). The part of the RAM that
+  keeps experts grew until only 4 GiB were free, even when it still could not hold them all. Flash Next (UD-IQ4_XS, 62
+  GiB of experts) on a B580 in a PC with 48 GB then moved 62 GB through the swap file, and a prompt of 1,024 tokens was
+  not done after 8 minutes; with 32 GiB of experts in RAM it takes 15 seconds. The automatic size now leaves more free
+  once it takes over half of the RAM, and gives RAM back between two steps when the system starts to swap. Until you
+  update, `--expert-ram-gb 32` does the same on such a PC. Smaller sizes, sizes set by hand, and Windows are as before.
+- **Files with 16-bit weights load faster and with less RAM** (reported by manoreken2, #131). The engine turns such
+  matrices into 8 bits while loading, and the output head was first written out whole as floats: 2.65 GB for
+  DeepSeek-V4.1's. It now goes 1,024 rows at a time, and every such matrix is written straight where it stays. On an
+  A770, Xiaomi-OCR (BF16) loads in 2.46 instead of 2.85 s with at most 334 instead of 1,301 MB of RAM. The same weights
+  byte for byte. Files whose weights the GPU reads as they are load as before.
+- **Qwen4 and Flash Next: two small savings, the answers the same bit for bit.** A prompt's sparse attention no longer
+  scores blocks of text that none of its rows can look at: on a B580 that step takes 2.1 instead of 5.5 ms of a
+  4K prompt's first 16 layers (an A770: 3.3 instead of 6.9), and a 16K prompt runs 0.6 % faster there; on the A770 the
+  whole prompt is level. And the gate of the n-gram block uses more of the GPU for each written token: 1.0 instead of
+  2.4 ms over 64 tokens on the B580, 2.4 instead of 4.3 on the A770, which makes the first 16 layers write 0.5 % and
+  about 0.3 % faster. On for every GPU; these two have been timed.
+- **Qwen4 in Fast on Arc B-series cards: prompts about 9 % faster, generation about 2 %.** The steps between the
+  blocks (the mixers of its four streams) now run as 16-bit float products on the matrix units, where they were 8-bit
+  ones with their own rounding launches around them. On a B580 with UD-IQ4_XS a 4,096-token prompt goes from 4,049 to
+  4,400 tok/s, a 1,024-token one from 1,015 to 1,045; one token at a time the gain is 1.8 % where every expert is in
+  the GPU's memory. The answers stay as exact (KL 0.0203 instead of 0.0204 on prose, 0.0229 instead of 0.0232 on
+  code), though not the same bit for bit. No more GPU memory. On for the B-series and, not timed yet, the Arc 140V /
+  130V and B390; Balanced, Precise, split models and a server with DFlash2 are as they were. From MarkusSecundus's
+  fork for the Arc 140V (NOTICE); `ARC_HC_XM=0` turns it off.
 - **Qwen4 in Balanced, the default mode, writes faster once a chat is longer than 2,048 tokens.** The attention of one
   token read the newest keys, up to 128 kept in 16-bit floats, in a single piece for each group of heads. They are now
   shared out 32 at a time, and the older keys are shared over the ones the token really looks at (that part by lact-lab,

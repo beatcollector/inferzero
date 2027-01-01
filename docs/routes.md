@@ -46,12 +46,10 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `gdn_ahead.cl` | `gdn_state` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | new default on the B-series (ARC_GDN_AHEAD=0: old) |
 | `gdn_x.cl` | `gdn_chunk_x` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | old default |
 | `gdn_x.cl` | `gdn_chunk_x8` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | old default |
-| `gdn_xm.cl` | `gx_conv` | Phase 2 | the DeltaNet chain, the convolution and the blocks' gates | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_fuse` | Phase 2 | the DeltaNet chain, the convolution and the recurrence in one | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_gates` | Phase 2 | the DeltaNet chain, the blocks' decays and gates | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_norm` | Phase 2 | the DeltaNet chain, the norm and the output gate | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_norm_rot` | Phase 2 | the DeltaNet chain, the norm, the output gate and the rotation for ssm_out in one | bit for bit against `gx_norm` + `h8r_act`, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_recur` | Phase 2 | the DeltaNet chain, the recurrence, 16 tokens solved at once | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
+| `gdn_xm.cl` | `gx_fuse` | Phase 2 | the DeltaNet chain, the convolution and the recurrence in one | KL against f32, the B580 | default on 16-lane XMX, not in Precise, not Flash Next (`ARC_GDN_XM`) |
+| `gdn_xm.cl` | `gx_gates` | Phase 2 | the DeltaNet chain, the blocks' decays and gates | KL against f32, the B580 | default on 16-lane XMX, not in Precise, not Flash Next (`ARC_GDN_XM`) |
+| `gdn_xm.cl` | `gx_norm` | Phase 2 | the DeltaNet chain, the norm and the output gate | KL against f32, the B580 | default on 16-lane XMX, not in Precise, not Flash Next (`ARC_GDN_XM`) |
+| `gdn_xm.cl` | `gx_norm_rot` | Phase 2 | the DeltaNet chain, the norm, the output gate and the rotation for ssm_out in one | bit for bit against `gx_norm` + `h8r_act`, the B580 | default on 16-lane XMX, not in Precise, not Flash Next (`ARC_GDN_XM`) |
 | `f32_x.cl` | `gemm_f32_x` | Phase 2 (the Qwen4 pilot, its blocks) | the `f32_small` strategy of a prompt chunk on XMX, 16 and 8 lanes: each f32 value as two BF16 halves (`strategies/f32.h`, `ARC_F32_XMX`) | its first-use check against `gemv_bf16`, Qwen4's KL | the default on the B-series, opt-in elsewhere |
 | `gemm.cl` | `gemm` | Phase 1 wraps; Phase 2 (27B pilot) | dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms (H8 on DP4a with one running sum a token, `-DH8R_RUN -DH8R_RD2`: Xe-LPG's default, `ARC_H8_SUMS`) | golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors | old default |
 | `gemm_w8x.cl` | `gemm_w8x` | Phase 2 (8-lane XMX: Alchemist, the 140T) | `tile_xmx8` strategy, the wide tile (`zero/gemm/strategies/w8_wide.h`, `ARC_GEMM_W8X`) | its start check against `gemm` (DP4a) | on for Nanbeige with H8 off on Alchemist after its start check and timing, on the 140T / 130T after the check, else opt-in |
@@ -69,6 +67,18 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `h8.cl` | `h8r_colmax` | Phase 2 (the 4B / 9B take H8 on the iGPU; the 27B does not) | the H8 rotation as the GEMM prologue (activations) and the weight loader (weights) | golden 4B / 9B, gemm_check | old default |
 | `h8.cl` | `h8r_weights` | Phase 2 (the 4B / 9B take H8 on the iGPU; the 27B does not) | the H8 rotation as the GEMM prologue (activations) and the weight loader (weights) | golden 4B / 9B, gemm_check | old default |
 | `hc_x.cl` | `hc_upmix` | Phase 2 (the Qwen4 pilot, its blocks) | the HC mixers' up projection and gated mean in one launch, `zero/gemm/strategies/mixer.h` | test_hc, golden Qwen4 | old default |
+| `hc_xm.cl` | `hx1_down` | item 7 | Mixer strategy, the down projection of 1-8 rows | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx1_quant` | item 7 | Mixer strategy, the block input of 5-8 rows (up to 4: inside `hx1_up`) | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx1_up` | item 7 | Mixer strategy, the up projection of 1-8 rows | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_add` | item 7 | Mixer strategy, a block's output into a chunk's streams where no mixer follows at once | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_down` | item 7 | Mixer strategy, a chunk's down projection and the streams' rms, the block before's output added first | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_in` | item 7 | Mixer strategy, a chunk's streams into tiles of 16-bit floats | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_lo` | item 7 | Mixer strategy, its low-rank rows and the streams' weights | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_out` | item 7 | Mixer strategy, and back to floats | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8 | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_stage_down` | item 7 | Mixer strategy, the down rows in 16-bit floats, once a layer | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_stage_up` | item 7 | Mixer strategy, the up rows in 16-bit floats, once a layer | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_up` | item 7 | Mixer strategy, a chunk's up projection, gates and mean | KL against f32, the B580 | default on the B-series, the 140V / 130V and the B390, fast mode (`ARC_HC_XM`) |
 | `hc_x.cl` | `hc_down2` | Phase 2 (the Qwen4 pilot, its blocks) | the HC mixers' two-pass int8 down projection of a prompt chunk in one launch (`ARC_HC_DOWN2`), `zero/gemm/strategies/mixer.h` | its first-use check against the two launches, golden Qwen4 | opt-in |
 | `ink_attn_x8.cl` | `ink_attn_x8` | item 7 (Inkling) | Inkling's prompt attention on 8-lane XMX (Alchemist, the Arc 140T), `ink_attn_x` with the keys and values in local memory, 10 x 8 rows a work-group (`zero/gemm/strategies/ink_attn.h`); `ARC_ATTN_PLAN=tile=3` there, checked against `ink_attn_pt` at start; Alchemist's default since 2026-12-22 (an A770's Inkling prompt +5.1 % / +7.2 % at 4K / 16K, #125), the 140T / 130T's since 2026-12-26 | KL against f32 on the laptop (`ARC_ATTN_XEMU=8`), then the A770's A B B A | default on Alchemist since 2026-12-22, on the 140T / 130T since 2026-12-26 |
 | `ink_attn_x8.cl` | `ink_attn_pack8` | item 7 (Inkling) | the kit's packed comparison form (`pp_kit iattn`); deleted with it | `pp_kit iattn` | opt-in |
@@ -87,6 +97,20 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `moe.cl` | `moe_scatter` | item 7 | ExpertTiles prologue / epilogue: routing, scan, scatter, combine (every MoE model and the TP shards use them) | golden 35B / Inkling, test_route | old default |
 | `moe_one.cl` | `moe_one` | item 7 | ExpertTiles strategy, the experts with one scale a column and a token | KL against f32 (prompt), the B580 | on in Qwen4's fast mode on a B580 and a B60, in its precise modes there and on every Alchemist card with DPAS, else opt-in (`ARC_MOE_ONE`) |
 | `moe_one.cl` | `moe_one_act` | item 7 | ExpertTiles strategy, the experts with one scale a column and a token | KL against f32 (prompt), the B580 | on in Qwen4's fast mode on a B580 and a B60, in its precise modes there and on every Alchemist card with DPAS, else opt-in (`ARC_MOE_ONE`) |
+| `moe_xe.cl` | `xe_mm` | item 7 | ExpertTiles strategy, a tile from its input rows to its outputs | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xe.cl` | `xs_mm` | item 7 | ExpertTiles strategy, the shared expert of a chunk | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xe.cl` | `xs_stage` | item 7 | ExpertTiles strategy, the shared expert's rows at one scale | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `moe_side4` | item 7 | ExpertTiles strategy, routing, input and shared down of 2-4 rows (not launched yet) | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_combine` | item 7 | ExpertTiles strategy, the experts' sum of a chunk | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_dn1` | item 7 | ExpertTiles strategy, down of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_dn4` | item 7 | ExpertTiles strategy, down and sum of 2-4 rows on 8 cores (not launched yet) | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_gather` | item 7 | ExpertTiles strategy, a chunk's tile inputs (`ARC_MOE_XE=0`) | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_gu1` | item 7 | ExpertTiles strategy, gate / up of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_mm` | item 7 | ExpertTiles strategy, gate / up or down of a chunk (`ARC_MOE_XE=0`) | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_quant1` | item 7 | ExpertTiles strategy, the input of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_quant` | item 7 | ExpertTiles strategy, the down's inputs (`ARC_MOE_XE=0`) | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_rows` | item 7 | ExpertTiles strategy, the weight rows' scales, once an expert | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
+| `moe_xm.cl` | `xm_scale` | item 7 | ExpertTiles strategy, a chunk's token scales | KL against f32, the B580 | opt-in (`ARC_MOE_XM`) |
 | `moe_xw8.cl` | `moe_xw8` | item 7 (8-lane XMX: the 140T, Alchemist) | ExpertTiles strategy, the experts' wide tile | contributors (A770, 140T) | old default |
 | `ops.cl` | `conv_state_update` | Phase 2 | the DeltaNet chain (its own kernels, prologue / epilogue around them) | golden | old default |
 | `ops.cl` | `gated_norm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |

@@ -203,10 +203,8 @@ $overrides = @{
 $item7 = "decide in item 7: an opt-in form, kept or deleted with its check"
 foreach ($k in @("MOE_GU2", "MOE_GU_MC")) { $overrides[$k] = $item7 }  # (fix/moe-gateup-q-spill-r)
 # (fix/moe-gateup-q-spill-r: ARC_MOE_GRF=256 reaches the down projection's prompt tiles too, not gate / up alone)
-$overrides["GDN_XM"] = "opt-in (KL-checked): the DeltaNet of a prompt chunk in blocks of 16 tokens and 16-bit floats " +
-  "on 16-lane XMX; a B580 to measure, then the B-series and the Arc 140V / 130V"
-$overrides["GDN_XM_ST"] = "opt-in (KL-checked), not timed yet: with ARC_GDN_XM the state's decay kept apart from its " +
-  "16-bit floats; a B580 decides, the other form goes"
+$overrides["GDN_XM"] = "on by default on 16-lane XMX for Qwen3.5 / 3.6 / 3.8 and Qwen4, not in Precise (KL-checked): " +
+  "the DeltaNet of a prompt chunk in blocks of 16 tokens and 16-bit floats; 0 off"
 $overrides["MOE_GRF"] = "catalog + tuner (since 2026-12-01 also the down projection's prompt tiles, TM 8 / 16)"
 foreach ($k in @("INK_DOWN_TILE")) { $overrides[$k] = $item7 }  # (fix/igpu-moe-down-tile-r)
 $overrides["XRAM_PLAIN"] = "opt-in until manoreken2 measures it on four B60s (#131, 2026-12-25)"
@@ -422,6 +420,12 @@ $overrides["MOE_ONE"] = "on in Qwen4's fast mode on a B580 and a B60, in its pre
 $overrides["MOE_ONE_RES"] = "with ARC_MOE_ONE: the experts' matrices that keep their weights' residual"
 $overrides["MOE_ONE_T8"] = "on on Alchemist and the iGPUs with 8-lane XMX since 2026-12-28 (bit for bit; an A770, " +
   "Qwen4 balanced pp4096 +0.8 to +1.4 %); the 16-lane kinds and Xe-LPG to time"
+$overrides["MOE_XM"] = "opt-in (KL-checked): Qwen4's fast mode with one scale a row on 16-lane XMX; a B580 to " +
+  "measure, then the B-series and the Arc 140V / 130V"
+$overrides["MOE_XE"] = "with ARC_MOE_XM: a prompt tile in one work-group; =0 four launches"
+$overrides["MOE_XS"] = "with ARC_MOE_XM: a chunk's shared expert the same way; =0 the dense layer's products"
+$overrides["HC_XM"] = "opt-in (KL-checked): Qwen4's fast mode, the mixers in 16-bit floats on 16-lane XMX; a B580 to " +
+  "measure, then the B-series and the Arc 140V / 130V"
 $overrides["OUTCH"] = "opt-in (accuracy only, at a cost; the 27B's KL): the owners' coding task tests decide"
 $overrides["GV_DEEP"] = "opt-in everywhere (bit for bit): the B60 to measure (gemv_probe's gvdeep rows), then the default where it wins"
 $overrides["GEMV_WIDE"] = "opt-in everywhere (bit for bit): the B60 to measure (gemv_probe's wide rows), then the default where it wins"

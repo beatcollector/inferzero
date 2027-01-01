@@ -109,6 +109,7 @@
     // (free_x: the engine's own x_; nch: the segment's chunks)
     HcChunks(Engine& en, cl_mem free_x, int nch, bool on) : e(en), out0(en.hco_), lo0(en.hc_lo_) {
       e.hc_lfuse_seq_ = nch <= 1;
+      if (e.hx_turned_) return;  // (ARC_HC_XM: hx_layer adds an FFN's output before the next chunk's turn)
       if (!on || nch <= 1 || hc_lfuse_env() < 2 || !e.hp.hc || e.tp_on() || !e.hc_cnorm_ok(e.max_chunk)) return;
       const size_t a = 4096, M = e.max_chunk, ob = (M * e.hp.n_embd * 4 + a - 1) / a * a,
                    lb = (e.hc_lo_->size + a - 1) / a * a;
@@ -866,7 +867,8 @@
       cl_kernel k = kernel("ops", "", "ple_gate");
       int e = E, hc = hp.hc_n;
       set_args(k, 0, hc_gate_, hco_, x_, L.ple_nk, L.ple_nq, L.ple_nc, e, hc, eps, hc_xn_, hc_gate_);
-      size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
+      // (a few rows: a work-group a stream, or a row's streams wait for one another with the GPU nearly empty)
+      size_t gws[2] = {(size_t)256 * (T <= 8 ? hc : 1), (size_t)T}, lws[2] = {256, 1};
       run("ple", k, 2, gws, lws);
     }
     // (debug, ARC_DBG_PLE=file: the last row's key, value, streams, gated values and their norms, then the streams

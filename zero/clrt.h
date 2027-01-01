@@ -200,7 +200,7 @@ struct Dev {
   //  shard on the GEMV path, and a split model's shard threads called them together: 4 B60s' 27B step 18.4 -> 48.8 ms,
   //  issue #4, 2026-11-21)
   int integ = -1, xehpc_dev = -1, copy_grp = -2;  // (copy_grp: its copy-only queue group, -1 none, -2 not read yet)
-  int64_t hw_thr = -1, pci_id = -1;
+  int64_t hw_thr = -1, hw_cores = -1, pci_id = -1;
   char pci[24] = "";  // (its PCI address, ze_pci_address: the hang marker's pci=, read at open; "" when not known)
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
@@ -245,6 +245,8 @@ struct Dev {
   std::vector<RecList> rec_pool;
   int rec_next = 0, rec_cur = 0, rec_n = 0, rec_cap = 0;
   ze_command_list_handle_t rec = nullptr;
+  uint64_t rec_seq = 0;      // (the number of the list being recorded, or of the last one)
+  bool rec_refused = false;  // (that list ran out of device memory, the oom_hook is called for it: none of it has run)
   bool cl_unordered = false;  // (true only when d.cl was created without the in-order flag, i.e. ARC_BATCH=0)
   // (this GPU's own ARC_BATCH default, from its own kind: tiered placement P0, 2026-11-20; -1 until known)
   int batch_def = -1;
@@ -714,7 +716,18 @@ inline void flush(Dev& d) {
     }
     return app(d.cl, 1, &l, r.done, 0, nullptr);
   };
-  ze_result_t e = submit();
+  // (ARC_FAKE_OOM_LIST=N, a test: the Nth list is refused once before any of it runs, then appended for real)
+  static const long fake = getenv("ARC_FAKE_OOM_LIST") ? atol(getenv("ARC_FAKE_OOM_LIST")) : 0;
+  static std::atomic<long> lists{0};
+  const bool refuse = fake > 0 && ++lists == fake;
+  if (refuse) zlog::eprintf("(test: recorded list %ld refused as out of device memory)\n", fake);
+  ze_result_t e = refuse ? (ze_result_t)0x70000003 : submit();
+  // (the kernels of the list read their experts' addresses when they run: XCache::shrink keeps every layer's in it)
+  struct Refused {
+    bool& b;
+    ~Refused() { b = false; }
+  } const refused{d.rec_refused};
+  d.rec_refused = e == (ze_result_t)0x70000003;
   // (out of device memory; the hook frees on the calling thread's GPU, zrt::D(): only when d is that GPU, as
   //  clReleaseMemObject can flush another GPU's list, whose shard thread may be using its cache)
   for (int i = 0; e == (ze_result_t)0x70000003 && i < 8 && &d == &D() && oom_hook && oom_hook(); ++i)
@@ -958,6 +971,7 @@ inline ze_command_list_handle_t rec_list(Dev& d) {
     r.used = false;
   }
   if (d.rec_cap < 4) d.rec_cap = std::min(4, batch_max(d));
+  ++d.rec_seq;
   d.rec = r.l;
   return r.l;
 }
@@ -1478,6 +1492,23 @@ inline uint32_t hw_threads() {
                    ? 0 : (int64_t)dp.numSlices * dp.numSubslicesPerSlice * dp.numEUsPerSubslice * dp.numThreadsPerEU;
   }
   return (uint32_t)d.hw_thr;
+}
+// this thread's GPU's Xe-cores that run a work-group of 64 threads with 128 registers each, or 32 with 256 (a B580 20,
+// an Arc 140V 8, an Arc B390 12): what a kernel whose work-groups are whole cores is launched for. Those are the cores
+// of 8 engines with 8 threads each, and Xe3's: 10 threads an engine are reported there, which only kernels of up to 96
+// registers have; with 128 it runs 8 and with 256 it runs 4, as the others do. 0 where a core is another one, or it is
+// not known. ARC_HW_THREADS=N: N over the core's threads
+inline uint32_t cores64() {
+  Dev& d = D();
+  if (d.hw_cores < 0) {
+    ze_device_properties_t dp{};
+    dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
+    const bool ok = zeDeviceGetProperties(d.dev, &dp) == 0 && dp.numEUsPerSubslice == 8 &&
+                    (dp.numThreadsPerEU == 8 || dp.numThreadsPerEU == 10);
+    const uint32_t per = 8 * dp.numThreadsPerEU, n = hw_threads_override();
+    d.hw_cores = !ok ? 0 : n ? (n % per == 0 ? n / per : 0) : (int64_t)dp.numSlices * dp.numSubslicesPerSlice;
+  }
+  return (uint32_t)d.hw_cores;
 }
 // kernel timestamps for profiling (engine.profile: clEnqueueNDRangeKernel asked for an event): events come from pools
 // of 4096 host-visible timestamp events and go back to a free list on clReleaseEvent

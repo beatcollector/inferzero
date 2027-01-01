@@ -95,8 +95,10 @@
     } else if (fused) {
       if (!L.router_bf16) linear("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
       mroute_.armed = false;
-      linear("gemm_gate_sh", L.gate_sh, Mp, big_, Fs, 0, 0, true);
-      linear("gemm_up_sh", L.up_sh, Mp, big_, Fs, 0, 2, true);
+      if (!moe_xs_on(L, T)) {  // (else all of the shared expert after the routed ones, expert_xm.h moe_xs)
+        linear("gemm_gate_sh", L.gate_sh, Mp, big_, Fs, 0, 0, true);
+        linear("gemm_up_sh", L.up_sh, Mp, big_, Fs, 0, 2, true);
+      }
     } else {
       if (!L.router_bf16) linear("gemm_router", L.router, Mp, rl_, NR, 0, 0, true);
       mroute_.armed = false;
@@ -121,16 +123,23 @@
     auto ex_for = [&](int ne) -> const gemm::ExpertParams& { return ne < NU || xs_warm_ ? ex_part : ex; };
     const bool q2f = ex.q2f, q2g = ex.q2g;
     const int tm = ex.tm, n = ex.n;
+    // (ARC_MOE_XM: a layer whose records are turned runs expert_xm.h's kernels in every pass: xm a chunk's, tiles of 64
+    //  slots, xm1 a small pass's, tiles of up to 8)
+    const bool xt = xm_turned(L), xm = xt && T > 8, xm1 = xt && T <= 8;
     const std::string defs = "-cl-intel-256-GRF-per-thread -DNE=" + std::to_string(hp.n_expert) +
                              " -DNU=" + std::to_string(NU) + " -DTM=" + std::to_string(tm) +
                              (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) +
                              (hp.ds41 ? " -DROUTE_DS -DRSCALE=" + flt_def(ds_.wscale) : std::string()) +
                              (ink ? ink_route_defs() : std::string()) +
                              (lat ? lat_route_defs() : std::string());
+    // (the scans' options: the tiles of the kernels that follow)
+    const std::string sdefs = xt ? "-DNE=" + std::to_string(hp.n_expert) + " -DNU=" + std::to_string(NU) +
+                                       " -DTM=" + std::to_string(xm ? 64 : 8)
+                                 : defs;
     // (ARC_MOE_ROUTE_ROWS=0: moe_route, moe_scan and moe_scatter, as before. Tiles of up to 8 slots only: moe_rg's 16
     //  and moe_gemm read the scan's tstart. Not on a split model, which masks between the three)
     static const bool rows_on = !getenv("ARC_MOE_ROUTE_ROWS") || atoi(getenv("ARC_MOE_ROUTE_ROWS")) != 0;
-    const bool route_rows = rows_on && T >= 2 && T <= 8 && tm <= 8 && !q2g && ex.rg_tm == 16 && !tp_moe();
+    const bool route_rows = rows_on && T >= 2 && T <= 8 && (xt || tm <= 8) && !q2g && ex.rg_tm == 16 && !tp_moe();
     if (!pre || mroute_.ran) {  // (routed: an earlier step, or in the router's launch)
     } else if (T == 1 && !q2g) {  // one token: its NU experts are the tiles
       cl_kernel k = kernel("moe", defs, "moe_route1");
@@ -142,7 +151,7 @@
       run("moe_route", k, 1, &g1, &l1);
       if (tp_moe()) tp_moe_tiles1();  // (multi-GPU: this GPU's experts' tiles only, zero/mgpu/engine_tp_shard.h)
     } else if (route_rows) {  // (a verification pass: routing, slots and tiles in one launch)
-      cl_kernel k = kernel("moe", defs + " -DRT=" + std::to_string(T), "moe_route_rows");
+      cl_kernel k = kernel("moe", sdefs + " -DRT=" + std::to_string(T), "moe_route_rows");
       set_args(k, 0, ink ? ink_rl_ : rl_, ldl, mids_, mwts_, sgate_, mtiles_, stok_, swt_, minv_);
       if (hp.ds41) set_args(k, 9, dsl_[L.il].ebias);
       if (ink) set_args(k, 9, ink_esc_dn(L.il), ink_ebias(L.il));
@@ -163,7 +172,7 @@
       {
         // (ARC_MOE_RG_TM: moe_rg's XMX form's tiles of 32 / 64 slots too, in the same launch; expert.h moe_rg)
         const bool tm2 = ex.rg_tm != 16;
-        cl_kernel k = kernel("moe", defs + (tm2 ? " -DTM2=" + std::to_string(ex.rg_tm) : std::string()), "moe_scan");
+        cl_kernel k = kernel("moe", sdefs + (tm2 ? " -DTM2=" + std::to_string(ex.rg_tm) : std::string()), "moe_scan");
         set_args(k, 0, mcount_, moffs_, mcursor_, mtiles_, mtstart_);
         if (tm2) set_args(k, 5, mtiles2_, mtstart2_);
         size_t g1 = hp.n_expert, l1 = hp.n_expert;
@@ -247,6 +256,8 @@
     // of a split token (ARC_XSPLIT_TAB below)
     cl_mem xtab_l = xc_ ? xc_->xtab[L.il] : nullptr;
     auto quant_h = [&] {
+      if (xm) return moe_xm_quant(T);
+      if (xm1) return;  // (xm_dn1 makes its own input)
       if (ex.dn_qin) return;  // (one token: moe_down_q quantizes h itself, -DDN_QIN, zero/gemm/strategies/expert.h)
       // (ex.q2dn_mins: the per-16 sums too, msum_, the residual's slots_ x Fp / 16 shorts on, for the down's min term)
       cl_kernel k = kernel("moe", defs + (q2_ && q2mm_ ? " -DQ2M=" + std::to_string(q2m_hq_) + " -DQ2MS=" + std::to_string(q2m_sc_ / 4)
@@ -503,11 +514,15 @@
       return;
     }
     // (ARC_MOE_GU_SWQ: the shared expert's swiglu_quant in the gate / up launch, expert.h swq_plan)
-    const SwqOut swq = pre && xgpu && !ink && !lat ? swq_plan(exs, ex.gu, T, Mp, Fs, fused) : SwqOut{};
+    const SwqOut swq = pre && xgpu && !ink && !lat && !xt ? swq_plan(exs, ex.gu, T, Mp, Fs, fused) : SwqOut{};
     bool swq_ran = false;  // (the gate / up launch took it: its build can fail, then swiglu_quant below)
     // (the experts' gate / up and down through the shared layer, on the plan's routes: zero/gemm/strategies/expert.h)
     if (pre) experts("moe_gateup", ep, ex.gu, [&] {
-      if (ex.gu == gemm::Route::ExpertRg) {
+      if (xm) {
+        moe_xm_gu(L, T, Mp);
+      } else if (xm1) {
+        moe_xm_gu1(L, T, tiles, xtab_l);
+      } else if (ex.gu == gemm::Route::ExpertRg) {
         moe_rg(L, 0, Mp, ex);
       } else if (ex.gu == gemm::Route::ExpertGemm) {
         moe_gemm(L, 0, Mp, ex);
@@ -521,7 +536,9 @@
     if (xgpu) quant_h();
     std::optional<zrt::LaunchGroup> lg_dn;  // (the two downs' group, below)
     // shared expert down: its quantized input replaces the FFN input in aq_ (the expert GEMM above has read it)
-    if (!ink && !lat && Fs > 0) {  // (Inkling: no shared expert; empty shared-expert shards skip the whole path)
+    if (xm && fused && moe_xs_on(L, T)) {
+      moe_xs(L, T);
+    } else if (!ink && !lat && Fs > 0) {  // (Inkling: no shared expert; empty shared-expert shards skip the whole path)
       int a32 = 1;
       if (!swq_ran) {
         const cl_kernel k = few_rows(k_swiglu_few_, k_swiglu_, T);
@@ -545,14 +562,18 @@
       //  chunk's down may rotate big_ for H8 (h8_swi_ok). The shared down a single GEMV launch (one_gemv: with the
       //  two-pass activations at 2-8 rows its second pass adds into msh_ after the first, an order the group would
       //  drop; ARC_ZE_GROUP_CHECK found it on Qwen4's MTP verify). Ended after moe_down)
-      const bool dn_one = ex.dn == gemm::Route::ExpertSmall ? xgpu : ex.dn == gemm::Route::ExpertTile;
+      const bool dn_one = xt ? false : ex.dn == gemm::Route::ExpertSmall ? xgpu : ex.dn == gemm::Route::ExpertTile;
       if (T <= 8 && T == cur_T_ && moe_seg_part_ == 0 && dn_one && one_gemv(T) && group_w(L.down_sh))
         lg_dn.emplace(std::initializer_list<cl_mem>{aq_, asc_, absum_, mh_, mhq_, mhsc_, msum_, swt_, tiles, mtiles_,
                                                     tabs_, xtab_l});
       linear("gemm_down_sh", L.down_sh, Mp, msh_, E, 0, 0, true);
     }
     experts("moe_down", ep, ex.dn, [&] {
-      if (ex.dn == gemm::Route::ExpertRg) {
+      if (xm) {
+        moe_xm_dn(L);
+      } else if (xm1) {
+        moe_xm_dn1(L, T, tiles, xtab_l);
+      } else if (ex.dn == gemm::Route::ExpertRg) {
         moe_rg(L, 2, Mp, ex);
       } else if (ex.dn == gemm::Route::ExpertGemm) {
         moe_gemm(L, 2, Mp, ex);
@@ -567,6 +588,8 @@
     if (!xmiss.empty()) experts("moe_cpu", gemm::Route::ExpertCpu, [&] { xcpu_run(L, xmiss, Mp, q2f && xcpu_q2()); });
     if (tp_moe()) {
       tp_moe_combine(T);  // (this GPU's experts + the shared expert on GPU 0, summed over the GPUs)
+    } else if (xm) {
+      moe_xm_combine(T);
     } else if (ink && ink_defer_combine_) {
       // (Inkling, one token, I2 step 1: ink_layer sums my_ with its FFN conv and residual in one launch, ink_moe_out)
     } else {
