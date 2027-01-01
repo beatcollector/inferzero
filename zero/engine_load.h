@@ -318,8 +318,8 @@
     h.n = opt.dry ? bytes : h.v.size();
     return h;
   }
-  // (rows that `fill` writes in full, every one of the `bytes`: memory that is not set to zeros first, which took a pass
-  //  over every matrix; reported by manoreken2, 2027-01-01. Rows with padding stay with host_rows and its zeros)
+  // (rows that `fill` writes in full, every one of the `bytes`: memory not set to zeros first, which took a pass over
+  //  every matrix; reported by manoreken2, 2027-01-01. Rows with padding stay with host_rows and its zeros)
   template <class F> HostRows host_fill(size_t bytes, F fill) const {
     HostRows h;
     h.n = bytes;
