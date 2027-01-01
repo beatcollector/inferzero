@@ -449,6 +449,11 @@ int main() {
       s.plan = plan;
       const int rk = gemm::plan_attention(in, env_of(s)).rk;
       check(rk == want, std::string("the f16 window's split, ") + hw.what + ", '" + plan + "': " + std::to_string(rk));
+      gemm::AttnIn fn = in;
+      fn.flash_next = true;
+      const int own = gemm::plan_attention(fn, env_of(s)).rk;
+      check(own == (*plan ? want : gemm::kind_entry(in.kind).attn.dec_rk_fn),
+            std::string("... Flash Next's, ") + hw.what + ", '" + plan + "': " + std::to_string(own));
     }
     // (attn_fxq for the sparse masks' prompt chunks, 2026-12-16: off by default but for Qwen4 on the B-series, and on
     //  Lunar and Panther Lake since 2026-12-26; qfx=1 on, 0 off; any other value left out)

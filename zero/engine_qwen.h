@@ -581,9 +581,10 @@
     //  splits; 0: the earlier key ranges, 32-256 keys a split toward 512 sub-groups. With KV8's f16 ring the last
     //  splits cover [wstart, p] in f16 while the listed splits cover the int8 tiles below wstart: without QLIST, QSA's
     //  ~80 % sink / tail keys left most 256-key splits empty on Qwen4 balanced)
-    const bool qlist = qsa_listed_;
-    // (the ring's keys a split; wstart is at most kv8_win() keys back: as many splits for every row)
+    // (rkeys: the ring's keys a split; wstart is at most kv8_win() keys back: as many splits for every row. 0: the
+    //  earlier form entirely, its key ranges too)
     const int rkeys = attn_plan().rk, rsplits = rkeys ? (kv8_win() + rkeys - 1) / rkeys : 1;
+    const bool qlist = qsa_listed_ && (kv8_win() == 0 || rkeys > 0);
     cl_kernel kd = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) +
                                      " -DHPG=" + std::to_string(hpg) + " -DHS=" + std::to_string(hs) + " -DTPW=1" +
                                      sb_opt(hd) + q + (qlist ? " -DQLIST" : "") + kv8_ring_opt() +

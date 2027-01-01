@@ -124,8 +124,11 @@ int main() {
   }
   {
     bool rk = true;
-    for (int k = 0; k < (int)K::Count; ++k) rk = rk && gemm::kind_entry((K)k).attn.dec_rk == 32;
-    def("the balanced mode's f16 window in splits of 32 keys on every kind (2027-01-01)", rk);
+    for (int k = 0; k < (int)K::Count; ++k) {
+      const gemm::KindAttn& a = gemm::kind_entry((K)k).attn;
+      rk = rk && a.dec_rk == 32 && a.dec_rk_fn == 0;
+    }
+    def("the balanced mode's f16 window on every kind: Qwen4 in splits of 32 keys, Flash Next as before", rk);
   }
   def("B60 (1,280 threads): R 4 for every type", d(K::Xe2HPG, 1280).moe_hc_rl_gu_any);
   def("B70 (2,048 threads): not", !d(K::Xe2HPG, 2048).moe_hc_rl_gu_any && d(K::Xe2HPG, 2048).moe_hc_rl_gu_1p == 4);

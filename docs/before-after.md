@@ -81,10 +81,10 @@ That property is what every speed change is held to:
 ## Changes, newest first
 
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
-  tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 and Flash Next in
-  Balanced with one chat slot, past the 2,048 trained keys. Before: one split read the whole window (up to 128 keys),
-  one value a lane at a time, and the int8 keys below it were divided by position, so that the sparse choice left most
-  splits empty. The list for these splits is lact-lab's (#317).
+  tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
+  chat slot, past the 2,048 trained keys. Flash Next keeps the earlier form (`dec_rk_fn` 0) until its own KL is run.
+  Before: one split read the whole window (up to 128 keys), one value a lane at a time, and the int8 keys below it were
+  divided by position, so that the sparse choice left most splits empty. The list for these splits is lact-lab's (#317).
   - KL against the f32 reference and same top token of 2,048, Qwen4 UD-IQ4_XS, a B580, positions 2,048 to 4,095 one
     token at a time:
 
@@ -105,7 +105,9 @@ That property is what every speed change is held to:
     |---|---|---|---|
     | B580, first 14 of 40 layers, 4K | 166.8 -> 29.7 us | 181.96 / 181.98 -> 195.95 / 196.04 | 0 -> 0 |
     | the same, 16K | 187.0 -> 31.4 us | 178.66 / 178.50 -> 193.99 / 194.18 | 0 -> 0 |
-    | B580, the whole model | to come | to come | to come |
+    | B580, the whole model, 4K | not read | 52.22 / 52.23 -> 56.20 / 56.17 | 5,628 -> 5,650 |
+    | the same, 16K | not read | 51.84 / 51.82 -> 56.02 / 56.00 | 5,572 -> 5,593 |
+    | B580, the whole model, UD-IQ2_XXS, 4K | not read | 72.17 / 72.33 -> 80.55 / 80.60 | 1,962 / 1,895 -> 1,839 |
     | A770, first 24 of 40 layers | to come | to come | to come |
   - The other kinds by architecture, not timed. The same kernel, its instructions before -> after: B-series and Lunar
     Lake 4,042 -> 2,068, Panther Lake 4,080 -> 2,108, Alchemist 4,485 -> 2,342, the 140T 4,503 -> 2,342, Xe-LPG 6,982 ->
