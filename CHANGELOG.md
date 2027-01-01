@@ -10,6 +10,9 @@
   B-series and, not timed yet, the Arc 140V / 130V and B390. Precise, Qwen4 in Fast, the Qwen3.6 35B, Flash Next and
   split models are as they were. No more GPU memory. From MarkusSecundus's fork for the Arc 140V (NOTICE), with a
   state that stays as exact over a long prompt as before; `ARC_GDN_XM=0` turns it off.
+
+## 2027-01-02: released as 2027.01.02.01
+
 - **MoE models: a memory shortage can no longer mix up experts where kernels are recorded in lists.** With every expert
   on the card, the kernels of several layers go to the GPU in one list. If the card ran out of memory just as such a
   list was handed over (another program had taken some), the engine gave a part of its expert cache back and kept a
