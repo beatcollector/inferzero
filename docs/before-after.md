@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, the block DeltaNet's gated norm rotates its rows for the output product itself** (`gx_norm_rot`, with
+  `ARC_GDN_XM`; where that product runs in H8 in one pass: Qwen4's Fast mode, Qwen3.5 / 3.6 / 3.8). Before: the norm's
+  rows through memory as 32-bit floats, then `h8r_act`. Bit for bit the two launches (9B, Qwen4, 27B; last chunks of 9,
+  17, 100 and 4,095 tokens, with NaN in the buffers past the end). A B580, 4,096 tokens, `nrt0.0`, two turns each:
+
+  | Prompt | tok/s before -> after | Norm and rotations, ms |
+  |---|---|---|
+  | Qwen3.5 9B UD-Q4_K_XL, Fast | 8,078.2 / 8,086.8 -> 8,211.9 / 8,184.9 | 37.6 -> 30.7 |
+  | Qwen3.8 27B IQ3_S, first 16 layers | 10,998.7 / 11,047.5 -> 11,096.4 / 11,105.0 | 27.3 -> 22.9 |
+  | Qwen4 UD-IQ4_XS, Fast, first 16 layers | 11,256.0 / 11,221.5 -> 11,295.9 / 11,296.5 | 10.6 -> 7.2 |
+  | The same, 1,024 tokens | 6,534.2 / 6,504.1 -> 6,550.5 / 6,562.8 | |
+  | Qwen4, the whole model | 4,130.2 / 4,151.4 -> 4,153.1 / 4,153.4 | 27.3 -> 18.4 |
+
+  - Not taken: one token a read with 128 registers (9B 8,140.8 / 8,169.2, 27B 11,026.6 / 10,992.7, Qwen4's first 16
+    layers 11,276.5 / 11,267.9).
+
 - **2027-01-01, the DeltaNet of prompt chunks in blocks of 16 tokens on the matrix units, every mode** (`ARC_GDN_XM=2`,
   `zero/kernels/gdn_xm.cl`; off until its remaining checks are done). Before: `gdn_ahead.cl`'s three kernels. A B580,
   `gxd0.1`, two turns each, before -> after:

@@ -56,26 +56,21 @@
     else zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", why.c_str());
     return gx_ok_[key] = why.empty();
   }
-  // ARC_GDN_XM_ROT=1 / 2: the norm and the rotation of its rows for ssm_out in one launch (gx_norm_rot), bit for bit
-  // the two: 1 reads two tokens of o at a time with 256 registers, 2 one with 128. Where h8_act would rotate the norm's
-  // floats in one plane and the rows' plain order, in blocks of 1,024
-  std::string gx_rot_defs(int form) const {
+  // The norm and the rotation of its rows for ssm_out in one launch (gx_norm_rot), bit for bit the two: where h8_act
+  // would rotate the norm's floats in one plane and the rows' plain order, in blocks of 1,024
+  std::string gx_rot_defs() const {
     static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
-    return std::string(form == 1 ? "-cl-intel-256-GRF-per-thread " : "") + gx_norm_defs(false) +
-           " -DGX_ROT -DHB=1024 -DGX_RD=" + (form == 1 ? "2" : "1") + (d ? " -DH8_D" : "");
+    return "-cl-intel-256-GRF-per-thread " + gx_norm_defs(false) + " -DGX_ROT -DHB=1024" + (d ? " -DH8_D" : "");
   }
   // (the kernel for this chunk, or null: the two launches)
   cl_kernel gx_rot_kernel(const Layer& L, int Mp) {
-    const char* e = getenv("ARC_GDN_XM_ROT");  // (read at each layer, as gx_mode)
-    const int form = e && *e ? atoi(e) : 0, K = hp.ssm_nv * 128;
-    if ((form != 1 && form != 2) || !gx_floats(L, Mp) || h8_q2() || L.ssm_out.K != K || h8_block(K) != 1024 ||
-        Mp % 4)
-      return nullptr;
+    const int K = hp.ssm_nv * 128;
+    if (!gx_floats(L, Mp) || h8_q2() || L.ssm_out.K != K || h8_block(K) != 1024 || Mp % 4) return nullptr;
     {
       XwRole xr(this, L.ssm_out.role);  // (the input in the order of the product that reads it)
       if (xw_pack_a(Mp, K) || !xw_wgla_defs(Mp, K).empty()) return nullptr;
     }
-    const std::string defs = gx_rot_defs(form);
+    const std::string defs = gx_rot_defs();
     auto it = gx_ok_.find(defs);
     if (it == gx_ok_.end()) {
       std::string why;
@@ -87,8 +82,8 @@
         why = ex.what();
       }
       if (why.empty())
-        zlog::eprintf("inferzero: ARC_GDN_XM_ROT=%d: the DeltaNet's norm rotates its rows itself\n", form);
-      else zlog::eprintf("inferzero: ARC_GDN_XM_ROT=%d: the norm and the rotation stay apart: %s\n", form, why.c_str());
+        zlog::eprintf("inferzero: ARC_GDN_XM: the DeltaNet's norm rotates its rows itself\n");
+      else zlog::eprintf("inferzero: ARC_GDN_XM: the norm and the rotation stay apart: %s\n", why.c_str());
       it = gx_ok_.emplace(defs, why.empty()).first;
     }
     return it->second ? kernel("gdnxm", defs, "gx_norm_rot") : nullptr;
