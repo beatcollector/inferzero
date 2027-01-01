@@ -98,8 +98,7 @@ That property is what every speed change is held to:
   - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
   - Linux' GPU drivers keep up to `pages_limit` (the ttm module, half the RAM, 22.6 GiB there) of host memory where it
     is and move buffers out to shared memory beyond it. Likely that memory went round through the swap file; not proven.
-  - Now, above that limit: a tier that stays short leaves a quarter of the free RAM, 4 to 12 GiB (about 32 GiB of tier
-    there), one that holds every expert at least 7 GiB. Not timed yet.
+  - Now the part of a tier above that limit leaves 10 GiB free instead of 4: about 32.6 GiB there. Not timed yet.
   - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,

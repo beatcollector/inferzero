@@ -82,18 +82,14 @@ inline uint64_t pack_room(uint64_t comp) { return std::max<uint64_t>(kGiB / 2, c
 // driver moves buffers out to shared memory, and with little RAM free those go round through the swap file (likely, not
 // proven). Flash Next UD-IQ4_XS, 62.1 GiB of experts, on a B580 with 45 GB of RAM and a limit of 22.6 GiB, a prompt of
 // 1,024 tokens (2027-01-01): 20 / 24 / 28 / 32 / 36 GiB 59 / 62 / 65 / 67 / 69 tok/s, 10.4 GB left at 32, 6.6 and half
-// a GB swapped at 36; grown to 38.6, 4.2 GB left: 62 GB swapped, not done after 482 s. So above the limit a tier
-// that reaches need leaves 3 GiB more than `floor`, and one that stays short a quarter of the free RAM, 4 to 12 GiB
+// a GB swapped at 36; grown to 38.6, 4.2 GB left: 62 GB swapped, not done after 482 s. So the part above
+// the limit leaves 6 GiB more free than `floor`
 inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room,
                      uint64_t host_limit = UINT64_MAX) {
-  const auto above = [&](uint64_t f) { return std::min(need, avail > f ? avail - f : 0); };
-  uint64_t top = above(floor);
-  if (win_room) return std::max(size, std::min(top, win_room));
-  if (top > host_limit && above(floor + 3 * kGiB) < need) {
-    const uint64_t more = std::clamp(avail / 4, 4 * kGiB, 12 * kGiB) - 4 * kGiB;  // (beyond the 4 GiB in floor)
-    top = std::max(above(floor + more), host_limit);
-  }
-  return std::max(size, top);
+  const auto left = [&](uint64_t f) { return avail > f ? avail - f : 0; };
+  const uint64_t top = win_room ? std::min(left(floor), win_room)
+                                : std::max(std::min(left(floor), host_limit), left(floor + 6 * kGiB));
+  return std::max(size, std::min(need, top));
 }
 // What the tier gives back between two passes, in whole GiB (its pieces), from the bytes the system swapped in and out
 // over the last `sec` seconds and the RAM free now. Both ways at once, 256 MiB and 32 MiB/s at least: RAM goes round

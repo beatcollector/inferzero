@@ -169,21 +169,20 @@ int main() {
   {
     const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6), lim = gib(22.6);
     const uint64_t to = grow(gib(27), need, avail, gib(4), 0, lim);
-    CHECK(to > gib(31.9) && to < gib(32));                                  // (above it, short: a quarter left)
+    CHECK(to > gib(32.5) && to < gib(32.7));                                // (above it: 10 GiB left)
     CHECK(grow(gib(27), need, avail, gib(4), 0) == gib(38.6));              // (before)
     CHECK(grow(gib(27), need, avail, gib(4), gib(36), lim) == gib(36));     // (Windows' room: as before)
     CHECK(grow(gib(27), need, avail, gib(6), 0, lim) == to - gib(2));       // (2 GiB of prompt checkpoints beside it)
     CHECK(grow(gib(33), need, avail, gib(4), 0, lim) == gib(33));           // (never smaller)
-    CHECK(avail - grow(gib(20), gib(200), gib(100), gib(4), 0, gib(60)) > 0 &&
-          grow(gib(50), gib(200), gib(100), gib(4), 0, gib(60)) == gib(88));  // (12 GiB at most)
     // up to the limit: 4 GiB left, as before, whether it reaches need or not
     CHECK(grow(gib(10), gib(20), gib(24.5), gib(4), 0, lim) == gib(20));
     CHECK(grow(gib(10), gib(40), gib(24.5), gib(4), 0, lim) == gib(20.5));
-    // above it, reaching need: 7 GiB left is enough; less, and it is sized as one that stays short
-    CHECK(grow(gib(20), gib(30), gib(37), gib(4), 0, lim) == gib(30));
-    CHECK(grow(gib(20), gib(30), gib(36), gib(4), 0, lim) == gib(27));
-    // a quarter less would fall under the limit: the limit, which is safe
-    CHECK(grow(gib(12), gib(40), gib(27.5), gib(4), 0, lim) == lim);
+    CHECK(grow(gib(5), gib(40), gib(10), gib(4), 0, gib(16)) == gib(6));
+    // above it, reaching need or not: 10 GiB left
+    CHECK(grow(gib(20), gib(30), gib(41), gib(4), 0, lim) == gib(30));
+    CHECK(grow(gib(20), gib(30), gib(36), gib(4), 0, lim) == gib(26));
+    // 10 GiB left would fall under the limit: the limit
+    CHECK(grow(gib(12), gib(40), gib(30), gib(4), 0, lim) == lim);
   }
   // giving room back: nothing for a quiet system, one way only, or a slow trickle; whole GiB, at most 4 for swapping
   {
