@@ -405,9 +405,11 @@
   // once a second, and 10 s after it gave something back, as that swaps too (xram::give_back). Another program may
   // take RAM at any time, and Linux moves the tier's own pages to the swap file when it does: every expert then comes
   // through the swap file, slower than from the SSD. Only the engine's own size in complement mode, on one GPU under
-  // Linux: a split's sizes come from its plan, and Windows gives no such counts. ARC_XTIER_GIVE=0: off
+  // Linux: a split's sizes come from its plan, and Windows gives no such counts. ARC_XTIER_GIVE=0: off, =2
+  // (a test): 1 GiB at every look, swap or not, down to half the first size
   void tier_give_back() {
-    static const bool on = !getenv("ARC_XTIER_GIVE") || atoi(getenv("ARC_XTIER_GIVE")) != 0;
+    static const int on = getenv("ARC_XTIER_GIVE") ? atoi(getenv("ARC_XTIER_GIVE")) : 1;
+    const bool test = on == 2;
     if (!on || !xc_ || !tier_auto_ || tp_on() || opt.pp_size > 1 || !xc_->comp()) return;
     const auto now = std::chrono::steady_clock::now();
     const double sec = std::chrono::duration<double>(now - swap_at_).count();
@@ -416,17 +418,18 @@
     const plat::SwapCount c = plat::swap_count();
     const plat::SwapCount was = std::exchange(swap_was_, c);
     swap_at_ = now;
-    if (!c.ok || !was.ok) return;
+    if (!test && (!c.ok || !was.ok)) return;
     const uint64_t size = xc_->st.ram_capacity();
     if (!tier_start_) tier_start_ = size;
     const uint64_t in = c.in - std::min(was.in, c.in), out = c.out - std::min(was.out, c.out);
     const uint64_t avail = plat::ram_available_gpu();
     const uint64_t floor = xram::floor_left(tier_grow_floor(), ckpt_reserve(), ckpt_ram_->load(), 1);
-    const uint64_t n = xram::give_back(in, out, sec, avail, floor, size, tier_start_);
+    const uint64_t n = test ? size >= tier_start_ / 2 + xram::kGiB
+                            : xram::give_back(in, out, sec, avail, floor, size, tier_start_);
     if (!n) return;
     const int k = xc_->tier_give((int)std::min<uint64_t>(n, 1024));
     // (counted anew from here: what the giving itself swapped is no reason for the next)
-    swap_was_ = plat::swap_count(), swap_at_ = std::chrono::steady_clock::now(), swap_wait_ = 10.0;
+    swap_was_ = plat::swap_count(), swap_at_ = std::chrono::steady_clock::now(), swap_wait_ = test ? 1.0 : 10.0;
     if (k > 0)
       LOG_WRN("inferzero: the RAM tier gave %d GiB back (%.1f -> %.1f GiB): the system swapped %.1f GB in and %.1f GB "
               "out in %.0f s, %.1f GiB of RAM free; those experts are read from the SSD\n", k, size / 1073741824.0,
