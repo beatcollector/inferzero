@@ -80,6 +80,29 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, Qwen4's mixers in 16-bit floats, fast mode, the default on the B-series and Lunar Lake**
+  (`zero/kernels/hc_xm.cl`, `zero/gemm/strategies/mixer_xm.h`; `ARC_HC_XM`, `GpuDefaults::hc_xm`). From
+  MarkusSecundus's fork for the Arc 140V (NOTICE), changed: a prompt's streams stay halves in tiles between the mixers,
+  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's input
+  inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
+  - Prompts, tok/s, two turns each:
+
+    | Part of the model | 4,096 tokens | 1,024 tokens |
+    |---|---|---|
+    | First 16 layers, every expert cached | 10,298 / 10,326 -> 11,787 / 11,780 | 6,200 / 6,218 -> 6,648 / 6,656 |
+    | The whole model | 4,049 / 4,045 -> 4,400 / 4,401 | 1,016 / 1,015 -> 1,045 / 1,044 |
+
+    Experts read in the whole model's 4,096: 2,681 -> 2,660. The kernels of 16 layers: 363.8 -> 313.4 ms. The add
+    inside the down projection alone: 318.7 -> 313.4 ms, 11,607 / 11,593 -> 11,787 / 11,780 tok/s, the same bits.
+  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.27 / 207.44 -> 209.58 / 209.60; the whole model
+    61.31 / 61.35 (5,072 misses) -> 64.15 / 64.54 (4,935 misses). The misses decide the second: an earlier run of the
+    mixers and the experts with one scale a row (`ARC_MOE_XM`) together had 69.4 / 69.7 -> 69.6 / 69.5 with 3,653 ->
+    3,855 misses. 1.1 % is the kernels' part.
+  - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
+  - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
+  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, cores of another size than 64 threads
+    (Panther Lake), splits, DFlash2, more than 8 chats at once. The Arc 140V / 130V by architecture, not timed.
+
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
   chat slot, past the 2,048 trained keys. Flash Next keeps the earlier form (`dec_rk_fn` 0) until its own KL is run.
