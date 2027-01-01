@@ -1479,17 +1479,20 @@ inline uint32_t hw_threads() {
   }
   return (uint32_t)d.hw_thr;
 }
-// this thread's GPU's Xe-cores of exactly 64 hardware threads (a B580 20, an Arc 140V 8): what a kernel whose
-// work-groups are whole cores is launched for. 0 where a core has another number of threads, or it is not known.
-// ARC_HW_THREADS=N: N / 64
+// this thread's GPU's Xe-cores that run a work-group of 64 threads with 128 registers each, or 32 with 256 (a B580 20,
+// an Arc 140V 8, an Arc B390 12): what a kernel whose work-groups are whole cores is launched for. Those are the cores
+// of 8 engines with 8 threads each, and Xe3's: 10 threads an engine are reported there, which only kernels of up to 96
+// registers have; with 128 it runs 8 and with 256 it runs 4, as the others do. 0 where a core is another one, or it is
+// not known. ARC_HW_THREADS=N: N over the core's threads
 inline uint32_t cores64() {
-  if (const uint32_t n = hw_threads_override()) return n % 64 == 0 ? n / 64 : 0;
   Dev& d = D();
   if (d.hw_cores < 0) {
     ze_device_properties_t dp{};
     dp.stype = ZE_STYPE_DEVICE_PROPERTIES;
-    d.hw_cores = zeDeviceGetProperties(d.dev, &dp) != 0 || dp.numEUsPerSubslice * dp.numThreadsPerEU != 64
-                     ? 0 : (int64_t)dp.numSlices * dp.numSubslicesPerSlice;
+    const bool ok = zeDeviceGetProperties(d.dev, &dp) == 0 && dp.numEUsPerSubslice == 8 &&
+                    (dp.numThreadsPerEU == 8 || dp.numThreadsPerEU == 10);
+    const uint32_t per = 8 * dp.numThreadsPerEU, n = hw_threads_override();
+    d.hw_cores = !ok ? 0 : n ? (n % per == 0 ? n / per : 0) : (int64_t)dp.numSlices * dp.numSubslicesPerSlice;
   }
   return (uint32_t)d.hw_cores;
 }
