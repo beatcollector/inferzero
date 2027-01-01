@@ -23,7 +23,15 @@
   cl_kernel hx_kernel(const char* name, const std::string& defs, bool big = true) {
     return kernel("hxm", (big ? "-cl-intel-256-GRF-per-thread " : "") + defs, name);
   }
-  static std::string hx1_defs(int T) { return " -DTR=" + std::to_string(T); }
+  std::string hx1_defs(int T) const {
+    return " -DTR=" + std::to_string(T) + (hx1_slice(T) == 512 ? "" : " -DSL=" + std::to_string(hx1_slice(T)));
+  }
+  // The values of a slice of the down projection's sums (-DSL), a thread for 16 of its rows: 256 where the GPU has the
+  // threads for all of those at once (128 registers: one row to four), else 512
+  int hx1_slice(int T) const {
+    const size_t items = (size_t)(hx_n() / 16) * (hp.hce() / 256);
+    return T <= 4 && xm_groups() * 64 >= items ? 256 : 512;
+  }
   // hx1_up's outputs a work-group where it quantizes the block's input itself (-DHX_QEND, one row to four), 0: a launch
   // of its own does (hx1_quant). A group's threads are all four streams' of those outputs, and there are as many groups
   // as the cores hold one each, in powers of two: 16 of 128 on 20 cores, 8 of 256 on 8
@@ -137,7 +145,7 @@
 
   // ---- a pass of 1 - 8 rows: the mixer in front of block b, with the block output before it still to add (hx_pend_)
   void hx1_mix(Layer& L, int b, int T, int Mp) {
-    const size_t KS = hp.hce() / 512, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64, G = 8 * 4 * 4;
+    const size_t KS = hp.hce() / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64, G = 8 * 4 * 4;
     cl_mem p = hx1_b_, sq = from(hx1_b_, P), gw = from(hx1_b_, P + S), mp = from(hx1_b_, P + S + (G + 63) / 64 * 64);
     const bool big = T > 4;
     const size_t l = big ? 512 : 1024;
@@ -255,7 +263,7 @@
       return;
     }
     const size_t nd = (size_t)hx_n() * (hp.hce() / 256) * 272, nu = (size_t)hp.hce() * 216, W = hp.hce();
-    const size_t KS = W / 512, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64;
+    const size_t KS = W / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64;
     const bool was = zrt::oom_throws;
     zrt::oom_throws = true;    // (no room: the int8 mixers, not the end of the load)
     std::vector<cl_mem> made;  // (the staged rows' four, the small passes', each layer's two up projections)
