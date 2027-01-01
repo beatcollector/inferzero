@@ -190,6 +190,14 @@ That property is what every speed change is held to:
     0.01849, code 0.02245 -> 0.02219; the same top token 1,908 -> 1,908 and 1,918 -> 1,912.
   - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
   - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
+  - As the default, against main before it (`hxo0.0` to `hxo0.2`, `bud.6`, a B580): with `ARC_HC_XM=0` Fast's logits and
+    without a switch Balanced's are main's bit for bit, in chunks and in passes of 1 and 5 rows. The server answered
+    a chat, a repeated chat, a chat with `--mtp`, two chats at once and a question about a picture; the greedy texts
+    are others than before, as the logits are. Tool calls: 214 of 240 right before and after, 12 lost and 12 gained.
+    Launches of the budget's prompt row in Fast: 2,044 -> 1,888; none over the budget on the B580, the A770 and a 245K.
+    Generation in turns, before after after before: 64.33 / 66.08 / 66.07 / 64.32 tok/s (misses 4,956 -> 4,770). The
+    prompt in the same runs, each the first after its start, so about 3,200 experts came from the SSD:
+    1,390.7 / 1,321.9 / 1,394.4 / 1,306.0 tok/s, no difference that shows.
   - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at
     once. The Arc 140V / 130V and the B390 by architecture, not timed: Panther Lake reports 10 threads an engine, but
     its builds of these kernels with 128 registers run 8 and those with 256 run 4, the B580's group sizes, and none of
