@@ -176,11 +176,18 @@ int main() {
     CHECK(grow(gib(40), need, gib(70), gib(4), 0, table) == need);           // (it holds them all: as before)
   }
   // giving room back: nothing for a quiet system, one way only, or a slow trickle; whole GiB, at most 4 for swapping
-  CHECK(give_back(0, 0, 1, gib(8), gib(4)) == 0 && give_back(gib(3), 0, 5, gib(8), gib(4)) == 0);
-  CHECK(give_back(gib(1), gib(1), 3600, gib(8), gib(4)) == 0 && give_back(gib(0.1), gib(0.1), 1, gib(8), gib(4)) == 0);
-  CHECK(give_back(gib(1.2), gib(3), 8, gib(8), gib(4)) == 2 && give_back(gib(58), gib(60), 480, gib(8), gib(4)) == 4);
-  CHECK(give_back(0, 0, 1, gib(3.5), gib(4)) == 0 && give_back(0, 0, 1, gib(1.5), gib(4)) == 3);
-  CHECK(give_back(0, 0, 1, 0, gib(4)) == 0);  // (the free RAM not known)
+  {
+    const auto back = [](double in, double out, double sec, double avail, double size) {
+      return give_back(gib(in), gib(out), sec, gib(avail), gib(4), gib(size), gib(27));
+    };
+    CHECK(back(0, 0, 1, 8, 27) == 0 && back(3, 0, 5, 8, 27) == 0);
+    CHECK(back(1, 1, 3600, 8, 27) == 0 && back(0.1, 0.1, 1, 8, 27) == 0);
+    CHECK(back(1.2, 3, 8, 8, 27) == 2 && back(58, 60, 480, 8, 27) == 4);
+    CHECK(back(58, 60, 480, 8, 15) == 1 && back(58, 60, 480, 8, 14) == 0 && back(58, 60, 480, 8, 3) == 0);  // (half)
+    CHECK(back(0, 0, 1, 3.5, 27) == 0 && back(0, 0, 1, 1.5, 27) == 3);
+    CHECK(back(58, 60, 480, 1.5, 10) == 3);  // (RAM short: below the half too)
+    CHECK(back(0, 0, 1, 0, 27) == 0);        // (the free RAM not known)
+  }
   // a layer split's automatic RAM tier by stage (#219): the offer from the budget still free, weighted by this
   // stage's layers over the layers left, and what a stage that kept less than its offer leaves for the stages
   // after it (zero/xram_plan.h pp_stage_offer / pp_stage_remaining, engine_pp.h's loop)

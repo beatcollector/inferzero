@@ -944,6 +944,7 @@ struct XCache {
     for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
     std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return held[a] < held[b]; });
     const int k = std::min(n, (int)pcs.size() - 1);
+    xh_auto_ = false;  // (the tier no longer holds every expert the cache lacks)
     for (int j = 0; j < k; ++j) {
       for (const auto& [l, e] : in[ord[j]]) st.unhook(l, e);
       st.comp_drop_piece(pcs[ord[j]].first);

@@ -97,13 +97,17 @@ inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floo
 }
 // What the tier gives back between two passes, in whole GiB (its pieces), from the bytes the system swapped in and out
 // over the last `sec` seconds and the RAM free now. Both ways at once, 256 MiB and 32 MiB/s at least: RAM goes round
-// in circles; one way alone is a program put aside or come back. Free RAM a GiB under the floor: what is missing
-inline uint64_t give_back(uint64_t in, uint64_t out, double sec, uint64_t avail, uint64_t floor) {
+// in circles; one way alone is a program put aside or come back. Another program can swap like that for a while, and
+// the tier does not grow again: for swapping alone it keeps half of `start`, the size the load chose (`size`: the
+// tier's now). Free RAM a GiB under the floor: what is missing, whatever the size
+inline uint64_t give_back(uint64_t in, uint64_t out, double sec, uint64_t avail, uint64_t floor, uint64_t size,
+                          uint64_t start) {
   const uint64_t both = std::min(in, out);
   uint64_t g = 0;
-  if (both >= kGiB / 4 && (double)both >= 32.0 * 1048576.0 * sec) g = std::min(both, 4 * kGiB);
-  if (avail && avail + kGiB < floor) g = std::max(g, floor - avail);
-  return (g + kGiB - 1) / kGiB;
+  if (both >= kGiB / 4 && (double)both >= 32.0 * 1048576.0 * sec)
+    g = std::min(std::min((both + kGiB - 1) / kGiB, (uint64_t)4), (size > start / 2 ? size - start / 2 : 0) / kGiB);
+  if (avail && avail + kGiB < floor) g = std::max(g, (floor - avail + kGiB - 1) / kGiB);
+  return g;
 }
 
 // The guard's check and the allocation as one step for the whole process: a split's GPUs fill their tiers on threads
