@@ -245,6 +245,8 @@ struct Dev {
   std::vector<RecList> rec_pool;
   int rec_next = 0, rec_cur = 0, rec_n = 0, rec_cap = 0;
   ze_command_list_handle_t rec = nullptr;
+  uint64_t rec_seq = 0;      // (the number of the list being recorded, or of the last one)
+  bool rec_refused = false;  // (that list ran out of device memory, the oom_hook is called for it: none of it has run)
   bool cl_unordered = false;  // (true only when d.cl was created without the in-order flag, i.e. ARC_BATCH=0)
   // (this GPU's own ARC_BATCH default, from its own kind: tiered placement P0, 2026-11-20; -1 until known)
   int batch_def = -1;
@@ -714,7 +716,18 @@ inline void flush(Dev& d) {
     }
     return app(d.cl, 1, &l, r.done, 0, nullptr);
   };
-  ze_result_t e = submit();
+  // (ARC_FAKE_OOM_LIST=N, a test: the Nth list is refused once before any of it runs, then appended for real)
+  static const long fake = getenv("ARC_FAKE_OOM_LIST") ? atol(getenv("ARC_FAKE_OOM_LIST")) : 0;
+  static std::atomic<long> lists{0};
+  const bool refuse = fake > 0 && ++lists == fake;
+  if (refuse) zlog::eprintf("(test: recorded list %ld refused as out of device memory)\n", fake);
+  ze_result_t e = refuse ? (ze_result_t)0x70000003 : submit();
+  // (the kernels of the list read their experts' addresses when they run: XCache::shrink keeps every layer's in it)
+  struct Refused {
+    bool& b;
+    ~Refused() { b = false; }
+  } const refused{d.rec_refused};
+  d.rec_refused = e == (ze_result_t)0x70000003;
   // (out of device memory; the hook frees on the calling thread's GPU, zrt::D(): only when d is that GPU, as
   //  clReleaseMemObject can flush another GPU's list, whose shard thread may be using its cache)
   for (int i = 0; e == (ze_result_t)0x70000003 && i < 8 && &d == &D() && oom_hook && oom_hook(); ++i)
@@ -958,6 +971,7 @@ inline ze_command_list_handle_t rec_list(Dev& d) {
     r.used = false;
   }
   if (d.rec_cap < 4) d.rec_cap = std::min(4, batch_max(d));
+  ++d.rec_seq;
   d.rec = r.l;
   return r.l;
 }
