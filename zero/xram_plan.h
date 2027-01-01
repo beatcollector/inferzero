@@ -75,18 +75,24 @@ inline uint64_t ram_growth(uint64_t avail, uint64_t floor, int n_gpus) {
 // The room to pack the experts the cache does not hold: gaps between records of several sizes, and records on their way
 // in or out. 0.39 GB was used on a 6.85 GiB complement (#133), so a sixteenth, at least half a GiB.
 inline uint64_t pack_room(uint64_t comp) { return std::max<uint64_t>(kGiB / 2, comp / 16); }
-// What the growth leaves free beside its floor for an n-gram table read from the file (its bytes; 0 without one), where
-// no budget of Windows' caps the tier. Flash Next UD-IQ4_XS (62.1 GiB of experts, a 26.8 GiB table) on a B580 with
-// 45 GB of RAM, a prompt of 1,024 tokens (2027-01-01): 20 / 24 / 28 / 32 / 36 GiB 59 / 62 / 65 / 67 / 69 tok/s, 10.4
-// GB left at 32, 6.6 and half a GB swapped at 36; grown to 38.6, 4.2 GB left: 62 GB swapped, not done after 482 s. A
-// file cache filled before the run changes nothing
-inline uint64_t table_room(uint64_t table) { return std::min(table, 6 * kGiB); }
 // An automatic size below what it is for (need) grows to it: up to the RAM free now less `floor` (the 4 GiB every
-// automatic size leaves free, the prompt checkpoints' RAM, table_room) and to Windows' room (0: not known). Nothing of
-// the tier is pinned yet. Never below the size it had.
-inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room) {
-  uint64_t top = std::min(need, avail > floor ? avail - floor : 0);
-  if (win_room) top = std::min(top, win_room);
+// automatic size leaves free, and the prompt checkpoints' RAM) and to Windows' room (0: not known). Nothing of the tier
+// is pinned yet. Never below the size it had.
+// host_limit: what Linux' GPU drivers keep in place of host memory (plat::gpu_host_limit, half the RAM). Above it the
+// driver moves buffers out to shared memory, and with little RAM free those go round through the swap file (likely, not
+// proven). Flash Next UD-IQ4_XS, 62.1 GiB of experts, on a B580 with 45 GB of RAM and a limit of 22.6 GiB, a prompt of
+// 1,024 tokens (2027-01-01): 20 / 24 / 28 / 32 / 36 GiB 59 / 62 / 65 / 67 / 69 tok/s, 10.4 GB left at 32, 6.6 and half
+// a GB swapped at 36; grown to 38.6, 4.2 GB left: 62 GB swapped, not done after 482 s. So above the limit a tier
+// that reaches need leaves 3 GiB more than `floor`, and one that stays short a quarter of the free RAM, 4 to 12 GiB
+inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room,
+                     uint64_t host_limit = UINT64_MAX) {
+  const auto above = [&](uint64_t f) { return std::min(need, avail > f ? avail - f : 0); };
+  uint64_t top = above(floor);
+  if (win_room) return std::max(size, std::min(top, win_room));
+  if (top > host_limit && above(floor + 3 * kGiB) < need) {
+    const uint64_t more = std::clamp(avail / 4, 4 * kGiB, 12 * kGiB) - 4 * kGiB;  // (beyond the 4 GiB in floor)
+    top = std::max(above(floor + more), host_limit);
+  }
   return std::max(size, top);
 }
 // What the tier gives back between two passes, in whole GiB (its pieces), from the bytes the system swapped in and out

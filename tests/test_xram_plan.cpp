@@ -165,16 +165,25 @@ int main() {
     CHECK(pack_room(gib(1)) == gib(0.5) && pack_room(gib(64)) == gib(4));
   }
   // a B580 with 45 GB of RAM, Flash Next UD-IQ4_XS (2027-01-01): 62.1 GiB of experts, 58.1 of them outside the cache's
-  // 1,603 slots, an n-gram table of 26.8 GiB; 42.6 GiB free, 27.0 taken at first. 38.6 swapped 62 GB, 24 none
+  // 1,603 slots; 42.6 GiB free, 27.0 taken at first, the driver keeps 22.6. 32 and 36 ran, 38.6 did not
   {
-    const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6);
-    const uint64_t floor = gib(4) + table_room(gib(26.8));
-    const uint64_t to = grow(gib(27), need, avail, floor, 0);
-    CHECK(to > gib(32) && to < gib(33));                                 // (32 and 36 ran, 38.6 did not)
-    CHECK(grow(gib(27), need, avail, gib(4), 0) == gib(38.6));           // (before, and without a table)
-    CHECK(grow(gib(27), need, gib(30), floor, 0) == gib(27));            // (never below where it began)
-    CHECK(grow(gib(40), need, gib(80), floor, 0) == need);               // (it holds them all)
-    CHECK(table_room(0) == 0 && table_room(gib(2)) == gib(2) && table_room(gib(11.5)) == gib(6));
+    const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6), lim = gib(22.6);
+    const uint64_t to = grow(gib(27), need, avail, gib(4), 0, lim);
+    CHECK(to > gib(31.9) && to < gib(32));                                  // (above it, short: a quarter left)
+    CHECK(grow(gib(27), need, avail, gib(4), 0) == gib(38.6));              // (before)
+    CHECK(grow(gib(27), need, avail, gib(4), gib(36), lim) == gib(36));     // (Windows' room: as before)
+    CHECK(grow(gib(27), need, avail, gib(6), 0, lim) == to - gib(2));       // (2 GiB of prompt checkpoints beside it)
+    CHECK(grow(gib(33), need, avail, gib(4), 0, lim) == gib(33));           // (never smaller)
+    CHECK(avail - grow(gib(20), gib(200), gib(100), gib(4), 0, gib(60)) > 0 &&
+          grow(gib(50), gib(200), gib(100), gib(4), 0, gib(60)) == gib(88));  // (12 GiB at most)
+    // up to the limit: 4 GiB left, as before, whether it reaches need or not
+    CHECK(grow(gib(10), gib(20), gib(24.5), gib(4), 0, lim) == gib(20));
+    CHECK(grow(gib(10), gib(40), gib(24.5), gib(4), 0, lim) == gib(20.5));
+    // above it, reaching need: 7 GiB left is enough; less, and it is sized as one that stays short
+    CHECK(grow(gib(20), gib(30), gib(37), gib(4), 0, lim) == gib(30));
+    CHECK(grow(gib(20), gib(30), gib(36), gib(4), 0, lim) == gib(27));
+    // a quarter less would fall under the limit: the limit, which is safe
+    CHECK(grow(gib(12), gib(40), gib(27.5), gib(4), 0, lim) == lim);
   }
   // giving room back: nothing for a quiet system, one way only, or a slow trickle; whole GiB, at most 4 for swapping
   {

@@ -80,11 +80,11 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2027-01-01, the RAM tier leaves room for the n-gram table, and gives RAM back when the system swaps**
-  (`table_room`, `give_back`, `zero/xram_plan.h`; `tier_give_back`, `zero/engine_stream.h`; `ARC_XTIER_GIVE=0` turns the
-  giving back off). Before, an automatic tier short of the experts the GPU's cache does not hold grew until 4 GiB of
-  RAM were free. Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM, Fast, 1,024 tokens, one
-  run a size (24 GiB ran twice before: 56.4 and 61.6 tok/s):
+- **2027-01-01, the RAM tier leaves more RAM free above what the GPU driver keeps, and gives some back when the system
+  swaps** (`grow`, `give_back`, `zero/xram_plan.h`; `plat::gpu_host_limit`; `tier_give_back`, `zero/engine_stream.h`;
+  `ARC_XTIER_GIVE=0` turns the giving back off). Before, an automatic tier short of the experts the GPU's cache does not
+  hold grew until 4 GiB of RAM were free. Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM,
+  Fast, 1,024 tokens, one run a size (24 GiB ran twice before: 56.4 and 61.6 tok/s):
 
   | RAM tier | prompt | least RAM free | swapped in |
   |---|---|---|---|
@@ -96,8 +96,11 @@ That property is what every speed change is held to:
   | 38.6 GiB, the automatic size before | not done after 482 s | 4.2 | 62 |
 
   - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
-  - Now the growth leaves up to 6 GiB more for a table read from the file: about 32.6 GiB there. Not timed yet.
-  - The same as before: models without such a table, sizes set by hand, splits, integrated GPUs, Windows.
+  - Linux' GPU drivers keep up to `pages_limit` (the ttm module, half the RAM, 22.6 GiB there) of host memory where it
+    is and move buffers out to shared memory beyond it. Likely that memory went round through the swap file; not proven.
+  - Now, above that limit: a tier that stays short leaves a quarter of the free RAM, 4 to 12 GiB (about 32 GiB of tier
+    there), one that holds every expert at least 7 GiB. Not timed yet.
+  - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
   `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,

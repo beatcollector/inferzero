@@ -940,6 +940,22 @@ inline uint64_t ram_total() {
   return (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE);
 #endif
 }
+// The host memory Linux' GPU drivers keep where it is, in bytes: the ttm module's pages_limit, half the RAM unless set;
+// beyond it they move buffers out to shared memory. Half the RAM where it cannot be read, and in a plan. Not for
+// Windows, whose own limit is its budget (zrt::video_budget)
+inline uint64_t gpu_host_limit() {
+  const uint64_t half = ram_total() / 2;
+#ifndef _WIN32
+  if (!ram_planned().total)
+    if (FILE* f = fopen("/sys/module/ttm/parameters/pages_limit", "r")) {
+      unsigned long long n = 0;
+      const bool ok = fscanf(f, "%llu", &n) == 1 && n > 0;
+      fclose(f);
+      if (ok) return (uint64_t)n * (uint64_t)sysconf(_SC_PAGESIZE);
+    }
+#endif
+  return half;
+}
 // A FILE*'s position past 2 GB (_fseeki64 / _ftelli64; fseeko / ftello on Linux, whose off_t is 64-bit there)
 inline int fseek64(FILE* f, int64_t off, int whence) {
 #ifdef _WIN32

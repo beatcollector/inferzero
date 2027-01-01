@@ -484,10 +484,10 @@
           win ? std::max<uint64_t>(1, xram::room(nb, nu, xram_known_mapped(&x), 1, false).per_gpu) : 0;
       const uint64_t was = st.ram_cap();
       // (4 GiB left free, as the other automatic sizes: the server keeps a prompt in RAM only above 2 GiB free)
-      // (and room for the rows of an n-gram table, which come from the file)
+      // (more above what the GPU driver keeps of host memory, xram::grow)
       const uint64_t avail = plat::ram_available_gpu();
-      const uint64_t table = !room && ple_table_ ? xram::table_room(ple_table_->nbytes) : 0;
-      const uint64_t to = xram::grow(was, need, avail, (4ull << 30) + ckpt_reserve() + table, room);
+      const uint64_t to =
+          xram::grow(was, need, avail, (4ull << 30) + ckpt_reserve(), room, plat::gpu_host_limit());
       if (to > was) {
         st.set_ram(to);
         zlog::eprintf("inferzero: the RAM tier raised from %.1f to %.1f GiB, towards the experts the GPU's cache does "
