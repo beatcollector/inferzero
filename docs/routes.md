@@ -50,7 +50,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `gdn_xm.cl` | `gx_fuse` | Phase 2 | the DeltaNet chain, the convolution and the recurrence in one | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
 | `gdn_xm.cl` | `gx_gates` | Phase 2 | the DeltaNet chain, the blocks' decays and gates | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
 | `gdn_xm.cl` | `gx_norm` | Phase 2 | the DeltaNet chain, the norm and the output gate | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
-| `gdn_xm.cl` | `gx_norm_rot` | Phase 2 | the DeltaNet chain, the norm, the output gate and the rotation for ssm_out in one | bit for bit against `gx_norm` + `h8r_act`, the B580 | opt-in (`ARC_GDN_XM_ROT`) |
+| `gdn_xm.cl` | `gx_norm_rot` | Phase 2 | the DeltaNet chain, the norm, the output gate and the rotation for ssm_out in one | bit for bit against `gx_norm` + `h8r_act`, the B580 | opt-in (`ARC_GDN_XM`) |
 | `gdn_xm.cl` | `gx_recur` | Phase 2 | the DeltaNet chain, the recurrence, 16 tokens solved at once | KL against f32, the B580 | opt-in (`ARC_GDN_XM`) |
 | `f32_x.cl` | `gemm_f32_x` | Phase 2 (the Qwen4 pilot, its blocks) | the `f32_small` strategy of a prompt chunk on XMX, 16 and 8 lanes: each f32 value as two BF16 halves (`strategies/f32.h`, `ARC_F32_XMX`) | its first-use check against `gemv_bf16`, Qwen4's KL | the default on the B-series, opt-in elsewhere |
 | `gemm.cl` | `gemm` | Phase 1 wraps; Phase 2 (27B pilot) | dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms (H8 on DP4a with one running sum a token, `-DH8R_RUN -DH8R_RD2`: Xe-LPG's default, `ARC_H8_SUMS`) | golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors | old default |

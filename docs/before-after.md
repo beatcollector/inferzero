@@ -80,6 +80,49 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, the block DeltaNet's gated norm rotates its rows for the output product itself** (`gx_norm_rot`, with
+  `ARC_GDN_XM`; where that product runs in H8 in one pass: Qwen4's Fast mode, Qwen3.5 / 3.6 / 3.8). Before: the norm's
+  rows through memory as 32-bit floats, then `h8r_act`. Bit for bit the two launches (9B, Qwen4, 27B; last chunks of 9,
+  17, 100 and 4,095 tokens, with NaN in the buffers past the end). A B580, 4,096 tokens, `nrt0.0`, two turns each:
+
+  | Prompt | tok/s before -> after | Norm and rotations, ms |
+  |---|---|---|
+  | Qwen3.5 9B UD-Q4_K_XL, Fast | 8,078.2 / 8,086.8 -> 8,211.9 / 8,184.9 | 37.6 -> 30.7 |
+  | Qwen3.8 27B IQ3_S, first 16 layers | 10,998.7 / 11,047.5 -> 11,096.4 / 11,105.0 | 27.3 -> 22.9 |
+  | Qwen4 UD-IQ4_XS, Fast, first 16 layers | 11,256.0 / 11,221.5 -> 11,295.9 / 11,296.5 | 10.6 -> 7.2 |
+  | The same, 1,024 tokens | 6,534.2 / 6,504.1 -> 6,550.5 / 6,562.8 | |
+  | Qwen4, the whole model | 4,130.2 / 4,151.4 -> 4,153.1 / 4,153.4 | 27.3 -> 18.4 |
+
+  - Not taken: one token a read with 128 registers (9B 8,140.8 / 8,169.2, 27B 11,026.6 / 10,992.7, Qwen4's first 16
+    layers 11,276.5 / 11,267.9).
+
+- **2027-01-01, the DeltaNet of prompt chunks in blocks of 16 tokens on the matrix units, every mode** (`ARC_GDN_XM=2`,
+  `zero/kernels/gdn_xm.cl`; off until its remaining checks are done). Before: `gdn_ahead.cl`'s three kernels. A B580,
+  `gxd0.1`, two turns each, before -> after:
+
+  | Prompt | tok/s | DeltaNet, ms of the prompt |
+  |---|---|---|
+  | Qwen4 UD-IQ4_XS, Balanced, 4,096 tokens | 3,085.8 / 3,086.4 -> 3,288.6 / 3,290.0 | 129.8 -> 47.2 |
+  | Qwen4, Precise, first 16 layers, 4,096 | 6,903.4 / 6,909.2 -> 7,317.6 / 7,318.8 | 51.8 -> 18.9 |
+  | Qwen3.8 27B IQ3_S, Balanced, 4,096 | 2,143.4 / 2,144.3 -> 2,421.4 / 2,423.2 | 360.2 -> 95.9 |
+  | Qwen3.5 9B UD-Q4_K_XL, Fast, 300 | 3,073.6 / 3,073.7 -> 3,173.3 / 3,176.9 | 6.6 -> 3.0 |
+
+  - KL against f32, before -> after, prose then code: Qwen4 Balanced 0.01018 -> 0.01072, 0.01105 -> 0.01255; Precise
+    0.00778 -> 0.00896, 0.00939 -> 0.01139; the 27B Balanced 0.00113 -> 0.00109, 0.00125 -> 0.00121. Qwen4 and Flash
+    Next keep the earlier DeltaNet in Precise.
+  - What each part takes of Qwen4's KL, prose / code, 4,096 positions (the limit in Balanced and Precise is 0.015):
+
+    | Part | Fast | Balanced | Precise |
+    |---|---|---|---|
+    | The mode before these parts | 0.02036 / 0.02319 | 0.01018 / 0.01105 | 0.00778 / 0.00939 |
+    | Mixers in 16-bit floats (`ARC_HC_XM`) | -0.00002 / -0.00030 | not used there | not used there |
+    | DeltaNet in blocks (`ARC_GDN_XM=2`) | -0.00025 / -0.00122 | +0.00054 / +0.00150 | +0.00118 / +0.00200 |
+    | Experts with one scale a row (`ARC_MOE_XM`, off) | +0.00077 / +0.00081 | not run | not run |
+    | For scale: `gdn_recur` for `gdn_ahead`, the same sums in another order | +0.00032 / -0.00127 | not run | not run |
+
+    Each part was read alone against its own base (the experts on top of the mixers), not all of them together.
+    In Fast, a mere change of the order of sums moves the KL as much as these parts do.
+
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
   chat slot, past the 2,048 trained keys. Flash Next keeps the earlier form (`dec_rk_fn` 0) until its own KL is run.

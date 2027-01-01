@@ -665,19 +665,6 @@ __kernel void gx_norm(__global const ushort* o, __global const float* z, __globa
 // other sub-group, the rows leave as they lie and only the blocks' largest values meet in local memory. Each value
 // goes through the ten stages in h8r_act's order (bits 0, 1, 6 .. 9, 2 .. 5 of its place): the same sums.
 // grid (16 * NV / 8, M / 4), local (16 * NV / 8, 1): 4 tokens, a sub-group a block
-#ifndef GX_RD
-#define GX_RD 2  // (the tokens of o a read takes: 1, 2 or 4)
-#endif
-#if GX_RD == 4
-#define GX_RDM "4x32tn"
-typedef ushort16 gx_rd_t;
-#elif GX_RD == 2
-#define GX_RDM "2x32tn"
-typedef ushort8 gx_rd_t;
-#else
-#define GX_RDM "1x32tn"
-typedef ushort4 gx_rd_t;
-#endif
 #if HB != 1024 || NV % 8
 #error "gx_norm_rot: rotation blocks of 1,024 values, 8 heads each"
 #endif
@@ -700,14 +687,15 @@ __kernel void gx_norm_rot(__global const ushort* o, __global const float* z, __g
   __local float red[4 * (NV / 8)];
   const int m = get_group_id(1) * 4, bk = get_sub_group_id(), lane = get_sub_group_local_id();
   const float8 wv = as_float8(intel_sub_group_block_read8((__global const uint*)w));
-  gx_rd_t a[16];  // (head i / 2, its values 64 (i % 2) + 16 c + lane of the read's token u: component 4 u + c)
+  // (two tokens a read: head i / 2, its values 64 (i % 2) + 16 c + lane of the read's token u: component 4 u + c)
+  ushort8 a[16];
   _Pragma("unroll") for (int t = 0; t < 4; ++t) {
-    if (t % GX_RD == 0 && m + t < T) {
+    if (t % 2 == 0 && m + t < T) {
       _Pragma("unroll") for (int i = 0; i < 16; ++i) {
         __global const ushort* op = o + ((size_t)(bk * 8 + i / 2) * tiles + m / 16) * TB;
         const int x = (m + t) % 16, yy = 32 * (i % 2);
-        gx_rd_t r;
-        __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d32." GX_RDM " flat[%1,0x3F,0x3F,0x3F,%2,%3]\n" : "=rw"(r)
+        ushort8 r;
+        __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d32.2x32tn flat[%1,0x3F,0x3F,0x3F,%2,%3]\n" : "=rw"(r)
             : "rw"((ulong)op), "rw"(x), "rw"(yy));
         a[i] = r;
       }
@@ -722,7 +710,7 @@ __kernel void gx_norm_rot(__global const ushort* o, __global const float* z, __g
     _Pragma("unroll") for (int h = 0; h < 8; ++h) {
       float8 y;
       _Pragma("unroll") for (int c = 0; c < 8; ++c)
-        ((float*)&y)[c] = convert_float(as_half(((const ushort*)&a[2 * h + c / 4])[4 * (t % GX_RD) + c % 4]));
+        ((float*)&y)[c] = convert_float(as_half(((const ushort*)&a[2 * h + c / 4])[4 * (t % 2) + c % 4]));
       const float8 zv = as_float8(intel_sub_group_block_read8(
           (__global const uint*)z + ((size_t)(m + t) * NV + bk * 8 + h) * 128));
       y = gx_gate_row(y, wv, zv, eps);

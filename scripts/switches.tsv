@@ -110,7 +110,6 @@ ARC_GDN_SLOTS	DeltaNet	yes	kind	several chats' DeltaNet conv and recurrence in o
 ARC_GDN_SPEC_FUSE	DeltaNet	yes	kind	the default on Alchemist and the 140T since 2026-12-20 (bit for bit: A770s +15-31 % generation with MTP, #223; a 140T +6.3 %, #127); other kinds to measure before default
 ARC_GDN_XEMU	tests	no	kind,test	stays hidden: test / log / profile
 ARC_GDN_XM	DeltaNet	yes	kind	opt-in (KL-checked): the DeltaNet of a prompt chunk in blocks of 16 tokens and 16-bit floats on 16-lane XMX; a B580 to measure, then the B-series and the Arc 140V / 130V
-ARC_GDN_XM_ROT	DeltaNet	yes	kind	opt-in, bit for bit, not timed yet: with ARC_GDN_XM the DeltaNet's norm and the rotation of its rows in one launch; a B580 decides between its two forms, the other goes
 ARC_GDN_XM_ST	DeltaNet	yes	kind	opt-in (KL-checked), not timed yet: with ARC_GDN_XM the state's decay kept apart from its 16-bit floats; a B580 decides, the other form goes
 ARC_GEMM_2D	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_2D_PF	the prompt GEMMs	yes	sweep,kind	catalog + tuner
