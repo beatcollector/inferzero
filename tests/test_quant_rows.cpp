@@ -220,8 +220,17 @@ static int requant_test() {
         for (const uint32_t to : {GGML_Q8_0, GGML_Q4_0, GGML_Q5_0}) {
           const std::vector<uint8_t> want = old_quantize(to, all.data(), N, K);
           const std::vector<uint8_t> got = requant_rows(to, t, src.data(), rb, N, K);
-          if (got != want) {
-            std::printf("FAIL requant_rows %s to %s, %d x %d: other bytes\n", ggml_type_name(t), ggml_type_name(to), N, K);
+          // (and into memory that holds other bytes: every byte of the rows is written, none beside them)
+          bool all_written = true;
+          for (const uint8_t fill : {0x00, 0xA5}) {
+            std::vector<uint8_t> m(want.size() + 128, fill);
+            requant_rows_to(m.data() + 64, to, t, src.data(), rb, N, K);
+            all_written = all_written && !memcmp(m.data() + 64, want.data(), want.size());
+            for (int i = 0; i < 64; ++i) all_written = all_written && m[i] == fill && m[m.size() - 1 - i] == fill;
+          }
+          if (got != want || !all_written) {
+            std::printf("FAIL requant_rows %s to %s, %d x %d: other bytes\n", ggml_type_name(t), ggml_type_name(to),
+                        N, K);
             return 1;
           }
           ++cases;
