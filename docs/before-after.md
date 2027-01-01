@@ -80,15 +80,24 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2027-01-01, the RAM tier no longer grows until the system swaps** (`xram::grow`, `short_floor`, `give_back`,
-  `zero/xram_plan.h`; `tier_give_back`, `zero/engine_stream.h`; `ARC_XTIER_GIVE=0` turns the giving back off). Before, an
-  automatic tier short of the experts the GPU's cache does not hold grew until 4 GiB of RAM were free.
-  - Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM, Fast, 1,024 tokens: the old automatic
-    size, 38.6 GiB, ended at a limit of 482 s with 62 GB swapped in and 65 out; 24 GiB set by hand: 16.6 and 18.2 s, no
-    swap, at least 17.9 GB of RAM available.
-  - Now: such a tier leaves a quarter of the free RAM, and up to 8 GiB more for an n-gram table read from the file: it
-    stays at the 27.0 GiB it starts from there. Not timed yet.
-  - The same as before: a tier that can hold all of them (#133), sizes set by hand, splits, integrated GPUs, Windows.
+- **2027-01-01, the RAM tier leaves room for the n-gram table, and gives RAM back when the system swaps**
+  (`table_room`, `give_back`, `zero/xram_plan.h`; `tier_give_back`, `zero/engine_stream.h`; `ARC_XTIER_GIVE=0` turns the
+  giving back off). Before, an automatic tier short of the experts the GPU's cache does not hold grew until 4 GiB of
+  RAM were free. Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM, Fast, 1,024 tokens, one
+  run a size (24 GiB ran twice before: 56.4 and 61.6 tok/s):
+
+  | RAM tier | prompt | least RAM free | swapped in |
+  |---|---|---|---|
+  | 20 GiB | 59.2 tok/s | 22.0 GB | 0 |
+  | 24 GiB | 61.8 | 18.2 | 0 |
+  | 28 GiB | 64.5 | 14.5 | 0.1 GB |
+  | 32 GiB | 66.9 | 10.4 | 0.1 |
+  | 36 GiB | 68.9 | 6.6 | 0.5 |
+  | 38.6 GiB, the automatic size before | not done after 482 s | 4.2 | 62 |
+
+  - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
+  - Now the growth leaves up to 6 GiB more for a table read from the file: about 32.6 GiB there. Not timed yet.
+  - The same as before: models without such a table, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
   `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,

@@ -167,13 +167,14 @@ int main() {
   // a B580 with 45 GB of RAM, Flash Next UD-IQ4_XS (2027-01-01): 62.1 GiB of experts, 58.1 of them outside the cache's
   // 1,603 slots, an n-gram table of 26.8 GiB; 42.6 GiB free, 27.0 taken at first. 38.6 swapped 62 GB, 24 none
   {
-    const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6), table = gib(26.8);
-    CHECK(grow(gib(27), need, avail, gib(4), 0, table) == gib(27));          // (stays where it began)
-    CHECK(avail - grow(gib(20), need, avail, gib(4), 0, table) >= gib(18));  // (a smaller start: 18 GiB left)
-    const uint64_t no_table = grow(gib(27), need, avail, gib(4), 0);
-    CHECK(no_table > gib(31) && no_table < gib(32.5));                       // (a quarter of the free RAM left)
-    CHECK(grow(gib(27), need, avail, gib(4), gib(36), table) == gib(36));    // (Windows' room caps it: as before)
-    CHECK(grow(gib(40), need, gib(70), gib(4), 0, table) == need);           // (it holds them all: as before)
+    const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6);
+    const uint64_t floor = gib(4) + table_room(gib(26.8));
+    const uint64_t to = grow(gib(27), need, avail, floor, 0);
+    CHECK(to > gib(32) && to < gib(33));                                 // (32 and 36 ran, 38.6 did not)
+    CHECK(grow(gib(27), need, avail, gib(4), 0) == gib(38.6));           // (before, and without a table)
+    CHECK(grow(gib(27), need, gib(30), floor, 0) == gib(27));            // (never below where it began)
+    CHECK(grow(gib(40), need, gib(80), floor, 0) == need);               // (it holds them all)
+    CHECK(table_room(0) == 0 && table_room(gib(2)) == gib(2) && table_room(gib(11.5)) == gib(6));
   }
   // giving room back: nothing for a quiet system, one way only, or a slow trickle; whole GiB, at most 4 for swapping
   {

@@ -2,13 +2,12 @@
 
 ## Unreleased
 
-- **Large MoE models no longer fill the RAM until the PC swaps** (Linux, one graphics card). The part of the RAM that
+- **Flash Next no longer fills the RAM until the PC swaps** (Linux, one graphics card). The part of the RAM that
   keeps experts grew until only 4 GiB were free, even when it still could not hold them all. Flash Next (UD-IQ4_XS, 62
   GiB of experts) on a B580 in a PC with 48 GB then moved 62 GB through the swap file, and a prompt of 1,024 tokens was
-  not done after 8 minutes; with 24 GiB of experts in RAM it takes 17 seconds. The automatic size now leaves more free
-  where it cannot hold every expert, and gives RAM back between two steps when the system starts to swap. Until you
-  update, `--expert-ram-gb 24` does the same on such a PC. Sizes set by hand, models that fit, and Windows are as before.
-
+  not done after 8 minutes; with 32 GiB of experts in RAM it takes 15 seconds. The automatic size now leaves more free
+  for such models' n-gram table, and gives RAM back between two steps when the system starts to swap. Until you
+  update, `--expert-ram-gb 32` does the same on such a PC. Sizes set by hand, models without such a table, and Windows are as before.
 - **Files with 16-bit weights load faster and with less RAM** (reported by manoreken2, #131). The engine turns such
   matrices into 8 bits while loading, and the output head was first written out whole as floats: 2.65 GB for
   DeepSeek-V4.1's. It now goes 1,024 rows at a time, and every such matrix is written straight where it stays. On an
