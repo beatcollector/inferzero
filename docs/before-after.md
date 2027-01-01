@@ -80,6 +80,40 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, the sparse attention scores only the blocks its rows see** (`qsa_score`'s rows, `zero/engine_qwen.h`).
+  Qwen4 and Flash Next, prompt chunks. Before, a group of 256 rows was scored against every block of the chunk; the
+  selection reads only a row's own blocks, and none where the row sees no more than it may select. Of a first chunk of
+  4,096 tokens, 2,048 selected, 39 % of the scores are left. The saving is largest for short prompts: in later chunks
+  most blocks are older than every row and are still scored.
+  - Bit for bit, both cards: Qwen4 UD-IQ4_XS, Fast and Balanced, prompts of 4,096, 6,000 and 16,000 tokens; passes of 8
+    rows after 2,100 tokens; a small Flash Next test file at 16,000 tokens.
+  - Qwen4 UD-IQ4_XS, Fast, the first 16 of 40 layers, before -> after; the prompts before after after before:
+
+    | GPU, prompt | `qsa_score`, ms | All kernels, ms | Prompt, tok/s |
+    |---|---|---|---|
+    | B580, 4K | 5.47 -> 2.07 | 368.2 -> 365.6 | 9,869.6 / 9,903.6 / 9,944.8 / 9,693.3 |
+    | the same, 16K | 38.93 -> 31.74 | 1,516.5 -> 1,509.6 | 9,639.3 / 9,708.3 / 9,705.3 / 9,651.3 |
+    | A770, 4K | 6.92 -> 3.31 | 489.7 -> 482.8 | 7,439.4 / 7,362.0 / 7,400.5 / 7,311.9 |
+    | the same, 16K | 50.51 -> 42.54 | 1,968.5 -> 1,960.2 | 7,488.7 / 7,497.7 / 7,470.3 / 7,478.6 |
+
+    The B580's 16K prompt gains 0.6 %. Its 4K runs before are 1.8 % apart, so they show nothing; the A770 is level.
+    The other kinds run the same code and are not timed.
+
+- **2027-01-01, the n-gram block's gate: a work-group a stream for 8 rows or fewer** (`ple_gate`). Qwen4 and Flash Next.
+  Before, one work-group took the block's streams one after another, on 16 threads of the GPU.
+  - Bit for bit, both cards: Qwen4 UD-IQ4_XS, Fast and Balanced, a prompt of 4,096 tokens and passes of 1 and 8 rows; a
+    small Flash Next test file, passes of 1 and 8 rows and 16,000 tokens.
+  - Generation, Qwen4 UD-IQ4_XS, Fast, the first 16 of 40 layers, no expert misses, before after after before twice. The
+    block runs once a token, so its share of the whole model is smaller. The runs also held the shorter read-ahead of
+    docs/tuning.md section 9, which Qwen4 does not use:
+
+    | GPU | `ple`, ms of 64 tokens | All kernels, ms | Before, tok/s | After, tok/s |
+    |---|---|---|---|---|
+    | B580 | 2.37 -> 0.97 | 289.6 -> 288.1 | 207.26 / 207.34 / 207.30 / 207.37 | 208.37 / 208.36 / 208.34 / 208.39 |
+    | A770 | 4.32 -> 2.41 | 374.8 -> 373.0 | 162.72 / 162.57 / 162.80 / 162.95 | 163.62 / 163.57 / 162.26 / 163.73 |
+
+    +0.5 % on the B580; on the A770 +0.3 % in the mean, with one run below those before. The other kinds are not timed.
+
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
   chat slot, past the 2,048 trained keys. Flash Next keeps the earlier form (`dec_rk_fn` 0) until its own KL is run.
