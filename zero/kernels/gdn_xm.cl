@@ -521,6 +521,12 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
 #else  // (SiLU)
 #define GX_GATED(x, z) ((x) * (z) / (1.0f + native_exp(-(z))))
 #endif
+// a token's 128 values of a head: v to unit root mean square, times the norm's weights, times the gate of z
+inline float8 gx_gate_row(float8 v, float8 wv, float8 zv, float eps) {
+  const float ss = sub_group_reduce_add(dot(v.lo, v.lo) + dot(v.hi, v.hi)) * (1.0f / 128.0f);
+  const float r = rsqrt(ss / 128.0f + eps) * rsqrt(128.0f);
+  return GX_GATED(v * r * wv, zv);
+}
 #ifdef GX_INT8
 // A token's 128 values of head h as ops.cl quant_store16 leaves them with a scale per 32 values: the int8 row, and for
 // lane t of sc / sum the scales and the sums of 16 values of token t of the tile. The rest the int8 values miss goes
@@ -605,19 +611,17 @@ __kernel void gx_norm(__global const ushort* o, __global const float* z, __globa
           ((float*)&v)[2 * i] = convert_float(as_half(((const ushort*)&a[i])[2 * t])), ((float*)&v)[2 * i + 1] =
               convert_float(as_half(((const ushort*)&a[i])[2 * t + 1]));
         }
-        const float ss = sub_group_reduce_add(dot(v.lo, v.lo) + dot(v.hi, v.hi)) * (1.0f / 128.0f);
-        const float r = rsqrt(ss / 128.0f + eps) * rsqrt(128.0f);
         const float8 zv = as_float8(intel_sub_group_block_read8((__global const uint*)z + (size_t)tt * NV * 128 + h
             * 128));
 #ifdef GX_INT8
-        float8 y = GX_GATED(v * r * wv, zv);
+        float8 y = gx_gate_row(v, wv, zv, eps);
         gx_quant(&y, aq + (size_t)tt * NV * 128 + h * 128, tt & 15, &sc, &sum);
 #ifdef Q2_AQ
         gx_quant(&y, aq + Q2_AQ + (size_t)tt * NV * 128 + h * 128, tt & 15, &sc2, &sum2);
 #endif
 #else
         intel_sub_group_block_write8((__global uint*)out + (size_t)tt * NV * 128 + h * 128,
-                                     as_uint8(GX_GATED(v * r * wv, zv)));
+                                     as_uint8(gx_gate_row(v, wv, zv, eps)));
 #endif
       }
     }
@@ -630,4 +634,96 @@ __kernel void gx_norm(__global const ushort* o, __global const float* z, __globa
 #endif
 #endif
 }
+
+#ifdef GX_ROT
+// gx_norm and the rotation of its rows (h8.cl h8r_act -DH8F; kernels/rot.cl in front) in one launch: the int8 rows
+// h8_aq_ [M][NV 128] and a scale a token, the same bits as the two. A rotation block of 1,024 values is 8 heads of a
+// token: a sub-group holds it, lane l the values 16 j + l (h8r_act: 4 values of each 64), so a head's sum needs no
+// other sub-group, the rows leave as they lie and only the blocks' largest values meet in local memory. Each value
+// goes through the ten stages in h8r_act's order (bits 0, 1, 6 .. 9, 2 .. 5 of its place): the same sums.
+// grid (16 * NV / 8, M / 4), local (16 * NV / 8, 1): 4 tokens, a sub-group a block
+#ifndef GX_RD
+#define GX_RD 2  // (the tokens of o a read takes: 1, 2 or 4)
+#endif
+#if GX_RD == 4
+#define GX_RDM "4x32tn"
+typedef ushort16 gx_rd_t;
+#elif GX_RD == 2
+#define GX_RDM "2x32tn"
+typedef ushort8 gx_rd_t;
+#else
+#define GX_RDM "1x32tn"
+typedef ushort4 gx_rd_t;
+#endif
+#if HB != 1024 || NV % 8
+#error "gx_norm_rot: rotation blocks of 1,024 values, 8 heads each"
+#endif
+inline void gx_rot_lanes(float* v, uint h) {
+  const uint l = get_sub_group_local_id();
+  _Pragma("unroll") for (int j = 0; j < 64; ++j) {
+    const float o = intel_sub_group_shuffle_xor(v[j], h);
+    v[j] = (l & h) ? (o - v[j]) : (v[j] + o);
+  }
+}
+inline void gx_rot_regs(float* v, int h) {
+  _Pragma("unroll") for (int j = 0; j < 64; ++j) if ((j & h) == 0) {
+    const float a = v[j], c = v[j + h];
+    v[j] = a + c, v[j + h] = a - c;
+  }
+}
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void gx_norm_rot(__global const ushort* o, __global const float* z, __global const float* w,
+    __global uchar* aqh, __global float* asch, int T, int tiles, float eps) {
+  __local float red[4 * (NV / 8)];
+  const int m = get_group_id(1) * 4, bk = get_sub_group_id(), lane = get_sub_group_local_id();
+  const float8 wv = as_float8(intel_sub_group_block_read8((__global const uint*)w));
+  gx_rd_t a[16];  // (head i / 2, its values 64 (i % 2) + 16 c + lane of the read's token u: component 4 u + c)
+  _Pragma("unroll") for (int t = 0; t < 4; ++t) {
+    if (t % GX_RD == 0 && m + t < T) {
+      _Pragma("unroll") for (int i = 0; i < 16; ++i) {
+        __global const ushort* op = o + ((size_t)(bk * 8 + i / 2) * tiles + m / 16) * TB;
+        const int x = (m + t) % 16, yy = 32 * (i % 2);
+        gx_rd_t r;
+        __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d32." GX_RDM " flat[%1,0x3F,0x3F,0x3F,%2,%3]\n" : "=rw"(r)
+            : "rw"((ulong)op), "rw"(x), "rw"(yy));
+        a[i] = r;
+      }
+    }
+    __global uchar* row = aqh + ((size_t)(m + t) * NV + bk * 8) * 128;
+    if (m + t >= T) {  // (past the chunk's end: zeros, whatever o and z hold there)
+      _Pragma("unroll") for (int i = 0; i < 4; ++i) intel_sub_group_block_write_uc16(row + 256 * i, (uchar16)0);
+      if (bk == 0 && lane == 0) asch[m + t] = 0.0f;
+      continue;
+    }
+    float v[64];
+    _Pragma("unroll") for (int h = 0; h < 8; ++h) {
+      float8 y;
+      _Pragma("unroll") for (int c = 0; c < 8; ++c)
+        ((float*)&y)[c] = convert_float(as_half(((const ushort*)&a[2 * h + c / 4])[4 * (t % GX_RD) + c % 4]));
+      const float8 zv = as_float8(intel_sub_group_block_read8(
+          (__global const uint*)z + ((size_t)(m + t) * NV + bk * 8 + h) * 128));
+      y = gx_gate_row(y, wv, zv, eps);
+      _Pragma("unroll") for (int c = 0; c < 8; ++c) v[8 * h + c] = rot_sign(((const float*)&y)[c],
+          128 * h + 16 * c + lane);
+    }
+    gx_rot_lanes(v, 1), gx_rot_lanes(v, 2);
+    gx_rot_regs(v, 4), gx_rot_regs(v, 8), gx_rot_regs(v, 16), gx_rot_regs(v, 32);
+    gx_rot_lanes(v, 4), gx_rot_lanes(v, 8);
+    gx_rot_regs(v, 1), gx_rot_regs(v, 2);
+    float amax = sub_group_reduce_max(rot_amax(v));
+    if (lane == 0) red[t * (NV / 8) + bk] = amax;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    amax = 0.0f;
+    _Pragma("unroll") for (int i = 0; i < NV / 8; ++i) amax = fmax(amax, red[t * (NV / 8) + i]);
+    if (bk == 0 && lane == 0) asch[m + t] = rot_scale(amax);
+    const float iv = amax > 0.0f ? 127.0f / amax : 0.0f;
+    _Pragma("unroll") for (int i = 0; i < 4; ++i) {
+      uchar16 k;
+      _Pragma("unroll") for (int c = 0; c < 16; ++c)
+        ((uchar*)&k)[c] = (uchar)clamp((int)rint(v[16 * i + c] * iv), -127, 127);
+      intel_sub_group_block_write_uc16(row + 256 * i, k);
+    }
+  }
+}
+#endif
 #endif

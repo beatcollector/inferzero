@@ -56,6 +56,43 @@
     else zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", why.c_str());
     return gx_ok_[key] = why.empty();
   }
+  // ARC_GDN_XM_ROT=1 / 2: the norm and the rotation of its rows for ssm_out in one launch (gx_norm_rot), bit for bit
+  // the two: 1 reads two tokens of o at a time with 256 registers, 2 one with 128. Where h8_act would rotate the norm's
+  // floats in one plane and the rows' plain order, in blocks of 1,024
+  std::string gx_rot_defs(int form) const {
+    static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
+    return std::string(form == 1 ? "-cl-intel-256-GRF-per-thread " : "") + gx_norm_defs(false) +
+           " -DGX_ROT -DHB=1024 -DGX_RD=" + (form == 1 ? "2" : "1") + (d ? " -DH8_D" : "");
+  }
+  // (the kernel for this chunk, or null: the two launches)
+  cl_kernel gx_rot_kernel(const Layer& L, int Mp) {
+    const char* e = getenv("ARC_GDN_XM_ROT");  // (read at each layer, as gx_mode)
+    const int form = e && *e ? atoi(e) : 0, K = hp.ssm_nv * 128;
+    if ((form != 1 && form != 2) || !gx_floats(L, Mp) || h8_q2() || L.ssm_out.K != K || h8_block(K) != 1024 ||
+        Mp % 4)
+      return nullptr;
+    {
+      XwRole xr(this, L.ssm_out.role);  // (the input in the order of the product that reads it)
+      if (xw_pack_a(Mp, K) || !xw_wgla_defs(Mp, K).empty()) return nullptr;
+    }
+    const std::string defs = gx_rot_defs(form);
+    auto it = gx_ok_.find(defs);
+    if (it == gx_ok_.end()) {
+      std::string why;
+      try {
+        cl_kernel k = kernel("gdnxm", defs, "gx_norm_rot");
+        if (kernel_spill(k)) why = "the kernel spills";
+        else if (!kernel_group_fits(k, K / 1024 * 16)) why = "the driver refuses its work-group";
+      } catch (const std::exception& ex) {
+        why = ex.what();
+      }
+      if (why.empty())
+        zlog::eprintf("inferzero: ARC_GDN_XM_ROT=%d: the DeltaNet's norm rotates its rows itself\n", form);
+      else zlog::eprintf("inferzero: ARC_GDN_XM_ROT=%d: the norm and the rotation stay apart: %s\n", form, why.c_str());
+      it = gx_ok_.emplace(defs, why.empty()).first;
+    }
+    return it->second ? kernel("gdnxm", defs, "gx_norm_rot") : nullptr;
+  }
   // why this model, GPU or setup keeps today's kernels for every chunk (null: it takes the blocks)
   const char* gx_refused() const {
     return !cl_.xmx || cl_.sg8                       ? "for 16-lane XMX"
@@ -120,6 +157,20 @@
     }
     if (kv_only_) return;  // (a prompt chunk's last layer: its states are written)
     const bool rows = !gx_floats(L, Mp);
+    const auto out = [&] {
+      if (hp.streams()) tp_out_hc("gemm_ssm_out", L.ssm_out, Mp, a_out);
+      else tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
+    };
+    if (cl_kernel k = gx_rot_kernel(L, Mp)) {
+      H8Share sh(this);  // (the rotated rows are this product's alone)
+      set_args(k, 0, o_, z, L.ssm_norm, h8_aq_, h8_asc_, T, tiles, eps);
+      size_t gws[2] = {(size_t)nv * 2, (size_t)Mp / 4}, lws[2] = {(size_t)nv * 2, 1};
+      launch_bytes((uint64_t)T * nv * 128 * 7);
+      run("gated_norm_rot", k, 2, gws, lws);
+      h8_pre_live_ = true, h8_pre_M_ = Mp, h8_pre_K_ = nv * 128;
+      out();
+      return;
+    }
     {
       cl_kernel k = kernel("gdnxm", gx_norm_defs(rows), "gx_norm");
       if (rows) {
@@ -134,6 +185,5 @@
     }
     std::optional<H8Src> src;
     if (!rows) src.emplace(this, conv_out_);
-    if (hp.streams()) tp_out_hc("gemm_ssm_out", L.ssm_out, Mp, a_out);
-    else tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
+    out();
   }

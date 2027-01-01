@@ -724,8 +724,9 @@
                              : which == "f32x" ? f32x_src_
                              : ops_.for_kernel(name);
     // (the H8 rotation, kernels/rot.cl, in front of the kernels that use it: h8.cl's, decode.cl's h8r_decode and
-    //  ops.cl's rmsnorm_h8r)
-    const bool rot = which == "h8" || defs.find("-DH8RDEC") != std::string::npos || defs.find("-DH8NORM") != std::string::npos;
+    //  ops.cl's rmsnorm_h8r, gdn_xm.cl's gx_norm_rot)
+    const bool rot = which == "h8" || defs.find("-DH8RDEC") != std::string::npos ||
+                     defs.find("-DH8NORM") != std::string::npos || defs.find("-DGX_ROT") != std::string::npos;
     if (rot && rot_src_.empty()) {
       rot_src_ = read_file(opt.kernel_dir + "/rot.cl");
       if (rot_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/rot.cl");

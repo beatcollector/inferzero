@@ -205,6 +205,8 @@ foreach ($k in @("MOE_GU2", "MOE_GU_MC")) { $overrides[$k] = $item7 }  # (fix/mo
 # (fix/moe-gateup-q-spill-r: ARC_MOE_GRF=256 reaches the down projection's prompt tiles too, not gate / up alone)
 $overrides["GDN_XM"] = "opt-in (KL-checked): the DeltaNet of a prompt chunk in blocks of 16 tokens and 16-bit floats " +
   "on 16-lane XMX; a B580 to measure, then the B-series and the Arc 140V / 130V"
+$overrides["GDN_XM_ROT"] = "opt-in, bit for bit, not timed yet: with ARC_GDN_XM the DeltaNet's norm and the " +
+  "rotation of its rows in one launch; a B580 decides between its two forms, the other goes"
 $overrides["MOE_GRF"] = "catalog + tuner (since 2026-12-01 also the down projection's prompt tiles, TM 8 / 16)"
 foreach ($k in @("INK_DOWN_TILE")) { $overrides[$k] = $item7 }  # (fix/igpu-moe-down-tile-r)
 $overrides["XRAM_PLAIN"] = "opt-in until manoreken2 measures it on four B60s (#131, 2026-12-25)"
