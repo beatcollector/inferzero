@@ -1417,6 +1417,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
       if (by_layer) keep_block();
+      tier_give_back();  // (the RAM tier smaller if the system swaps: nothing of this pass runs yet)
       att_guard(T);  // (a snapshot's rings' window copied before this chunk overwrites it: engine_rings.h)
       if (pp_emb()) embed(tokens + c0, T, Mp);
       else {
@@ -1474,6 +1475,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       throw std::runtime_error("forward_layer_major: " + std::to_string(n) + " tokens, the segment's buffer holds " +
                                std::to_string(x_views_.empty() ? 0 : lm_seg_));
     deferred_ = false;
+    tier_give_back();
     att_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
     // (the experts' deep prefetch, see stream_layer, and their order in the cache, xcache.h SegmentOrder)

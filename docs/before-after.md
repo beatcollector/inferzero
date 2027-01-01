@@ -80,6 +80,41 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, the RAM tier leaves more RAM free above what the GPU driver keeps, and gives some back when the system
+  swaps** (`grow`, `give_back`, `zero/xram_plan.h`; `plat::gpu_host_limit`; `tier_give_back`, `zero/engine_stream.h`;
+  `ARC_XTIER_GIVE=0` turns the giving back off). Before, an automatic tier short of the experts the GPU's cache does not
+  hold grew until 4 GiB of RAM were free. Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM,
+  Fast, 1,024 tokens, one run a size (24 GiB ran twice before: 56.4 and 61.6 tok/s):
+
+  | RAM tier | prompt | least RAM free | swapped in |
+  |---|---|---|---|
+  | 20 GiB | 59.2 tok/s | 22.0 GB | 0 |
+  | 24 GiB | 61.8 | 18.2 | 0 |
+  | 28 GiB | 64.5 | 14.5 | 0.1 GB |
+  | 32 GiB | 66.9 | 10.4 | 0.1 |
+  | 36 GiB | 68.9 | 6.6 | 0.5 |
+  | 38.6 GiB, the automatic size before | not done after 482 s | 4.2 | 62 |
+
+  - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
+  - Now the part of a tier above what Linux' GPU drivers keep of host memory (`pages_limit` of the ttm module, half the
+    RAM, 22.6 GiB there) leaves 10 GiB free instead of 4: 32.7 GiB there. The automatic size again, the same model and
+    prompt (`tgr.0`; `fnw.0` before; MemFree and Shmem are the least and the most of samples 3 s apart):
+
+    | run | tier | time | swapped in | least MemFree | most Shmem |
+    |---|---|---|---|---|---|
+    | before, 8 tokens | 38.6 GiB | not done after 482 s | 62 GB | | |
+    | a1, 8 tokens | 32.7 GiB | 64 s | 0 | 3.1 GB | 0.5 GB |
+    | a2, 8 tokens | 32.8 GiB | 54 s | 0 | 3.1 GB | 0.1 GB |
+    | ca, 8 tokens, the file cache filled first | 32.8 GiB | 54 s | 0 | 2.1 GB | 0.1 GB |
+    | g0, 96 tokens | 32.7 GiB, 3 given back | 75 s | 2.4 GB | 0.6 GB | 13.1 GB |
+    | h0, h1, h2, 96 tokens, without the CPU's experts (`tg2.1`) | 32.7 to 32.8 GiB | 61, 66, 61 s | 0 | 0.5, 5.4, 4.7 GB | 0.5, 3.7, 0.1 GB |
+  - The prompt ran at 67.0 / 68.1 / 67.8 tok/s in a1 / a2 / ca.
+  - Six of these seven runs at the new size did not swap. In g0, 13.1 GB went to shared memory at the end of the tier's
+    fill and were back within 12 s. What sets that off is open. All seven stood above `pages_limit`, so that is only the
+    size from which more stays free. MemFree was as low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file
+    cache filled first, and Shmem stayed at 0.1 GB.
+  - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
+
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
   `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,
   a float output head, or one that `ARC_HEAD_Q` requantizes, was decoded whole to f32 first, and each requantized piece

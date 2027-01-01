@@ -568,6 +568,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_XSTAGE_VRAM",
     "ARC_XTIER_COMP",
     "ARC_XTIER_FILL",
+    "ARC_XTIER_GIVE",
     "ARC_XTIER_KEEP",
     "ARC_XTIER_SCAN",
     "ARC_XTMP_DAYS",
