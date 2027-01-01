@@ -307,14 +307,25 @@
   // there `make` does not run and data() is null, which upload_padded, make_weight and buf do not read.
   struct HostRows {
     std::vector<uint8_t> v;
+    std::unique_ptr<uint8_t[]> raw;  // (host_fill's, instead of v)
     size_t n = 0;
-    const uint8_t* data() const { return v.empty() ? nullptr : v.data(); }
+    const uint8_t* data() const { return raw ? raw.get() : v.empty() ? nullptr : v.data(); }
     size_t size() const { return n; }
   };
   template <class F> HostRows host_rows(size_t bytes, F make) const {
     HostRows h;
     if (!opt.dry) h.v = make();
     h.n = opt.dry ? bytes : h.v.size();
+    return h;
+  }
+  // (rows that `fill` writes in full, every one of the `bytes`: memory that is not set to zeros first, which took a pass
+  //  over every matrix; reported by manoreken2, 2027-01-01. Rows with padding stay with host_rows and its zeros)
+  template <class F> HostRows host_fill(size_t bytes, F fill) const {
+    HostRows h;
+    h.n = bytes;
+    if (opt.dry || !bytes) return h;
+    h.raw.reset(new uint8_t[bytes]);
+    fill(h.raw.get());
     return h;
   }
   // (opt.no_weights' matrices left out only while the model's own load_weights runs: gemm_check's matrices of its own
@@ -681,8 +692,8 @@
     if (float_type(t.type)) {
       note_requant(t.type);
       // (in row blocks: the same bytes as the whole matrix at once, without N x K floats in RAM)
-      const HostRows q8 = host_rows(matrix_bytes(GGML_Q8_0, N, K), [&] {
-        return requant_rows_q8_0(t.type, t.data, t.nbytes / (size_t)N, N, K);
+      const HostRows q8 = host_fill(matrix_bytes(GGML_Q8_0, N, K), [&](uint8_t* o) {
+        requant_rows_to(o, GGML_Q8_0, t.type, t.data, t.nbytes / (size_t)N, N, K);
       });
       return make_weight(GGML_Q8_0, q8.data(), q8.size(), N, K, weight_role(name));
     }
@@ -702,8 +713,8 @@
     mat(t);
     note_requant(t.type);
     const int N = (int)t.dims[1], K = (int)t.dims[0];
-    keep = host_rows(matrix_bytes(GGML_Q8_0, N, K), [&] {
-      return requant_rows_q8_0(t.type, t.data, t.nbytes / (size_t)N, N, K);
+    keep = host_fill(matrix_bytes(GGML_Q8_0, N, K), [&](uint8_t* o) {
+      requant_rows_to(o, GGML_Q8_0, t.type, t.data, t.nbytes / (size_t)N, N, K);
     });
     out = t;
     out.type = GGML_Q8_0;
@@ -733,13 +744,10 @@
       size_t qkv_n = 0;
       for (const GgufTensor* t : qkv_parts) qkv_n += t->nbytes;
       const size_t cat_n = qkv_n + tz.nbytes + (qz_ab && ab ? ab->size() : 0);
-      const HostRows cat = host_rows(cat_n, [&] {
-        std::vector<uint8_t> c(cat_n);
-        size_t off = 0;
-        for (const GgufTensor* t : qkv_parts) memcpy(c.data() + off, t->data, t->nbytes), off += t->nbytes;
-        memcpy(c.data() + off, tz.data, tz.nbytes), off += tz.nbytes;
-        if (qz_ab && ab) memcpy(c.data() + off, ab->data(), ab->size());
-        return c;
+      const HostRows cat = host_fill(cat_n, [&](uint8_t* o) {
+        for (const GgufTensor* t : qkv_parts) memcpy(o, t->data, t->nbytes), o += t->nbytes;
+        memcpy(o, tz.data, tz.nbytes), o += tz.nbytes;
+        if (qz_ab && ab) memcpy(o, ab->data(), ab->size());
       });
       L.qz_ab = qz_ab;
       L.qz.type = type, L.qz.N = C + Di + (qz_ab ? nab : 0), L.qz.K = E, L.qz.role = kRoles - 1;
@@ -873,19 +881,17 @@
       cat_n += flt ? matrix_bytes(GGML_Q8_0, (int)t.dims[1], K) : (size_t)t.nbytes;
       N += (int)t.dims[1];
     }
-    const HostRows cat = host_rows(cat_n, [&] {
-      std::vector<uint8_t> c;
-      c.reserve(cat_n);
+    const HostRows cat = host_fill(cat_n, [&](uint8_t* o) {
       for (const std::string& n : names) {
         const GgufTensor& t = T(n);
         if (flt) {
-          const auto q = requant_rows_q8_0(t.type, t.data, t.nbytes / (size_t)t.dims[1], (int)t.dims[1], K);
-          c.insert(c.end(), q.begin(), q.end());
+          requant_rows_to(o, GGML_Q8_0, t.type, t.data, t.nbytes / (size_t)t.dims[1], (int)t.dims[1], K);
+          o += matrix_bytes(GGML_Q8_0, (int)t.dims[1], K);
         } else {
-          c.insert(c.end(), t.data, t.data + t.nbytes);
+          memcpy(o, t.data, t.nbytes);
+          o += t.nbytes;
         }
       }
-      return c;
     });
     up_name_.clear();
     for (const std::string& n : names) up_name_ += (up_name_.empty() ? "" : " + ") + n;
@@ -1354,8 +1360,7 @@
       w.host = up_host_;
       return w;
     }
-    const HostRows q8 = host_rows(matrix_bytes(GGML_Q8_0, w.N, w.K), [&] {
-      std::vector<uint8_t> rows;
+    const HostRows q8 = host_fill(matrix_bytes(GGML_Q8_0, w.N, w.K), [&](uint8_t* o) {
       const size_t rb = t.nbytes / w.N;
       std::vector<float> v;
       for (int r0 = 0; r0 < w.N; r0 += 8192) {  // in row chunks (a drafter's own head can be large)
@@ -1363,10 +1368,8 @@
         v.resize((size_t)n * w.K);
 #pragma omp parallel for
         for (int r = 0; r < n; ++r) dequant_row(t.type, t.data + (size_t)(r0 + r) * rb, w.K, &v[(size_t)r * w.K]);
-        auto q = quantize_rows_q8_0(v.data(), n, w.K);
-        rows.insert(rows.end(), q.begin(), q.end());
+        quantize_rows_q8_0_to(o + matrix_bytes(GGML_Q8_0, r0, w.K), v.data(), n, w.K);
       }
-      return rows;
     });
     w.type = GGML_Q8_0;
     w.raw = upload_padded(GGML_Q8_0, q8.data(), q8.size());
@@ -1413,8 +1416,8 @@
     // (a requantized head, 1,024 rows at a time: the whole head as floats first was 2.65 GB of RAM for 129,280 x
     //  5,120, reported by manoreken2, 2027-01-01; the same bytes, tests/test_quant_rows.cpp)
     auto head_as = [&](uint32_t to) {
-      return host_rows(matrix_bytes(to, lm_head_.N, lm_head_.K), [&] {
-        return requant_rows(to, lt.type, lt.data, matrix_bytes(lt.type, 1, lm_head_.K), lm_head_.N, lm_head_.K);
+      return host_fill(matrix_bytes(to, lm_head_.N, lm_head_.K), [&](uint8_t* o) {
+        requant_rows_to(o, to, lt.type, lt.data, matrix_bytes(lt.type, 1, lm_head_.K), lm_head_.N, lm_head_.K);
       });
     };
     // (ARC_HEAD_Q=q4_0 / q5_0, 2026-11-24, Inkling 2's I2 step 5, opt-in with its own KL run: the head requantized
