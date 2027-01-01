@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2027-01-02: released as 2027.01.02.01
+
 - **MoE models: a memory shortage can no longer mix up experts where kernels are recorded in lists.** With every expert
   on the card, the kernels of several layers go to the GPU in one list. If the card ran out of memory just as such a
   list was handed over (another program had taken some), the engine gave a part of its expert cache back and kept a
