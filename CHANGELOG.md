@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **Qwen4 in Fast on Arc B-series cards: prompts about 9 % faster, generation about 1 %.** The steps between the
+- **Qwen4 in Fast on Arc B-series cards: prompts about 9 % faster, generation about 2 %.** The steps between the
   blocks (the mixers of its four streams) now run as 16-bit float products on the matrix units, where they were 8-bit
   ones with their own rounding launches around them. On a B580 with UD-IQ4_XS a 4,096-token prompt goes from 4,049 to
-  4,400 tok/s, a 1,024-token one from 1,015 to 1,045; one token at a time the gain is 1.1 % where every expert is in
+  4,400 tok/s, a 1,024-token one from 1,015 to 1,045; one token at a time the gain is 1.8 % where every expert is in
   the GPU's memory. The answers stay as exact (KL 0.0203 instead of 0.0204 on prose, 0.0229 instead of 0.0232 on
   code), though not the same bit for bit. No more GPU memory. On for the B-series and, not timed yet, the Arc 140V /
   130V and B390; Balanced, Precise, split models and a server with DFlash2 are as they were. From MarkusSecundus's fork for the

@@ -94,10 +94,11 @@ That property is what every speed change is held to:
 
     Experts read in the whole model's 4,096: 2,681 -> 2,660. The kernels of 16 layers: 363.8 -> 313.4 ms. The add
     inside the down projection alone: 318.7 -> 313.4 ms, 11,607 / 11,593 -> 11,787 / 11,780 tok/s, the same bits.
-  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.27 / 207.44 -> 209.58 / 209.60; the whole model
-    61.31 / 61.35 (5,072 misses) -> 64.15 / 64.54 (4,935 misses). The misses decide the second: an earlier run of the
-    mixers and the experts with one scale a row (`ARC_MOE_XM`) together had 69.4 / 69.7 -> 69.6 / 69.5 with 3,653 ->
-    3,855 misses. 1.1 % is the kernels' part.
+  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.37 - 207.49 -> 211.02 - 211.25 (four turns each, no
+    misses): 1.8 %, the kernels' part. The whole model 64.61 / 64.63 (4,731 misses) -> 66.28 / 66.34 (4,539 misses).
+    The down projection's sums in slices of 256 values, a thread each, for one row to four; slices of 512 gave
+    209.63 - 209.67 and 65.62 / 65.63 (4,617 misses). KL one token at a time over 2,048 positions: prose 0.01880 ->
+    0.01849, code 0.02245 -> 0.02219; the same top token 1,908 -> 1,908 and 1,918 -> 1,912.
   - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
   - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
   - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at once. The Arc 140V /
