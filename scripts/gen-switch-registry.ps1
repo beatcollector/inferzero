@@ -118,7 +118,7 @@ $rules = @(
   @('^(STREAMS?_)', 'a model''s own path: NemoChonk', 'yes'),
   @('^(GPU_MEM_GB|HOST_KEEP_GB|HOST_WEIGHTS_GB|DRIVER_RESERVE_GB|FIT_PARTS|SLOT_BYTES|PROMPT_WARM|WDDM_BUDGET|IGPU_RAM_CHECK)', 'memory and the memory plan', 'no'),
   @('^SYSMAN_VRAM$', 'memory and the memory plan', 'no'),
-  @('^PLE_WARM$', 'memory and the memory plan', 'no'),  # (the PLE table into the page cache)
+  @('^PLE_(WARM|IO|CACHE_ROWS|URING|WORKERS)$', 'memory and the memory plan', 'no'),
   @('^LAST_STOP$', 'command submission', 'no'),  # (a prompt chunk's last layer up to its caches)
   @('^(BATCH|NO_BATCH|ECOQOS|REPLAY|LOGITS_FULL|ZE_UNORDERED|PROMPT_CALL|PROMPT_YIELD_MS)', 'command submission', 'no'),
   @('^(NO_KCACHE|KCACHE_GB|KERNEL_THREADS|KERNEL_TRIM|VCVARS|ZE_KPROPS|GRF$|SPILL_REBUILD$)',
@@ -399,6 +399,13 @@ $overrides["MOE_TILE_AHEAD"] = "the default on the B-series for the per-16 layou
 $overrides["GV_SGNMASK"] = "opt-in everywhere (bit for bit): the A770 / B70 / B60 to measure, then the default where it wins"
 $overrides["PLE_WARM"] = "auto (2026-12-19): the PLE table read into the page cache after load where the RAM " +
   "free less the planned growth holds it (bit for bit); =1 always, =0 never"
+$overrides["PLE_IO"] = "opt-in (ram/unset off, mmap): direct uses Linux O_DIRECT + io_uring PLE reader; " +
+  "auto picks direct on tight RAM"
+$overrides["PLE_CACHE_ROWS"] = "opt-in (with ARC_PLE_IO=direct): 8-way LRU PLE row cache size (default 8192 rows)"
+$overrides["PLE_URING"] = "opt-in (with ARC_PLE_IO=direct): 1 tries raw-syscall io_uring first (default), " +
+  "0 uses pread pool"
+$overrides["PLE_WORKERS"] = "opt-in (with ARC_PLE_IO=direct): pread fallback worker thread count " +
+  "(default 4, clamped 1..16)"
 $overrides["MOE_W8_INLINE"] = "opt-in everywhere (bit for bit, kit C): =1 slower on the laptop and on a B70 at every " +
   "width (+5 / +7 / +29 %, #122); =2 the slab form, deleted 2026-12-21 (the 140V -13 %, #128): =2 takes =1"
 $overrides["MOE_FOUR_SEQ"] = "the default on Alchemist and the 140T since 2026-12-26 (bit for bit: the DP4a " +

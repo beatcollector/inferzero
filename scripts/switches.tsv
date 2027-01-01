@@ -397,8 +397,12 @@ ARC_NPU_SHARE	the NPU	yes	docs	registry row
 ARC_NVFP4_FOLD	the experts	yes	docs	retire
 ARC_OUTCH	the prompt GEMMs	no	docs	opt-in (accuracy only, at a cost; the 27B's KL): the owners' coding task tests decide
 ARC_PACK_CHECK	tests	no	docs	stays: the failsafe
+ARC_PLE_CACHE_ROWS	memory and the memory plan	no	none	opt-in (with ARC_PLE_IO=direct): 8-way LRU PLE row cache size (default 8192 rows)
 ARC_PLE_CHECK	tests	no	docs	stays hidden: test / log / profile
+ARC_PLE_IO	memory and the memory plan	no	none	opt-in (ram/unset off, mmap): direct uses Linux O_DIRECT + io_uring PLE reader; auto picks direct on tight RAM
+ARC_PLE_URING	memory and the memory plan	no	none	opt-in (with ARC_PLE_IO=direct): 1 tries raw-syscall io_uring first (default), 0 uses pread pool
 ARC_PLE_WARM	memory and the memory plan	no	sweep	auto (2026-12-19): the PLE table read into the page cache after load where the RAM free less the planned growth holds it (bit for bit); =1 always, =0 never
+ARC_PLE_WORKERS	memory and the memory plan	no	none	opt-in (with ARC_PLE_IO=direct): pread fallback worker thread count (default 4, clamped 1..16)
 ARC_PP_MARKS	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_PP_PIPE	multi-GPU	no	userdoc	opt-in everywhere (0 / unset off, bit for bit): layer-split prompt chunk pipeline overlap over all the GPUs of the split
 ARC_PP_PIPE_FAULT_TEST	tests	no	none	stays hidden: test / log / profile

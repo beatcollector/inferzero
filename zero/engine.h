@@ -9,6 +9,7 @@
 #pragma once
 #include "clrt.h"
 #include "xcache.h"
+#include "ple_direct.h"
 #include "npu/npu_rt.h"  // (the NPU experiment, ARC_NPU=1: zero/npu/engine_npu.h)
 #include "../src/gguf.h"
 #include "../src/quants.h"
@@ -790,7 +791,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     plan_fwd_ = true;  // (ARC_GEMM_PLAN=1: the launches from here on are passes', the ones before the load's)
     if (!opt.dry) plan_ckpt_cap();  // (the prompt checkpoints' RAM, once the load's own is taken: engine_slots.h)
-    if (!opt.dry) ple_warm_start();  // (the PLE table into the page cache, after the load's reads and uploads)
+    if (!opt.dry) ple_io_init();  // (ARC_PLE_IO=ram|direct|auto: default mmap warm-up or opt-in O_DIRECT reader)
   }
 
   // An engine without a language model: the GPU, the kernels and the matrix products (linear, vit_attention), for a
@@ -822,6 +823,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   ~Engine() {
     ple_warm_join();  // (ARC_PLE_WARM's thread reads the model's mapping: stopped within one 64 MB range)
     if (ple_ahead_.valid()) ple_ahead_.wait();  // (it reads the model's mapping)
+    ple_direct_.reset();
     plan_summary();  // (ARC_GEMM_PLAN=1: the model's routes and fused forms, zero/gemm_plan.h)
     ahead_save();
     release_all();

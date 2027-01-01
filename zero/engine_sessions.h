@@ -972,6 +972,8 @@
   GpuWeight out_hc_down_, out_hc_up_;
   std::vector<cl_mem> ple_views_;
   const GgufTensor* ple_table_ = nullptr;
+  std::unique_ptr<ple_io::PleDirectReader> ple_direct_;
+  int ple_direct_pending_ = 0;
   int ple_prev_[2] = {-1, -1};
   // (ple_prev_ known to equal the GPU's pair: set by ple_sync and by the host's own writes of the pair; cleared by
   //  anything else that may change it (reset, a cancelled block, a batched pass, a slot bound). forward() reads the

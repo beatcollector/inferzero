@@ -652,13 +652,28 @@
         if (one) mx = std::max(mx, d);
       }
     } acc{hst_ple_ms_, hst_ple_max1_ms_, T == 1, h0};
+    // Opt-in Linux O_DIRECT + io_uring two-phase gather (issues async NVMe reads before Layer 0 and
+    // collects + dequantizes into ple_emb_ at the start of ple_block(), unless layer-major ple_views_ is active).
+    const bool direct_async = ple_direct_ != nullptr && ple_views_.empty();
     if (!batch_.empty()) {  // a batched pass: each sequence's rows after its slot's token ids, into its slot's state
-      for (const BatchSeq& q : batch_) {
-        SlotHost& h = slot_host_[q.slot];
-        ple_rows(tokens + q.row, q.n, h.ple_prev[0], h.ple_prev[1], q.row);
+      if (ple_direct_) {
+        const size_t nh = (size_t)(hp.ple_ng - 1) * hp.ple_per;
+        std::vector<uint32_t> rids((size_t)T * nh);
+        for (const BatchSeq& q : batch_) {
+          SlotHost& h = slot_host_[q.slot];
+          ple_fill_row_ids(tokens + q.row, q.n, h.ple_prev[0], h.ple_prev[1], rids.data() + (size_t)q.row * nh);
+        }
+        ple_direct_->issue(rids.data(), rids.size());
+        ple_direct_pending_ = T;
+        if (!direct_async) ple_direct_finish();
+      } else {
+        for (const BatchSeq& q : batch_) {
+          SlotHost& h = slot_host_[q.slot];
+          ple_rows(tokens + q.row, q.n, h.ple_prev[0], h.ple_prev[1], q.row);
+        }
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0,
+                                      nullptr, nullptr));
       }
-      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0,
-                                    nullptr, nullptr));
       for (const BatchSeq& q : batch_) {
         SlotHost& h = slot_host_[q.slot];
         const int* tk = tokens + q.row;
@@ -672,12 +687,22 @@
       ple_known_ = false;  // (the slots' pairs went to their records, not to ple_prev_; the next forward reads)
       return;
     }
-    ple_rows(tokens, T, ple_prev_[0], ple_prev_[1], 0);
-    // (a one-token step: both writes from staging of their own, no round trip; design-step-waits.md step 2)
-    if (T == 1)
-      write_nowait(nw_ple_emb_, ple_emb_, 0, ple_host_.data(), (size_t)T * hp.n_embd * 4);
-    else
-      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0, nullptr, nullptr));
+    if (ple_direct_) {
+      const size_t nh = (size_t)(hp.ple_ng - 1) * hp.ple_per;
+      std::vector<uint32_t> rids((size_t)T * nh);
+      ple_fill_row_ids(tokens, T, ple_prev_[0], ple_prev_[1], rids.data());
+      ple_direct_->issue(rids.data(), rids.size());
+      ple_direct_pending_ = T;
+      if (!direct_async) ple_direct_finish();
+    } else {
+      ple_rows(tokens, T, ple_prev_[0], ple_prev_[1], 0);
+      // (a one-token step: both writes from staging of their own, no round trip; design-step-waits.md step 2)
+      if (T == 1)
+        write_nowait(nw_ple_emb_, ple_emb_, 0, ple_host_.data(), (size_t)T * hp.n_embd * 4);
+      else
+        CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * hp.n_embd * 4, ple_host_.data(), 0,
+                                      nullptr, nullptr));
+    }
     ple_prev_[1] = T >= 2 ? tokens[T - 2] : ple_prev_[0];
     ple_prev_[0] = tokens[T - 1];
     const int32_t v[2] = {ple_prev_[0] + 1, ple_prev_[1] + 1};
@@ -688,12 +713,11 @@
                                     nullptr));
     ple_known_ = true;  // (the pair just queued is the host's: in order before any later read)
   }
-  // the table's rows for tokens[0 .. T) after the token ids p0 (just before) and p1, (ple_ng - 1) * ple_per a token
-  std::vector<const uint8_t*> ple_addr(const int* tokens, int T, int p0, int p1) const {
+  // Exact uint32 row indices for tokens[0..T) after p0 (t-1) and p1 (t-2), (ple_ng - 1) * ple_per per token.
+  void ple_fill_row_ids(const int* tokens, int T, int p0, int p1, uint32_t* out_rows) const {
     const int ng = hp.ple_ng, per = hp.ple_per;
     const int64_t eos = hp.ple_eos;
-    const size_t prb = ple_table_->nbytes / ple_table_->dims[1], nh = (size_t)(ng - 1) * per;
-    std::vector<const uint8_t*> a((size_t)T * nh);
+    const size_t nh = (size_t)(ng - 1) * per;
     for (int t = 0; t < T; ++t) {
       int64_t ctxv[8];
       ctxv[0] = tokens[t];
@@ -710,10 +734,39 @@
         for (int g = 0; g < per; ++g) {
           const int h = (n - 2) * per + g;
           const uint64_t row = mixed % (uint64_t)hp.ple_voc[h] + (uint64_t)hp.ple_off[h];
-          a[(size_t)t * nh + h] = ple_table_->data + row * prb;
+          out_rows[(size_t)t * nh + h] = (uint32_t)row;
         }
       }
     }
+  }
+  void ple_direct_finish() {
+    if (!ple_direct_ || ple_direct_pending_ <= 0) return;
+    const int T = ple_direct_pending_;
+    ple_direct_pending_ = 0;
+    const auto h0 = hclk::now();
+    const int nh = (hp.ple_ng - 1) * hp.ple_per, dim = hp.ple_dim, E = hp.n_embd;
+    const uint32_t gtype = ple_table_->type;
+    ple_direct_->collect_into([&](size_t idx, const uint8_t* raw_row) {
+      const size_t t = idx / (size_t)nh;
+      const size_t h = idx % (size_t)nh;
+      dequant_row(gtype, raw_row, dim, &ple_host_[t * (size_t)E + h * (size_t)dim]);
+    });
+    if (T == 1 && batch_.empty() && ple_views_.empty())
+      write_nowait(nw_ple_emb_, ple_emb_, 0, ple_host_.data(), (size_t)T * E * 4);
+    else
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, ple_emb_, CL_TRUE, 0, (size_t)T * E * 4, ple_host_.data(), 0,
+                                    nullptr, nullptr));
+    const double d = hms(h0);
+    hst_ple_ms_ += d;
+    if (T == 1) hst_ple_max1_ms_ = std::max(hst_ple_max1_ms_, d);
+  }
+  // the table's rows for tokens[0 .. T) after the token ids p0 (just before) and p1, (ple_ng - 1) * ple_per a token
+  std::vector<const uint8_t*> ple_addr(const int* tokens, int T, int p0, int p1) const {
+    const size_t prb = ple_table_->nbytes / ple_table_->dims[1], nh = (size_t)(hp.ple_ng - 1) * hp.ple_per;
+    std::vector<uint32_t> rids((size_t)T * nh);
+    ple_fill_row_ids(tokens, T, p0, p1, rids.data());
+    std::vector<const uint8_t*> a((size_t)T * nh);
+    for (size_t i = 0; i < rids.size(); ++i) a[i] = ple_table_->data + (uint64_t)rids[i] * prb;
     return a;
   }
   // those rows into ple_host_ rows r0 .. (asked for in one list first: prefetch_rows, 2026-12-13)
@@ -746,8 +799,61 @@
     static const int v = getenv("ARC_PLE_WARM") ? (atoi(getenv("ARC_PLE_WARM")) != 0 ? 1 : 0) : -1;
     return v;
   }
+  // Two-tier PLE I/O initialization (ARC_PLE_IO=ram|direct|auto, default ram/mmap).
+  void ple_io_init() {
+    if (!has_ple() || !ple_table_) return;
+    const ple_io::Mode mode = ple_io::parse_mode_env();
+    if (mode == ple_io::Mode::Ram) {
+      ple_warm_start();
+      return;
+    }
+    const uint8_t* p = ple_table_->data;
+    const uint64_t nb = ple_table_->nbytes;
+    if (!p || !nb) return;
+
+    const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
+    const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
+    const uint64_t plain = xc_ ? xc_->st.plain.room() * N : 0;
+    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N) + plain, ckpt = ckpt_cap_ * N;
+    const uint64_t avail = plat::ram_available(), plan = tier_left + ckpt, need = nb + (4ull << 30);
+    const bool ram_fits = (avail >= plan && avail - plan >= need);
+
+    bool want_direct = false;
+#ifdef __linux__
+    if (mode == ple_io::Mode::Direct) want_direct = true;
+    else want_direct = (ple_warm_env() != 1) && !ram_fits;
+#endif
+
+    std::string ple_file;
+    uint64_t ple_off = 0;
+    if (want_direct && f_.locate(p, nb, ple_file, ple_off) && ple_table_->dims.size() >= 2 &&
+        ple_table_->dims[1] > 0) {
+      try {
+        const uint64_t nrows = (uint64_t)ple_table_->dims[1];
+        const size_t rb = (size_t)(nb / nrows);
+        ple_direct_ = std::make_unique<ple_io::PleDirectReader>(ple_file, ple_off, nb, rb, nrows, p);
+        constexpr double G = 1073741824.0;
+        LOG_INF("inferzero: ARC_PLE_IO=%s -> %s active for %.2f GiB PLE table (%zu B/row, %zu KiB O_DIRECT slab, "
+                "8-way LRU %zu rows, 0 B page cache; free RAM %.1f GiB, planned %.1f GiB)\n",
+                mode == ple_io::Mode::Direct ? "direct" : "auto",
+                ple_direct_->backend_name(), nb / G, rb, ple_direct_->slab_bytes() >> 10,
+                ple_direct_->cache_capacity_rows(), avail / G, plan / G);
+        return;
+      } catch (const std::exception& e) {
+        LOG_WRN("inferzero: PleDirectReader init failed (%s), falling back to mmap PLE path\n", e.what());
+        ple_direct_.reset();
+      }
+    }
+
+    plat::mapped_rows_at_random(p, nb);
+    constexpr double G = 1073741824.0;
+    LOG_INF("inferzero: ARC_PLE_IO=%s -> ram (mmap) active for %.2f GiB PLE table "
+            "(free RAM %.1f GiB, planned %.1f GiB)\n",
+            mode == ple_io::Mode::Direct ? "direct" : "auto", nb / G, avail / G, plan / G);
+    ple_warm_start();
+  }
   void ple_warm_start() {
-    if (!has_ple() || !ple_table_ || ple_warm_env() == 0 || ple_warm_.joinable()) return;
+    if (!has_ple() || !ple_table_ || ple_direct_ || ple_warm_env() == 0 || ple_warm_.joinable()) return;
     if (tp_on() && opt.tp_rank != 0) return;
     const uint8_t* p = ple_table_->data;
     const uint64_t nb = ple_table_->nbytes;
@@ -819,7 +925,7 @@
 
  private:
   void ple_read_ahead(const int* tokens, int T) {
-    if (!has_ple() || T <= 0) return;
+    if (!has_ple() || ple_direct_ || T <= 0) return;
     try {
       ple_ahead_ = std::async(std::launch::async, [this, tk = std::vector<int>(tokens - 2, tokens + T), T] {
         plat::prefetch_rows(ple_addr(tk.data() + 2, T, tk[1], tk[0]), ple_table_->nbytes / ple_table_->dims[1]);
@@ -830,6 +936,7 @@
   // the PLE block on the residual streams (before the layer's first mixer): gates from the key / query match, then
   // the dilated causal conv over the normed gated values (history in the layer's state)
   void ple_block(Layer& L, int T, int Mp) {
+    ple_direct_finish();
     const int E = hp.n_embd, W = hp.hce(), a32 = act32_for(false);
     if (L.ple_key.type == GGML_BF16 || L.ple_key.type == GGML_F32) {
       // (precise mode: the file's rows on f32 inputs, engine_load.h load_exact; 83 tokens of markdown, the block's
