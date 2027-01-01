@@ -56,6 +56,37 @@ class Encoder {
   // the layers' rows: the residual, the normed rows, the products' wide rows (3 E, F), the attention's output, and
   // q / k / v in f16, 64 bytes longer than their rows (the attention kernels read a block past the last one)
   cl_mem x_ = nullptr, hn_ = nullptr, h_ = nullptr, o_ = nullptr, q_ = nullptr, k_ = nullptr, v_ = nullptr;
+  cl_mem x_bak_ = nullptr, nan_flag_ = nullptr;
+  size_t x_bak_cap_ = 0;
+
+  static bool vit_nan_guard_on() {
+    static const bool on = std::getenv("ARC_VIT_NAN_GUARD") && std::atoi(std::getenv("ARC_VIT_NAN_GUARD")) != 0;
+    return on;
+  }
+
+  struct ForceF16Gemm {
+    Engine& e;
+    int was;
+    explicit ForceF16Gemm(Engine& eng) : e(eng), was(eng.vit_forms) {
+      eng.vit_forms = (was < 0 ? 0 : (was & ~1));
+    }
+    ~ForceF16Gemm() { e.vit_forms = was; }
+  };
+
+  bool has_nonfinite_gpu(cl_mem m, int n) {
+    if (n <= 0) return false;
+    if (!nan_flag_) nan_flag_ = e_.buf(16);
+    const int32_t zero = 0;
+    auto& q = e_.cl_.queue;
+    CL_CHECK(clEnqueueFillBuffer(q, nan_flag_, &zero, 4, 0, 4, 0, nullptr, nullptr));
+    cl_kernel k = kern("vit_check_finite");
+    set_args(k, 0, m, n, nan_flag_);
+    size_t g = 16384, l = 256;
+    e_.run("vit_check_finite", k, 1, &g, &l);
+    int32_t bad = 0;
+    CL_CHECK(clEnqueueReadBuffer(q, nan_flag_, CL_TRUE, 0, 4, &bad, 0, nullptr, nullptr));
+    return bad != 0;
+  }
 
   // h_'s q / k / v rows into q_, k_, v_ ([nh][Mp][hd], q scaled), with the model's rotary positions
   virtual void heads(const Layer& l, int Mp, int N) = 0;
@@ -72,9 +103,15 @@ class Encoder {
   }
   void run_layers_by(int Mp, int N, const std::function<const std::vector<Span>&(int)>& spans_of, int keys) {
     const int E = n_embd, hd = E / n_head;
-    for (size_t il = 0; il < L_.size(); ++il) {
-      const Layer& l = L_[il];
-      const std::vector<Span>& spans = spans_of((int)il);
+    const bool xmx_guard = vit_nan_guard_on() && !i8_ && e_.f16x_ok(kind_xmx());
+    const size_t x_bytes = (size_t)N * E * 4;
+    if (xmx_guard && (size_t)Mp * E * 4 > x_bak_cap_) {
+      e_.free_buf(x_bak_);
+      x_bak_cap_ = 0;
+      x_bak_ = e_.buf((size_t)Mp * E * 4);
+      x_bak_cap_ = (size_t)Mp * E * 4;
+    }
+    auto exec_layer = [&](const Layer& l, const std::vector<Span>& spans) {
       ln(x_, l.ln1w, l.ln1b, N, hn_);
       if (l.qkv.N) {
         gemm(hn_, E, l.qkv, h_, 3 * E, 0, false, Mp, N);
@@ -98,6 +135,20 @@ class Encoder {
       bias_act(h_, n_ff, l.up_b, d_.act, N);
       gemm(h_, n_ff, l.down, x_, E, 0, true, Mp, N);
       add(x_, E, l.down_b, false, N);
+    };
+    for (size_t il = 0; il < L_.size(); ++il) {
+      const Layer& l = L_[il];
+      const std::vector<Span>& spans = spans_of((int)il);
+      if (xmx_guard) {
+        CL_CHECK(clEnqueueCopyBuffer(e_.cl_.queue, x_, x_bak_, 0, 0, x_bytes, 0, nullptr, nullptr));
+      }
+      exec_layer(l, spans);
+      // (single-layer deterministic FP16 replay: avoids a full-stack replay penalty on sustained A770 XMX bursts)
+      if (xmx_guard && has_nonfinite_gpu(x_, N * E)) {
+        CL_CHECK(clEnqueueCopyBuffer(e_.cl_.queue, x_bak_, x_, 0, 0, x_bytes, 0, nullptr, nullptr));
+        const ForceF16Gemm fb(e_);
+        exec_layer(l, spans);
+      }
     }
   }
 
@@ -157,7 +208,8 @@ class Encoder {
         for (cl_mem* m : {&w->w, &w->q8.raw, &w->q8.wq, &w->q8.wh}) e_.free_buf(*m);
     }
     L_.clear();
-    for (cl_mem* m : {&vaq_, &vasc_, &vab_}) e_.free_buf(*m);
+    for (cl_mem* m : {&vaq_, &vasc_, &vab_, &x_bak_, &nan_flag_}) e_.free_buf(*m);
+    x_bak_cap_ = 0;
   }
   // a layer's matrix or bias, with what the file keeps apart worked into its rows: a block's output scale (ls1 / ls2:
   // x += ls * (y . W + b)), and Desc::pairs: q's and k's rows in the order that puts a rotary pair half a head apart

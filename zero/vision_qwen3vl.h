@@ -143,19 +143,32 @@ class VisionQwen3VL : public ImageGridEncoder {
     CL_CHECK(clEnqueueWriteBuffer(q, badd_, CL_FALSE, 0, A.size() * 4, A.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueWriteBuffer(q, bpos_, CL_FALSE, 0, pos.size() * 4, pos.data(), 0, nullptr, nullptr));
 
+    const bool xmx_guard = vit_nan_guard_on() && !i8_ && e_.f16x_ok(kind_xmx());
     gemm(bin_, K0, patch_w_, x_, E, 0, false, Mp, N);
     add(x_, E, badd_, true, N);
+    if (xmx_guard && has_nonfinite_gpu(x_, N * E)) {
+      const ForceF16Gemm fb(e_);
+      gemm(bin_, K0, patch_w_, x_, E, 0, false, Mp, N);
+      add(x_, E, badd_, true, N);
+    }
     // (heads of 72 dims (Qwen3.5 9B, Qwen3.8 27B): the softmax over 8 keys a step, attention -3 to -7 %, KL against 4
     //  keys <= 0.0006, 31-32 / 32 tokens; not with Flash Next (hc), whose model turns the same rounding difference into
     //  KL 0.015; heads of 64 (4B) no faster)
     run_layers(Mp, N, {{0, N}}, hd_ == 72 && !e_.hp.hc ? 8 : 4);
     // post-norm per patch, then 4 patches side by side (the same memory) through the merger
-    ln(x_, post_w_, post_b_, N, o_);
     const int Mq = Mp / 4, nq = N / 4, E4 = 4 * E;
-    gemm(o_, E4, mm0_, h_, mm0_.N, 0, false, Mq, nq);
-    bias_act(h_, mm0_.N, mm0_b_, 1, nq);
-    gemm(h_, mm0_.N, mm2_, o_, n_out, 0, false, Mq, nq);
-    bias_act(o_, n_out, mm2_b_, 0, nq);
+    auto run_merger = [&]() {
+      ln(x_, post_w_, post_b_, N, o_);
+      gemm(o_, E4, mm0_, h_, mm0_.N, 0, false, Mq, nq);
+      bias_act(h_, mm0_.N, mm0_b_, 1, nq);
+      gemm(h_, mm0_.N, mm2_, o_, n_out, 0, false, Mq, nq);
+      bias_act(o_, n_out, mm2_b_, 0, nq);
+    };
+    run_merger();
+    if (xmx_guard && has_nonfinite_gpu(o_, nq * n_out)) {
+      const ForceF16Gemm fb(e_);
+      run_merger();
+    }
     std::vector<float> out((size_t)nq * n_out);
     CL_CHECK(clEnqueueReadBuffer(q, o_, CL_TRUE, 0, out.size() * 4, out.data(), 0, nullptr, nullptr));
     encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -192,6 +205,8 @@ class VisionQwen3VL : public ImageGridEncoder {
   // what encode() still has to put on the GPU for Mp patch rows
   size_t bytes_to_add(int Mp) const {
     size_t b = Mp > cap_ ? (size_t)(Mp - cap_) * row_bytes(f_) : 0;
+    if (vit_nan_guard_on() && !i8_ && e_.f16x_ok(kind_xmx()) && (size_t)Mp * n_embd * 4 > x_bak_cap_)
+      b += (size_t)Mp * n_embd * 4 - x_bak_cap_;
     if (loaded_) return b;
     b += weight_bytes(f_);
     if (int8()) {  // (Q8_0 matrices, and the two passes' activations and scales: 2.5 bytes a value)
@@ -245,7 +260,8 @@ class VisionQwen3VL : public ImageGridEncoder {
     if (Mp <= cap_) return;
     const size_t E = n_embd, F = std::max<size_t>(std::max<size_t>(3 * E, n_ff), mm0_.N), K0 = 3 * patch * patch;
     cap_ = 0;  // (none held until all are made: a smaller picture or clip after a failed one took freed buffers)
-    for (cl_mem* m : {&bin_, &badd_, &bpos_, &x_, &hn_, &h_, &o_, &q_, &k_, &v_}) e_.free_buf(*m);
+    x_bak_cap_ = 0;
+    for (cl_mem* m : {&bin_, &badd_, &bpos_, &x_, &x_bak_, &hn_, &h_, &o_, &q_, &k_, &v_}) e_.free_buf(*m);
     bin_ = e_.buf((size_t)Mp * K0 * 4);
     badd_ = e_.buf((size_t)Mp * E * 4);
     bpos_ = e_.buf((size_t)Mp * 8);

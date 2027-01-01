@@ -209,6 +209,8 @@ $overrides["XRAM_PLAIN"] = "opt-in until manoreken2 measures it on four B60s (#1
 $overrides["VIT_XMX"] = "B-series on (Qwen images, 2026-12-18), the 140T and Alchemist since 2026-12-22 (the " +
   "encoder -27 % / -15 %, #127 / #125); others to measure (KindEntry::vit_xmx)"
 $overrides["VIT_ATTN_XMX"] = "B-series on (Qwen images, 2026-12-18); others to measure (KindEntry::vit_attn_xmx)"
+$overrides["VIT_NAN_GUARD"] = "opt-in (0 off): per-layer vit_check_finite non-finite guard with " +
+  "single-layer FP16 replay on XMX encoders"
 $overrides["VIT_XMX_LANES"] = $hid  # (ARC_VIT_XMX=2's lanes, tests)
 $overrides["INK_SG"] =
   "3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)"

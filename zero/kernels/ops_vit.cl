@@ -260,4 +260,17 @@ __kernel void vit_attn_rows(__global const half* q, __global const half* k, __gl
     for (int d = 0; d < HD; ++d) dst[d] = o[d] * inv;
   }
 }
+
+// Non-finite reduction for opt-in ARC_VIT_NAN_GUARD=1 (catches rare Alchemist 8-lane dpas.hf.hf burst transients).
+__kernel void vit_check_finite(__global const float* x, int n, volatile __global int* bad) {
+  const int gid = get_global_id(0), stride = get_global_size(0);
+  int local_bad = 0;
+  for (int i = gid; i < n; i += stride) {
+    if (!isfinite(x[i])) {
+      local_bad = 1;
+      break;
+    }
+  }
+  if (work_group_any(local_bad) && get_local_id(0) == 0) *bad = 1;
+}
 #endif  // VIT
