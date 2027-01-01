@@ -81,10 +81,10 @@ That property is what every speed change is held to:
 ## Changes, newest first
 
 - **2027-01-02, the block DeltaNet keeps the state's decay apart from its 16-bit floats, and is the default**
-  (`ARC_GDN_XM`; Fast and Balanced on the B-series and, by architecture, the Arc 140V / 130V and B390; Precise and Flash
-  Next keep the earlier kernels). A block multiplied the state by its decay as a 16-bit float and rounded the product, an
-  error that grew with the prompt. Now a 32-bit float a head takes the decay, and a block only halves the state, which
-  is exact. A B580, `gst0.0`, Qwen4 UD-IQ4_XS:
+  (`ARC_GDN_XM`; the dense Qwen3.5 / 3.6 / 3.8 and Qwen4, Fast and Balanced, on the B-series and, by architecture, the
+  Arc 140V / 130V and B390; Precise, the Qwen3.6 35B and Flash Next keep the earlier kernels). A block multiplied the
+  state by its decay as a 16-bit float and rounded the product, an error that grew with the prompt. Now a 32-bit float
+  a head takes the decay, and a block only halves the state, which is exact. A B580, `gst0.0`, Qwen4 UD-IQ4_XS:
 
   | KL, prose / code | Earlier kernels | Blocks of 2027-01-01 | The decay apart |
   |---|---|---|---|
@@ -94,6 +94,13 @@ That property is what every speed change is held to:
   | Fast, the same | 0.0246 / 0.0125 | 0.02659 / 0.01429 | 0.02666 / 0.01230 |
 
   - The 27B in Balanced, against f32: 0.00113 / 0.00125 -> 0.00112 / 0.00126.
+  - Not the Qwen3.6 35B UD-IQ4_XS: its KL in Fast, 2,048 positions, goes over 0.015 on one code text. A B580,
+    `gdm0.0`, earlier kernels -> the decay apart: 0.01106 -> 0.01570, a second code text 0.00583 -> 0.00623. One
+    position, 847, makes the difference: 2.74 -> 10.95 there, and 0.00973 -> 0.01036 without it. The next position
+    reads as the reference in both forms (KL 0.000, the blocks of 2027-01-01, `nrt0.0`), so the state is not damaged
+    there. Changes that leave the DeltaNet alone move that position as far (`od2`): the experts with one scale 5.73,
+    and with two passes of the dense products on top 8.18. `ARC_GDN_XM=1` still runs the blocks on it. Tool choice:
+    240 -> 239 of 240 in Fast and in Balanced.
   - Speed, the blocks of 2027-01-01 -> the decay apart: Qwen4's first 16 layers 8,170.9 / 8,166.6 -> 8,171.1 / 8,164.9
     tok/s in Balanced, 11,197.6 / 11,221.2 -> 11,162.3 / 11,164.8 in Fast (-0.4 %); the whole model, its warm third runs,
     3,286.4 / 3,287.2 -> 3,288.7 / 3,288.5; the 9B, 300 tokens, 3,175.6 / 3,170.2 -> 3,173.4 / 3,171.5.

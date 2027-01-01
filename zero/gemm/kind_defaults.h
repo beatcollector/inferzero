@@ -494,7 +494,8 @@ struct GpuDefaults {
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
   // ARC_GDN_XM: a prompt chunk's DeltaNet in blocks of 16 tokens and halves on 16-lane XMX (strategies/gdn_xm.h;
-  // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-02
+  // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-02,
+  // for the dense Qwen3.5 / 3.6 / 3.8 and Qwen4 (gx_asked)
   bool gdn_xm = false;
   // a prompt chunk's DeltaNet gates in a launch of their own (gdn_gates) before gdn_recur, not in it (bit for bit): in
   // the recurrence they cost each head's sweep an exp and a log a token. A box's A770 and 245K iGPU, 2026-12-25, pp4096
