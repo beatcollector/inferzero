@@ -96,9 +96,11 @@ That property is what every speed change is held to:
     | **32 keys, the default** | 0.00690, 1,955 | 0.00784, 1,991 |
     | 64 keys | 0.00669, 1,959 | not run |
 
-    The count of the same top token falls about as much when only the old form's splits change: rounding. The seen
-    tiles' list against the mask, 3,000 rows: none differs. Fast, Precise, Balanced on a prompt under 2,048 tokens, and
-    Balanced with `qsl=0`, the earlier form: bit for bit.
+    The same on an A770, before -> after: prose 0.00764, 1,960 -> 0.00750, 1,958; code 0.00724, 1,995 -> 0.00772, 1,987.
+    The count of the same top token falls about as much when only the old form's splits change, and without the near
+    ties it stays (A770, code: 98.1 -> 98.0 %; prose: 98.3 -> 98.0 %): rounding. The seen tiles' list against the
+    mask, 3,000 rows: none differs. Fast, Precise, Balanced on a prompt under 2,048 tokens, and Balanced with `qsl=0`,
+    the earlier form: bit for bit.
   - Speed, A B B A, before -> after:
 
     | GPU, part of the model, after | Attention, a launch | Generation, tok/s | Expert misses |
@@ -108,7 +110,9 @@ That property is what every speed change is held to:
     | B580, the whole model, 4K | not read | 52.22 / 52.23 -> 56.20 / 56.17 | 5,628 -> 5,650 |
     | the same, 16K | not read | 51.84 / 51.82 -> 56.02 / 56.00 | 5,572 -> 5,593 |
     | B580, the whole model, UD-IQ2_XXS, 4K | not read | 72.17 / 72.33 -> 80.55 / 80.60 | 1,962 / 1,895 -> 1,839 |
-    | A770, first 24 of 40 layers | to come | to come | to come |
+    | A770, first 24 of 40 layers, 4K | 277.2 -> 60.4 us | 87.82 / 87.84 -> 98.65 / 98.37 | 0 -> 0 |
+    | the same, 16K | 295.9 -> 65.5 us | 86.38 / 86.44 -> 97.90 / 96.92 | 0 -> 0 |
+
   - The other kinds by architecture, not timed. The same kernel, its instructions before -> after: B-series and Lunar
     Lake 4,042 -> 2,068, Panther Lake 4,080 -> 2,108, Alchemist 4,485 -> 2,342, the 140T 4,503 -> 2,342, Xe-LPG 6,982 ->
     2,904, Xe-LP 4,737 -> 2,779; none spills registers where it did not.
