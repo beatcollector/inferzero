@@ -107,10 +107,12 @@ That property is what every speed change is held to:
     | a2, 8 tokens | 32.8 GiB | 54 s | 0 | 3.1 GB | 0.1 GB |
     | ca, 8 tokens, the file cache filled first | 32.8 GiB | 54 s | 0 | 2.1 GB | 0.1 GB |
     | g0, 96 tokens | 32.7 GiB, 3 given back | 75 s | 2.4 GB | 0.6 GB | 13.1 GB |
+    | h0, h1, h2, 96 tokens, without the CPU's experts (`tg2.1`) | 32.7 to 32.8 GiB | 61, 66, 61 s | 0 | 0.5, 5.4, 4.7 GB | 0.5, 3.7, 0.1 GB |
   - The prompt ran at 67.0 / 68.1 / 67.8 tok/s in a1 / a2 / ca.
-  - In g0, 13.1 GB went to shared memory at the end of the tier's fill and were back within 12 s. What sets that off is
-    open. All four runs stood above `pages_limit`, so that is only the size from which more stays free. MemFree was as
-    low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file cache filled first, and Shmem stayed at 0.1 GB.
+  - Six of these seven runs at the new size did not swap. In g0, 13.1 GB went to shared memory at the end of the tier's
+    fill and were back within 12 s. What sets that off is open. All seven stood above `pages_limit`, so that is only the
+    size from which more stays free. MemFree was as low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file
+    cache filled first, and Shmem stayed at 0.1 GB.
   - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
