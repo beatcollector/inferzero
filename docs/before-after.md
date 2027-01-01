@@ -80,6 +80,64 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
+  tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
+  chat slot, past the 2,048 trained keys. Flash Next keeps the earlier form (`dec_rk_fn` 0) until its own KL is run.
+  Before: one split read the whole window (up to 128 keys), one value a lane at a time, and the int8 keys below it were
+  divided by position, so that the sparse choice left most splits empty. The list for these splits is lact-lab's (#317).
+  - KL against the f32 reference and same top token of 2,048, Qwen4 UD-IQ4_XS, a B580, positions 2,048 to 4,095 one
+    token at a time:
+
+    | Form | Prose | Code |
+    |---|---|---|
+    | Before | 0.00726, 1,971 | 0.00814, 1,997 |
+    | Before, with splits of 128 keys (a test) | 0.00676, 1,961 | not run |
+    | 16 keys | 0.00676, 1,966 | not run |
+    | **32 keys, the default** | 0.00690, 1,955 | 0.00784, 1,991 |
+    | 64 keys | 0.00669, 1,959 | not run |
+
+    The same on an A770, before -> after: prose 0.00764, 1,960 -> 0.00750, 1,958; code 0.00724, 1,995 -> 0.00772, 1,987.
+    The count of the same top token falls about as much when only the old form's splits change, and without the near
+    ties it stays (A770, code: 98.1 -> 98.0 %; prose: 98.3 -> 98.0 %): rounding. The seen tiles' list against the
+    mask, 3,000 rows: none differs. Fast, Precise, Balanced on a prompt under 2,048 tokens, and Balanced with `qsl=0`,
+    the earlier form: bit for bit.
+  - Speed, A B B A, before -> after:
+
+    | GPU, part of the model, after | Attention, a launch | Generation, tok/s | Expert misses |
+    |---|---|---|---|
+    | B580, first 14 of 40 layers, 4K | 166.8 -> 29.7 us | 181.96 / 181.98 -> 195.95 / 196.04 | 0 -> 0 |
+    | the same, 16K | 187.0 -> 31.4 us | 178.66 / 178.50 -> 193.99 / 194.18 | 0 -> 0 |
+    | B580, the whole model, 4K | not read | 52.22 / 52.23 -> 56.20 / 56.17 | 5,628 -> 5,650 |
+    | the same, 16K | not read | 51.84 / 51.82 -> 56.02 / 56.00 | 5,572 -> 5,593 |
+    | B580, the whole model, UD-IQ2_XXS, 4K | not read | 72.17 / 72.33 -> 80.55 / 80.60 | 1,962 / 1,895 -> 1,839 |
+    | A770, first 24 of 40 layers, 4K | 277.2 -> 60.4 us | 87.82 / 87.84 -> 98.65 / 98.37 | 0 -> 0 |
+    | the same, 16K | 295.9 -> 65.5 us | 86.38 / 86.44 -> 97.90 / 96.92 | 0 -> 0 |
+
+  - The other kinds by architecture, not timed. The same kernel, its instructions before -> after: B-series and Lunar
+    Lake 4,042 -> 2,068, Panther Lake 4,080 -> 2,108, Alchemist 4,485 -> 2,342, the 140T 4,503 -> 2,342, Xe-LPG 6,982 ->
+    2,904, Xe-LP 4,737 -> 2,779; none spills registers where it did not.
+
+- **2027-01-01, IQ3_S experts with one scale a row: the right largest value** (`ONE_TOPQ` in `decode_w8_one`). The row's
+  scale comes from the blocks' scales times the codebook's largest value. IQ3_S took IQ3_XXS's 62, but its codebook ends
+  at 15 and its `d` has no factor of 1/4, so the rows used -31..31 of int8.
+  - Computed on the CPU from 1,092 rows of the 91 IQ3_S expert matrices of Qwen4 35B-A3B GSQ-RCO IQ3_S (123 in all), the
+    rounding error's power over the weights': 1.4e-3 -> 9.9e-5; largest int8 value 31 -> 127.
+  - It concerns prompt chunks of 1,280 tokens or more, 2,048 on Xe-LPG (`ARC_MOE_RG_MAX`); shorter ones take another
+    product.
+  - KL against the file's f32 reference and same top token without near-ties, Qwen4 UD-IQ3_XXS (IQ3_S in 24 down and 8
+    gate / up matrices), one chunk of 2,048 tokens, before -> after:
+
+    | GPU, mode | Prose | Code |
+    |---|---|---|
+    | B580, Fast | 0.01857, 95.4 % -> 0.01645, 96.1 % | 0.01912, 95.5 % -> 0.01588, 95.6 % |
+    | B580, Balanced | 0.00834, 97.8 % -> 0.00812, 97.6 % | 0.00749, 97.3 % -> 0.00802, 97.6 % |
+    | B580, Precise | 0.00712, 97.6 % -> 0.00572, 98.5 % | 0.00598, 98.2 % -> 0.00533, 98.0 % |
+    | A770, Balanced | 0.00740, 97.9 % -> 0.00716, 97.8 % | 0.00801, 97.2 % -> 0.00746, 97.4 % |
+    | Core Ultra 5 245K's iGPU, Fast | 0.01557, 95.9 % -> 0.01498, 95.6 % | 0.01677, 95.6 % -> 0.01360, 96.4 % |
+
+    Lower in nine of ten; the B580's Balanced on code is 0.0005 higher.
+  - Speed, B580, Fast, a warm prompt of 4,096 tokens, before after after before: 4,273 / 4,260 / 4,258 / 4,269 tok/s.
+    Qwen4 UD-IQ4_XS bit for bit equal; the launch budget the same on the B580, the A770 and the 245K's iGPU.
 - **2026-12-31, a prompt reads the next layer that has experts ahead, on by default on the GPUs with XMX**
   (`ARC_XPF_NEXT`, `GpuDefaults::xpf_next`). Nemotron-H has experts in some layers only; a chunk looked at the next index alone and read
   nothing ahead. The staging halves now alternate over the layers with experts, not by the layer's number.

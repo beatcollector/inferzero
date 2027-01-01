@@ -838,6 +838,7 @@ struct XCache {
   std::chrono::steady_clock::time_point saved_at = std::chrono::steady_clock::now();
   uint64_t warm_bytes = 0;
   double warm_ms = 0;
+  double warm_read_ms = 0;  // (of warm_ms: waiting for the experts' reads; the rest is mostly the copies to the GPU)
   int fill_copies_ = 0;  // (ARC_XFILL_OOM_TEST's count)
   void save_state() {
     if (state_path.empty() || state_fixed || !used_) return;
@@ -964,6 +965,11 @@ struct XCache {
     //  error reported, when a request needs them. The reads alone: a failed copy is the GPU's, an error as before)
     bool failed = false;
     const auto read = [&](std::vector<ExpertStore::Req>& reqs, bool keep) {
+      struct Timed {
+        double& ms;
+        std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+        ~Timed() { ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+      } timed{warm_read_ms};
       try {
         st.read(reqs, 0, false, keep);
       } catch (const std::exception& ex) {
