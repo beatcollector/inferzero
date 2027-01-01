@@ -154,6 +154,26 @@
         return;
       }
   }
+  // Opt-in Linux page-cache eviction for .arcp prefix files (ARC_PREFIX_DONTNEED=1; off by default).
+  static bool prefix_dontneed_on() {
+    static const bool on = std::getenv("ARC_PREFIX_DONTNEED") && std::atoi(std::getenv("ARC_PREFIX_DONTNEED")) != 0;
+    return on;
+  }
+  static void drop_prefix_page_cache(FILE* f, bool dirty) {
+#ifdef __linux__
+    if (!f || !prefix_dontneed_on()) return;
+    const int fd = ::fileno(f);
+    if (fd < 0) return;
+    if (dirty) {
+      std::fflush(f);
+      (void)::fdatasync(fd);  // (POSIX_FADV_DONTNEED silently ignores dirty pages)
+    }
+    (void)::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#else
+    (void)f;
+    (void)dirty;
+#endif
+  }
   void load_prefix(const std::vector<int>& P, size_t n, const std::string& folder) {
     if (prefix_dir_.empty() || n < 256 || n >= P.size() || common_prefix(P, cached_) >= n) return;
     prefix_written();  // a write of it still going on
@@ -175,6 +195,7 @@
       if (k && !std::equal(toks.begin(), toks.end(), P.begin())) return !(other = true);  // (another prompt, same hash)
       return k && eng_.load_state(f);
     });
+    drop_prefix_page_cache(f, false);
     fclose(f);
     if (other) return;  // (leave it)
     if (!ok) {  // another model's layout or a damaged file; the engine may have been reset
@@ -298,7 +319,10 @@
         bool w = f != nullptr;
         for (const auto& pc : *pieces)
           if (w) w = fwrite(pc.data(), 1, pc.size(), f) == pc.size();
-        if (f) w = fclose(f) == 0 && w;
+        if (f) {
+          if (w) drop_prefix_page_cache(f, true);
+          w = fclose(f) == 0 && w;
+        }
         finish(w);
       });
       return;
@@ -307,6 +331,7 @@
     if (!f) return;
     bool ok = with_file(f, [&] { return fwrite(h, 4, 2, f) == 2 && fwrite(P.data(), 4, n, f) == n && eng_.save_state(f, (int)n, false); },
                         tmp_of(file));
+    if (ok) drop_prefix_page_cache(f, true);
     ok = fclose(f) == 0 && ok;
     finish(ok);
   }
@@ -320,6 +345,18 @@
       if (it->path().extension() == ".tmp" && stale_tmp(*it)) std::filesystem::remove(it->path(), ec);
     prefix_dir_ = dir, prefix_build_ = build;
     prefix_cap_ = (uint64_t)(cap_gb * 1073741824.0);
+#ifdef __linux__
+    if (prefix_dontneed_on()) {
+      for (std::filesystem::directory_iterator it(dir, ei), end; !ei && it != end; it.increment(ei)) {
+        if (it->path().extension() != ".arcp") continue;
+        if (FILE* f = fopen(it->path().string().c_str(), "rb")) {
+          drop_prefix_page_cache(f, false);
+          fclose(f);
+        }
+      }
+      zlog::eprintf("system-prompt cache: ARC_PREFIX_DONTNEED=1 active (evicting .arcp OS page cache)\n");
+    }
+#endif
   }
   // (save false: the saved ones are read, none is written, server_load.h)
   void open_sessions(const std::string& dir, double cap_gb, bool save) {
