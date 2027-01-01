@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Qwen4 in Balanced, the default mode, writes faster once a chat is longer than 2,048 tokens.** The attention of one
+  token read the newest keys, up to 128 kept in 16-bit floats, in a single piece for each group of heads. They are now
+  shared out 32 at a time, and the older keys are shared over the ones the token really looks at (that part by lact-lab,
+  #317). On a B580 this step takes 30 instead of 167 microseconds a layer, and the whole model writes 56.2 instead of
+  52.2 tokens/s with UD-IQ4_XS; on an A770 it takes 60 instead of 277, and the first 24 of the 40 layers run 12 %
+  faster. The answers stay about as exact (KL on the B580 0.0069 instead of 0.0073 on prose, 0.0078 instead of 0.0081 on
+  code; on the A770 0.0075 instead of 0.0076 and 0.0077 instead of 0.0072), though not the same bit for bit. On for
+  every GPU; the B580 and the A770 have been timed. Flash Next stays as it was until its accuracy with this is
+  measured (`ARC_ATTN_PLAN=rk=32` turns it on). Fast, Precise and servers with several chats at once are as they were.
 - **Qwen4 files with IQ3_S experts: more exact prompts.** Since 2026.12.24.01 the prompt's expert product rounded
   IQ3_S weights about four times too coarsely (they used 31 of 127 steps). The rounding error's power falls to a 14th;
   on a B580, Fast, the KL goes from 0.0186 to 0.0165 on prose and from 0.0191 to 0.0159 on code. The speed does not
