@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Files with 16-bit weights load faster and with less RAM** (reported by manoreken2, #131). The engine turns such
+  matrices into 8 bits while loading, and the output head was first written out whole as floats: 2.65 GB for
+  DeepSeek-V4.1's. It now goes 1,024 rows at a time, and every such matrix is written straight where it stays. On an
+  A770, Xiaomi-OCR (BF16) loads in 2.46 instead of 2.85 s with at most 334 instead of 1,301 MB of RAM. The same weights
+  byte for byte. Files whose weights the GPU reads as they are load as before.
 - **Qwen4 and Flash Next: two small savings, the answers the same bit for bit.** A prompt's sparse attention no longer
   scores blocks of text that none of its rows can look at: on a B580 that step takes 2.1 instead of 5.5 ms of a
   4K prompt's first 16 layers (an A770: 3.3 instead of 6.9), and a 16K prompt runs 0.6 % faster there; on the A770 the

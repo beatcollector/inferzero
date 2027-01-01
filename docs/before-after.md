@@ -80,6 +80,23 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
+  `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,
+  a float output head, or one that `ARC_HEAD_Q` requantizes, was decoded whole to f32 first, and each requantized piece
+  was made in memory of its own, filled with zeros, and copied.
+  - Bit for bit: the logits of the 27B (GSQ-RCO IQ3_S) as it is and with its head in Q4_0 and Q5_0, and of Xiaomi-OCR
+    (BF16) as it is and with its head in Q5_0. `tests/test_quant_rows.cpp` compares 28 source types with the old form.
+  - An A770 on PCIe 4.0 x4, files in the page cache, the load in ms, before after after before twice:
+
+    | File | Before, ms | After, ms | Most RAM of its own (RssAnon) |
+    |---|---|---|---|
+    | Xiaomi-OCR BF16, every matrix requantized | 2,847 / 2,842 / 2,865 / 2,830 | 2,467 / 2,455 / 2,444 / 2,454 | 1,301 -> 334 MB |
+    | The 27B, `ARC_HEAD_Q=q4_0` | 9,286 / 9,241 / 9,287 / 9,265 | 7,103 / 7,027 / 7,112 / 7,114 | 5,605 -> 761-775 MB |
+    | The 27B as it is, nothing requantized | 4,457 / 4,414 / 4,430 / 4,436 | 4,392 / 4,451 / 4,430 / 4,422 | 229 -> 229 MB |
+
+    Not measured: DeepSeek-V4.1 (the report's case, too large for the test machine), several GPUs, an MXFP8 file, other
+    cards.
+
 - **2027-01-01, the sparse attention scores only the blocks its rows see** (`qsa_score`'s rows, `zero/engine_qwen.h`).
   Qwen4 and Flash Next, prompt chunks. Before, a group of 256 rows was scored against every block of the chunk; the
   selection reads only a row's own blocks, and none where the row sees no more than it may select. Of a first chunk of
