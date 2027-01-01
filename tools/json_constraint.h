@@ -80,6 +80,46 @@ inline IntBounds int_bounds(const Json& sc) {
   if (sc["exclusiveMaximum"].is_number() && sc["exclusiveMaximum"].as_number() <= -9.2e18) b.lo = INT64_MAX, b.hi = INT64_MIN;
   return b;
 }
+// a non-integer number schema's minimum / maximum / exclusiveMinimum / exclusiveMaximum bounds
+struct NumBounds {
+  bool on = false, ex_lo = false, ex_hi = false;
+  double lo = -INFINITY, hi = INFINITY;
+  bool empty() const {
+    return std::isnan(lo) || std::isnan(hi) || lo > hi || (lo == hi && (ex_lo || ex_hi));
+  }
+  bool contains(double v) const {
+    return std::isfinite(v) && (v > lo || (v == lo && !ex_lo)) && (v < hi || (v == hi && !ex_hi));
+  }
+  bool intersects(double a, bool inc_a, double z, bool inc_z) const {
+    if (a > z || (a == z && !(inc_a && inc_z))) return false;
+    if (z < lo || (z == lo && !(inc_z && !ex_lo))) return false;
+    if (a > hi || (a == hi && !(inc_a && !ex_hi))) return false;
+    return true;
+  }
+};
+inline NumBounds num_bounds(const Json& sc) {
+  NumBounds b;
+  if (sc["minimum"].is_number()) {
+    const double x = sc["minimum"].as_number();
+    if (std::isnan(x) || x > b.lo) b.lo = x, b.ex_lo = false;
+  }
+  if (sc["exclusiveMinimum"].is_number()) {
+    const double x = sc["exclusiveMinimum"].as_number();
+    if (std::isnan(x) || x > b.lo) b.lo = x, b.ex_lo = true;
+    else if (x == b.lo) b.ex_lo = true;
+  }
+  if (sc["maximum"].is_number()) {
+    const double x = sc["maximum"].as_number();
+    if (std::isnan(x) || x < b.hi) b.hi = x, b.ex_hi = false;
+  }
+  if (sc["exclusiveMaximum"].is_number()) {
+    const double x = sc["exclusiveMaximum"].as_number();
+    if (std::isnan(x) || x < b.hi) b.hi = x, b.ex_hi = true;
+    else if (x == b.hi) b.ex_hi = true;
+  }
+  b.on = sc.has("minimum") || sc.has("maximum") || sc.has("exclusiveMinimum") || sc.has("exclusiveMaximum");
+  return b;
+}
 // the string formats enforced, as patterns written from llama.cpp's grammars (common/json-schema-to-grammar.cpp), so
 // the same strings pass; nullptr for another format
 inline const char* format_pattern(const std::string& f) {
@@ -608,6 +648,77 @@ class Checker {
       if (a > UINT64_MAX / 10) return FAIL;
     }
   }
+  // Decimal neighbor of `mag` (digits, optional '.') shifted away from zero by 1 ULP at its last digit.
+  static double decimal_next_mag(const std::string& mag) {
+    std::string next = mag;
+    int carry = 1;
+    for (size_t k = next.size(); k-- > 0 && carry;) {
+      if (next[k] == '.') continue;
+      const int d = (next[k] - '0') + carry;
+      next[k] = (char)('0' + (d % 10));
+      carry = d / 10;
+    }
+    if (carry) next.insert(next.begin(), '1');
+    return std::strtod(next.c_str(), nullptr);
+  }
+  // a number under its node's bounds (num_bounds): exponent notation is disallowed on bounded floats so every prefix
+  // corresponds to an exact decimal interval with no dead-ends
+  mutable std::unordered_map<const Json*, NumBounds> num_rules_;
+  Res num_value(const Json& sc, const std::string& s, size_t& i) const {
+    auto it = num_rules_.find(&sc);
+    if (it == num_rules_.end()) it = num_rules_.emplace(&sc, num_bounds(sc)).first;
+    const NumBounds& b = it->second;
+    if (!b.on) return number(s, i, false);
+    if (b.empty()) return FAIL;
+    size_t j = i;
+    const Res res = number(s, j, false, false);
+    if (res == FAIL) return FAIL;
+    const bool neg = s[i] == '-';
+    if (neg && b.lo >= 0.0) return FAIL;
+    if (!neg && b.hi < 0.0) return FAIL;
+    const size_t end = res == DONE ? j : s.size();
+    const std::string tok = s.substr(i, end - i);
+    if (tok == "-") return PARTIAL;
+    if (res == DONE) {
+      const double v = std::strtod(tok.c_str(), nullptr);
+      if (!b.contains(v)) return FAIL;
+      i = j;
+      return DONE;
+    }
+    const std::string mag = neg ? tok.substr(1) : tok;
+    const size_t dot = mag.find('.');
+    if (dot != std::string::npos) {
+      const std::string trimmed = dot + 1 == mag.size() ? mag.substr(0, dot) : mag;
+      const double v = std::strtod(trimmed.c_str(), nullptr);
+      const double w = decimal_next_mag(trimmed);
+      if (!std::isfinite(v)) return FAIL;
+      if (neg ? b.intersects(-w, false, -v, true) : b.intersects(v, true, w, false)) {
+        i = s.size();
+        return PARTIAL;
+      }
+      return FAIL;
+    }
+    if (mag == "0") {
+      if (neg ? b.intersects(-1.0, false, 0.0, true) : b.intersects(0.0, true, 1.0, false)) {
+        i = s.size();
+        return PARTIAL;
+      }
+      return FAIL;
+    }
+    // Positive integer prefix p >= 1: adding digits/fraction spans U_{k>=0} [p * 10^k, (p + 1) * 10^k) (or negated).
+    const double p = std::strtod(mag.c_str(), nullptr);
+    if (!std::isfinite(p)) return FAIL;
+    for (double a = p, w = 1.0; std::isfinite(a); a *= 10.0, w *= 10.0) {
+      if (neg) {
+        if (-a < b.lo || (-a == b.lo && b.ex_lo)) return FAIL;
+        if (b.intersects(-(a + w), false, -a, true)) { i = s.size(); return PARTIAL; }
+      } else {
+        if (a > b.hi || (a == b.hi && b.ex_hi)) return FAIL;
+        if (b.intersects(a, true, a + w, false)) { i = s.size(); return PARTIAL; }
+      }
+    }
+    return FAIL;
+  }
   // allOf: components that only describe an object's members merge into one object schema (their properties and
   // required lists joined, a name in two of them taking both: {"allOf": [a, b]}), as llama.cpp builds one object rule
   // from them; checked one by one, strict mode's closed properties would refuse each other's keys. Other components
@@ -843,7 +954,7 @@ class Checker {
     if (c == '"') return has_type(sc, "string") ? str_value(sc, s, i) : FAIL;
     if (c == '-' || (c >= '0' && c <= '9')) {
       if (!has_type(sc, "number")) return FAIL;
-      return integer_only(sc) ? int_value(sc, s, i) : number(s, i, false);
+      return integer_only(sc) ? int_value(sc, s, i) : num_value(sc, s, i);
     }
     if (c == 't') return has_type(sc, "boolean") ? literal(s, i, "true") : FAIL;
     if (c == 'f') return has_type(sc, "boolean") ? literal(s, i, "false") : FAIL;
@@ -851,7 +962,7 @@ class Checker {
     return FAIL;
   }
 
-  static Res number(const std::string& s, size_t& i, bool integer) {
+  static Res number(const std::string& s, size_t& i, bool integer, bool allow_exp = true) {
     if (i < s.size() && s[i] == '-') ++i;
     if (i >= s.size()) return PARTIAL;
     if (s[i] == '0') ++i;
@@ -867,7 +978,7 @@ class Checker {
       if (i >= s.size()) return PARTIAL;
     }
     if (s[i] == 'e' || s[i] == 'E') {
-      if (integer) return FAIL;
+      if (integer || !allow_exp) return FAIL;
       ++i;
       if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
       if (i >= s.size()) return PARTIAL;
@@ -1115,10 +1226,8 @@ inline std::string unsupported(const Json& root, std::vector<std::string>* all =
       } else if (k == "minItems" || k == "maxItems" || k == "minLength" || k == "maxLength") {
         if (!count_ok(v)) ok = bad("\"" + k + "\" at " + here + " is not a non-negative integer");
       } else if (k == "minimum" || k == "maximum" || k == "exclusiveMinimum" || k == "exclusiveMaximum") {
-        // (on integers only, as llama.cpp: a number's bound has no exact prefix test here)
+        // (float bounds use exact decimal prefix checks; exponent notation is disallowed on bounded numbers)
         if (!v.is_number()) ok = bad("\"" + k + "\" at " + here + " is not a number");
-        else if (!integer_only(sc))
-          ok = bad("\"" + k + "\" at " + here + " is supported on \"type\": \"integer\" only, not on numbers");
       } else if (k == "format") {
         if (!v.is_string() || !format_pattern(v.str()))
           ok = bad("\"format\" " + v.dump() + " at " + here + " is not supported (date, time, date-time and uuid are)");
@@ -1158,10 +1267,13 @@ inline std::string unsupported(const Json& root, std::vector<std::string>* all =
       }
       if (!ok) return false;
     }
-    // (integer bounds no integer meets: no answer could be written)
+    // (bounds no value meets: no answer could be written)
     if (integer_only(sc)) {
       const IntBounds b = int_bounds(sc);
       if (b.on && b.lo > b.hi && !bad("no integer meets the bounds at " + at)) return false;
+    } else {
+      const NumBounds b = num_bounds(sc);
+      if (b.on && b.empty() && !bad("no number meets the bounds at " + at)) return false;
     }
     return true;
   };

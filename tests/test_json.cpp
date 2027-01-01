@@ -261,9 +261,40 @@ int main() {
                                              res(R"({"type":"integer","minimum":-9223372036854775808})", "-9223372036854775808 ") == jcon::DONE);
     check("integer bounds in a property", res(R"({"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":5}}})",
                                               "{\"n\": 6") == jcon::FAIL);
-    w = why(R"({"type":"number","minimum":0})");
-    printf("     (%s)\n", w.c_str());
-    check("400: minimum on a number", has(w, "minimum", "integer"));
+    check("400: minimum on a number accepted", why(R"({"type":"number","minimum":0})").empty());
+    w = why(R"({"type":"number","minimum":5,"maximum":4})");
+    check("400: number bounds nothing meets", has(w, "no number", "#"));
+    w = why(R"({"type":"number","minimum":1,"exclusiveMaximum":1})");
+    check("400: number exclusive bounds nothing meets", has(w, "no number", "#"));
+    // Decimal float bounds (exact prefix checks; exponent notation disallowed on bounded numbers)
+    const char* nf = R"({"type":"number","minimum":0.0,"maximum":1.0})";
+    check("number [0, 1]: valid decimals done, out-of-range refused early",
+          res(nf, "0 ") == jcon::DONE && res(nf, "0.25 ") == jcon::DONE && res(nf, "1 ") == jcon::DONE &&
+          res(nf, "1.0 ") == jcon::DONE && res(nf, "1.1") == jcon::FAIL && res(nf, "9") == jcon::FAIL &&
+          res(nf, "-") == jcon::FAIL && res(nf, "1e-2") == jcon::FAIL && res(nf, "0.") == jcon::PARTIAL);
+    check("unbounded number still allows exponent notation", res(R"({"type":"number"})", "1e-2 ") == jcon::DONE);
+    const char* nx = R"({"type":"number","exclusiveMinimum":0.0,"exclusiveMaximum":1.0})";
+    check("number (0, 1): edges and 1. refused",
+          res(nx, "0 ") == jcon::FAIL && res(nx, "1 ") == jcon::FAIL && res(nx, "1.") == jcon::FAIL &&
+          res(nx, "0.9") == jcon::PARTIAL && res(nx, "0.001 ") == jcon::DONE && res(nx, "0.") == jcon::PARTIAL);
+    const char* nn = R"({"type":"number","minimum":-0.5,"maximum":-0.1})";
+    check("number [-0.5, -0.1]: -0 and -0.2 partial, -0.25 done, -0 closed fail",
+          res(nn, "-") == jcon::PARTIAL && res(nn, "-0") == jcon::PARTIAL && res(nn, "-0.") == jcon::PARTIAL &&
+          res(nn, "-0.2") == jcon::PARTIAL && res(nn, "-0.25 ") == jcon::DONE && res(nn, "-0 ") == jcon::FAIL &&
+          res(nn, "-0.0 ") == jcon::FAIL && res(nn, "-0.6") == jcon::FAIL && res(nn, "0") == jcon::FAIL);
+    const char* nr = R"({"type":"number","minimum":10.5,"maximum":20.25})";
+    check("number [10.5, 20.25]: prefix monotonicity and out-of-range fail",
+          res(nr, "1") == jcon::PARTIAL && res(nr, "10.5 ") == jcon::DONE && res(nr, "10.4") == jcon::FAIL &&
+          res(nr, "2") == jcon::PARTIAL && res(nr, "20.2") == jcon::PARTIAL && res(nr, "20.25 ") == jcon::DONE &&
+          res(nr, "20.3") == jcon::FAIL && res(nr, "21") == jcon::FAIL && res(nr, "3") == jcon::FAIL);
+    const char* na = R"({"allOf":[{"type":"number","minimum":0.25},{"type":"number","maximum":0.75}]})";
+    check("allOf numbers: bounds joined",
+          res(na, "0.5 ") == jcon::DONE && res(na, "0.2 ") == jcon::FAIL && res(na, "0.8") == jcon::FAIL);
+    for (const char* valid : {"0.0 ", "0.001 ", "0.5 ", "0.999 ", "1.0 "}) {
+      const std::string vs(valid);
+      for (size_t k = 1; k + 1 < vs.size(); ++k)
+        check("bounded float prefix monotonicity", res(nf, vs.substr(0, k)) == jcon::PARTIAL);
+    }
     w = why(R"({"type":"integer","minimum":5,"maximum":4})");
     check("400: integer bounds nothing meets", has(w, "no integer", "#"));
     check("400: integer bounds accepted", why(R"({"type":"integer","minimum":0,"exclusiveMaximum":10})").empty());
@@ -312,7 +343,7 @@ int main() {
     jcon::unsupported(mk(R"({"type":"object","properties":{"u":{"type":"string","format":"uri"},"n":{"type":"number","maximum":3},
                             "x":{"uniqueItems":true}}})"), &all);
     for (const auto& m : all) printf("     (all: %s)\n", m.c_str());
-    check("tool schemas: every skipped keyword listed", all.size() == 3);
+    check("tool schemas: every skipped keyword listed", all.size() == 2);
 
     // (the review of #144: anchors per top-level branch; keywords beside $ref / anyOf; a pattern's nesting capped)
     const char* an = R"({"type":"string","pattern":"^a|b$"})";
