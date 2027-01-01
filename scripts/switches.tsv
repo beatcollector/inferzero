@@ -85,6 +85,7 @@ ARC_FA_SETS	attention	yes	docs	=2 DeepSeek-V4.1's 1-8 rows on the shared float a
 ARC_FA_SPLIT	attention	yes	docs	catalog + tuner
 ARC_FAIL_PASS	tests	no	docs	stays hidden: test / log / profile
 ARC_FAKE_OOM	tests	no	docs	stays hidden: test / log / profile
+ARC_FAKE_OOM_LIST	tests	no	docs	stays hidden: test / log / profile
 ARC_FFN_GELU	the prompt GEMMs	yes	kind	opt-in (KL-checked: Spark-X's gelu in the up product of prompt chunks, one launch fewer a layer): the box to measure, then the default where it wins
 ARC_FIT_PARTS	memory and the memory plan	no	docs	stays hidden: test / log / profile
 ARC_FN_AB32	a model's own path: Flash Next	yes	docs	registry row
