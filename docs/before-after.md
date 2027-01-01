@@ -96,9 +96,21 @@ That property is what every speed change is held to:
   | 38.6 GiB, the automatic size before | not done after 482 s | 4.2 | 62 |
 
   - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
-  - Linux' GPU drivers keep up to `pages_limit` (the ttm module, half the RAM, 22.6 GiB there) of host memory where it
-    is and move buffers out to shared memory beyond it. Likely that memory went round through the swap file; not proven.
-  - Now the part of a tier above that limit leaves 10 GiB free instead of 4: about 32.6 GiB there. Not timed yet.
+  - Now the part of a tier above what Linux' GPU drivers keep of host memory (`pages_limit` of the ttm module, half the
+    RAM, 22.6 GiB there) leaves 10 GiB free instead of 4: 32.7 GiB there. The automatic size again, the same model and
+    prompt (`tgr.0`; `fnw.0` before; MemFree and Shmem are the least and the most of samples 3 s apart):
+
+    | run | tier | time | swapped in | least MemFree | most Shmem |
+    |---|---|---|---|---|---|
+    | before, 8 tokens | 38.6 GiB | not done after 482 s | 62 GB | | |
+    | a1, 8 tokens | 32.7 GiB | 64 s | 0 | 3.1 GB | 0.5 GB |
+    | a2, 8 tokens | 32.8 GiB | 54 s | 0 | 3.1 GB | 0.1 GB |
+    | ca, 8 tokens, the file cache filled first | 32.8 GiB | 54 s | 0 | 2.1 GB | 0.1 GB |
+    | g0, 96 tokens | 32.7 GiB, 3 given back | 75 s | 2.4 GB | 0.6 GB | 13.1 GB |
+  - The prompt ran at 67.0 / 68.1 / 67.8 tok/s in a1 / a2 / ca.
+  - All four stood above `pages_limit`, so that is only the size from which more stays free, not the cause. In g0 the
+    free pages had run out at the end of the fill, with 9.9 GB available. It seems the driver moves its buffers out
+    under memory pressure where the file cache could have gone; that is a reading, not proven.
   - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
