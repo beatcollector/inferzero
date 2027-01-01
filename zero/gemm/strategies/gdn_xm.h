@@ -11,11 +11,14 @@
 // one token's gdn_recur goes on from it.
 //
 // conv_out_ holds (1) the conv's rows as halves in its first half and the blocks' decays and gates after them, o_ the
-// outputs as halves; then conv_out_ the rows of ssm_out's input as floats, which its rotation reads (H8Src).
+// outputs as halves; then, where ssm_out runs in H8 in one pass, conv_out_ the rows of its input as floats, which the
+// rotation reads (H8Src). Otherwise (two passes, Balanced and Precise; a weight or a chunk H8 does not take) the norm
+// leaves the int8 rows gated_norm_quant leaves, a scale per 32 values, with their residual's in two passes.
 
   int gx_mode() const {
     const char* e = getenv("ARC_GDN_XM");  // (read at each layer: runz --batch-cases compares its settings)
-    return e && *e ? atoi(e) : gemm_defaults().gdn_xm;
+    // (the kind's default for the models whose KL was run with a DeltaNet of other sums, as gdn_ahead's)
+    return e && *e ? atoi(e) : gdn_kl_checked() && !gdn_chunk_on() ? gemm_defaults().gdn_xm : 0;
   }
   std::string gx_nv() const { return " -DNV=" + std::to_string(hp.ssm_nv); }
   cl_kernel gx_recur_kernel(bool fused) {
@@ -23,34 +26,60 @@
     return kernel("gdnxm", big + (fused ? "-DGX_FUSE" : "-DGX_RECUR") + gx_nv(),
                   fused ? "gx_fuse" : "gx_recur");
   }
-  // A recurrence kernel this driver builds without a spill (its inline assembly changes registers in place: a value
-  // brought back from memory would be an old copy) and whose work-group it takes. Asked once a form
-  int gx_ok_[2] = {-1, -1};
-  bool gx_built(bool fused) {
-    int& ok = gx_ok_[fused];
-    if (ok < 0) {
-      try {
-        cl_kernel k = gx_recur_kernel(fused);
-        const uint32_t spill = kernel_spill(k);
-        ok = !spill && kernel_group_fits(k, fused ? hp.ssm_nv / hp.ssm_nk * 128 : 128);
-        if (ok) zlog::eprintf("inferzero: ARC_GDN_XM: prompt chunks' DeltaNet in blocks of 16 tokens%s\n",
-                              fused ? ", its convolution in the same launch" : "");
-        else zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n",
-                           spill ? "the kernel spills" : "the driver refuses its work-group");
-      } catch (const std::exception& e) {
-        ok = 0;
-        zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", e.what());
-      }
-    }
-    return ok == 1;
+  // rows: the norm's int8 rows, for a product that does not read the floats
+  std::string gx_norm_defs(bool rows) const {
+    return "-DGX_NORM" + gx_nv() + (hp.hc ? " -DGATE_SIGMOID" : "") +
+           (rows ? " -DGX_INT8" + (q2mm_ ? q2_defs_ : "") : "");
   }
+  // The kernels of a form, built before its first chunk: a recurrence this driver builds without a spill (its inline
+  // assembly changes registers in place: a value brought back from memory would be an old copy) and whose work-group it
+  // takes. Else today's kernels run. Asked once a form
+  std::map<std::string, bool> gx_ok_;
+  bool gx_built(bool fused, bool rows) {
+    const std::string norm = gx_norm_defs(rows), key = (fused ? "2 " : "1 ") + norm;
+    if (const auto it = gx_ok_.find(key); it != gx_ok_.end()) return it->second;
+    std::string why;
+    try {
+      cl_kernel k = gx_recur_kernel(fused);
+      if (kernel_spill(k)) why = "the kernel spills";
+      else if (!kernel_group_fits(k, fused ? hp.ssm_nv / hp.ssm_nk * 128 : 128))
+        why = "the driver refuses its work-group";
+      kernel("gdnxm", (fused ? "-DGX_GATES" : "-DGX_CONV") + gx_nv(), fused ? "gx_gates" : "gx_conv");
+      if (kernel_spill(kernel("gdnxm", norm, "gx_norm"))) why = "the norm's kernel spills";
+    } catch (const std::exception& e) {
+      why = e.what();
+    }
+    if (why.empty())
+      zlog::eprintf("inferzero: ARC_GDN_XM: prompt chunks' DeltaNet in blocks of 16 tokens%s%s\n",
+                    fused ? ", its convolution in the same launch" : "",
+                    !rows ? "" : q2mm_ ? ", int8 rows of two passes" : ", int8 rows");
+    else zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", why.c_str());
+    return gx_ok_[key] = why.empty();
+  }
+  // why this model, GPU or setup keeps today's kernels for every chunk (null: it takes the blocks)
+  const char* gx_refused() const {
+    return !cl_.xmx || cl_.sg8                       ? "for 16-lane XMX"
+           : tp_on()                                 ? "not for a tensor split (a shard's heads)"
+           : !gdn_fuse_                              ? "ARC_GDN_FUSE=0"
+           : max_chunk % 16                          ? "the prompt chunk is no multiple of 16"
+           : hp.gdn_steps != 1 || hp.gdn_gate_first  ? "another DeltaNet than Qwen's"
+           : hp.ssm_d_state != 128 || hp.ssm_nk != 16 || (hp.ssm_nv != 32 && hp.ssm_nv != 48) ||
+                     hp.conv_dim() != (32 + hp.ssm_nv) * 128 || hp.ssm_d_inner != hp.ssm_nv * 128
+               ? "heads of another shape"
+               : nullptr;
+  }
+  // (ssm_out reads the norm's floats: H8 in one pass, one scale a token)
+  bool gx_floats(const Layer& L, int Mp) const { return !q2mm_ && h8_row() && h8_takes(L.ssm_out, Mp); }
   bool gx_on(const Layer& L, int T, int Mp) {
     const int m = gx_mode();
-    return m > 0 && T > 8 && cl_.xmx && !cl_.sg8 && !fn_precise() && !q2mm_ && gdn_fuse_ && !spec_ && batch_.empty() &&
-           !dbg_rows && !dfl_ && !tp_on() && opt.pp_size <= 1 && max_chunk % 16 == 0 && hp.gdn_steps == 1 &&
-           !hp.gdn_gate_first && hp.ssm_d_state == 128 && hp.ssm_nk == 16 && (hp.ssm_nv == 32 || hp.ssm_nv == 48) &&
-           hp.conv_dim() == (32 + hp.ssm_nv) * 128 && L.ssm_out.K == hp.ssm_nv * 128 && h8_row() &&
-           h8_takes(L.ssm_out, Mp) && gx_built(m >= 2);
+    if (m <= 0 || T <= 8 || spec_ || !batch_.empty()) return false;
+    if (const char* no = gx_refused()) {
+      static std::once_flag said;
+      if (getenv("ARC_GDN_XM"))
+        std::call_once(said, [&] { zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", no); });
+      return false;
+    }
+    return gx_built(m >= 2, !gx_floats(L, Mp));
   }
   void gx_run(Layer& L, int T, int Mp, cl_mem qkv, cl_mem z, cl_mem ab, float eps_l2, int a_out) {
     const int tiles = (T + 15) / 16, C = hp.conv_dim(), nv = hp.ssm_nv;
@@ -90,14 +119,21 @@
       run("gdn_recur", k, 1, &g1, &l1);
     }
     if (kv_only_) return;  // (a prompt chunk's last layer: its states are written)
+    const bool rows = !gx_floats(L, Mp);
     {
-      cl_kernel k = kernel("gdnxm", "-DGX_NORM" + gx_nv() + (hp.hc ? " -DGATE_SIGMOID" : ""), "gx_norm");
-      set_args(k, 0, o_, z, L.ssm_norm, conv_out_, T, tiles, eps);
+      cl_kernel k = kernel("gdnxm", gx_norm_defs(rows), "gx_norm");
+      if (rows) {
+        h8_pre_live_ = false, h8_last_K_ = -1;  // (aq_ gets new rows: a rotation made before is no longer theirs)
+        set_args(k, 0, o_, z, L.ssm_norm, aq_, asc_, absum_, Mp, T, tiles, eps);
+      } else {
+        set_args(k, 0, o_, z, L.ssm_norm, conv_out_, T, tiles, eps);
+      }
       size_t gws[2] = {(size_t)nv * 16, (size_t)Mp / 16}, lws[2] = {16, 1};
       launch_bytes((uint64_t)T * nv * 128 * 10);
       run("gated_norm", k, 2, gws, lws);
     }
-    H8Src src(this, conv_out_);
+    std::optional<H8Src> src;
+    if (!rows) src.emplace(this, conv_out_);
     if (hp.streams()) tp_out_hc("gemm_ssm_out", L.ssm_out, Mp, a_out);
     else tp_out("gemm_ssm_out", L.ssm_out, Mp, a_out);
   }

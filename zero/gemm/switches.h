@@ -810,9 +810,9 @@
   int gdn_ahead() const {
     const int env = gdn_ahead_env();
     if (env >= 0) return env;
-    const bool checked = hp.arch == "qwen35" || hp.arch == "qwen35moe" || q4_forms();
-    return checked && !gdn_chunk_on() ? gemm_defaults().gdn_ahead : 0;
+    return gdn_kl_checked() && !gdn_chunk_on() ? gemm_defaults().gdn_ahead : 0;
   }
+  bool gdn_kl_checked() const { return hp.arch == "qwen35" || hp.arch == "qwen35moe" || q4_forms(); }
   std::string gdna_defs() const {
     return std::string("-cl-intel-256-GRF-per-thread") + (gdn_xemu() ? " -DGDN_XMX_EMU" : "");
   }

@@ -18,6 +18,7 @@
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups_short : enable
+#pragma OPENCL EXTENSION cl_intel_subgroups_char : enable
 #ifndef NV
 #define NV 32
 #endif
@@ -520,15 +521,70 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
 #else  // (SiLU)
 #define GX_GATED(x, z) ((x) * (z) / (1.0f + native_exp(-(z))))
 #endif
+#ifdef GX_INT8
+// A token's 128 values of head h as ops.cl quant_store16 leaves them with a scale per 32 values: the int8 row, and for
+// lane t of sc / sum the scales and the sums of 16 values of token t of the tile. The rest the int8 values miss goes
+// back in v (the residual's pass, -DQ2_AQ). Component c, lane l of v: value 16 c + l
+inline void gx_quant(float8* v, __global uchar* row, int t, float4* sc, int4* sum) {
+  const int lane = get_sub_group_local_id();
+  uchar8 k;
+  _Pragma("unroll") for (int i = 0; i < 4; ++i) {
+    const float2 x = (float2)(((float*)v)[2 * i], ((float*)v)[2 * i + 1]);
+    const float amax = sub_group_reduce_max(fmax(fabs(x.x), fabs(x.y))), inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+    const int2 q = convert_int2_rte(x * inv);
+    // (two sums, each within 16 x 127, in one: the high one takes the low one's borrow, undone where they are stored)
+    const int s = sub_group_reduce_add(q.x + q.y * 65536);
+    ((uchar*)&k)[2 * i] = (uchar)q.x, ((uchar*)&k)[2 * i + 1] = (uchar)q.y;
+    if (lane == t) ((float*)sc)[i] = amax / 127.0f, ((int*)sum)[i] = s;
+    ((float*)v)[2 * i] = x.x - (float)q.x * (amax / 127.0f);
+    ((float*)v)[2 * i + 1] = x.y - (float)q.y * (amax / 127.0f);
+  }
+  intel_sub_group_block_write_uc8(row, k);
+}
+// a tile's scales [NV 4][M] and sums [NV 8][M], lane t: token t
+inline void gx_quant_end(__global float* asc, __global ushort* absum, int h, int b, int M, float4 sc, int4 sum) {
+  _Pragma("unroll") for (int i = 0; i < 4; ++i) {
+    const int s = ((const int*)&sum)[i], lo = (int)(short)s;
+    intel_sub_group_block_write((__global uint*)asc + (size_t)(h * 4 + i) * M + b * 16,
+                                as_uint(((const float*)&sc)[i]));
+    intel_sub_group_block_write_us(absum + (size_t)(h * 8 + 2 * i) * M + b * 16, (ushort)lo);
+    intel_sub_group_block_write_us(absum + (size_t)(h * 8 + 2 * i + 1) * M + b * 16, (ushort)((s - lo) >> 16));
+  }
+}
+#endif
 // The rows of ssm_out's input: o to unit root mean square over a head times the norm's weights times the gate of z,
-// floats [M][NV 128] (what engine_h8.h's rotation reads), zeros from T on. grid (16 * NV, M / 16), local (16, 1)
+// zeros from T on. Floats [M][NV 128] (what engine_h8.h's rotation reads); -DGX_INT8: gated_norm_quant's int8 rows with
+// a scale per 32 values, and with -DQ2_AQ their residual's (the modes of two passes), for the products that read those.
+// grid (16 * NV, M / 16), local (16, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
-__kernel void gx_norm(__global const ushort* o, __global const float* z, __global const float* w, __global float* out,
+__kernel void gx_norm(__global const ushort* o, __global const float* z, __global const float* w,
+#ifdef GX_INT8
+    __global uchar* aq, __global float* asc, __global ushort* absum, int M,
+#else
+    __global float* out,
+#endif
     int T, int tiles, float eps) {
   const int h = get_group_id(0), b = get_group_id(1);
+#ifdef GX_INT8
+  float4 sc = 0.0f;
+  int4 sum = 0;
+#ifdef Q2_AQ
+  float4 sc2 = 0.0f;
+  int4 sum2 = 0;
+#endif
+  for (int tt = max(b * 16, T); tt < b * 16 + 16; ++tt) {
+    intel_sub_group_block_write_uc8(aq + (size_t)tt * NV * 128 + h * 128, (uchar8)0);
+#ifdef Q2_AQ
+    intel_sub_group_block_write_uc8(aq + Q2_AQ + (size_t)tt * NV * 128 + h * 128, (uchar8)0);
+#endif
+  }
+  if (b < tiles) {
+#else
   for (int tt = max(b * 16, T); tt < b * 16 + 16; ++tt)
     intel_sub_group_block_write8((__global uint*)out + (size_t)tt * NV * 128 + h * 128, (uint8)0);
   if (b >= tiles) return;
+  {
+#endif
   const float8 wv = as_float8(intel_sub_group_block_read8((__global const uint*)w));
   __global const ushort* op = o + ((size_t)h * tiles + b) * TB;
   _Pragma("unroll") for (int q = 0; q < 2; ++q) {  // (8 tokens: 4 pieces of 32 v each, a register of 16 pairs a token)
@@ -553,10 +609,25 @@ __kernel void gx_norm(__global const ushort* o, __global const float* z, __globa
         const float r = rsqrt(ss / 128.0f + eps) * rsqrt(128.0f);
         const float8 zv = as_float8(intel_sub_group_block_read8((__global const uint*)z + (size_t)tt * NV * 128 + h
             * 128));
+#ifdef GX_INT8
+        float8 y = GX_GATED(v * r * wv, zv);
+        gx_quant(&y, aq + (size_t)tt * NV * 128 + h * 128, tt & 15, &sc, &sum);
+#ifdef Q2_AQ
+        gx_quant(&y, aq + Q2_AQ + (size_t)tt * NV * 128 + h * 128, tt & 15, &sc2, &sum2);
+#endif
+#else
         intel_sub_group_block_write8((__global uint*)out + (size_t)tt * NV * 128 + h * 128,
                                      as_uint8(GX_GATED(v * r * wv, zv)));
+#endif
       }
     }
   }
+  }
+#ifdef GX_INT8
+  gx_quant_end(asc, absum, h, b, M, sc, sum);
+#ifdef Q2_AQ
+  gx_quant_end(asc + Q2_SC, absum + Q2_AB, h, b, M, sc2, sum2);
+#endif
+#endif
 }
 #endif
