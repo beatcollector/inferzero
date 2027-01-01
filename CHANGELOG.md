@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-- **MoE models on A-series cards: a memory shortage can no longer mix up experts.** With every expert on the card, the
-  kernels of several layers go to the GPU in one list. If the card ran out of memory just as such a list was handed over
-  (another program had taken some), the engine gave a part of its expert cache back and kept a place only for the last
-  layer's experts; the earlier layers could then compute with other experts, without an error. Now every layer in the
-  list keeps its experts, or the shortage is reported. Rare, and found by reading the code; other cards only with
-  `ARC_BATCH` set.
+- **MoE models: a memory shortage can no longer mix up experts where kernels are recorded in lists.** With every expert
+  on the card, the kernels of several layers go to the GPU in one list. If the card ran out of memory just as such a
+  list was handed over (another program had taken some), the engine gave a part of its expert cache back and kept a
+  place only for the last layer's experts; the earlier layers could then compute with other experts, without an error.
+  Now every layer in the list keeps its experts, or the shortage is reported. Rare, and found by reading the code. It
+  concerns A-series cards on Windows, the Arc 140T / 130T, every GPU under Linux's i915 driver, and any GPU with
+  `ARC_BATCH` set; an A-series card under Linux's xe driver sends a MoE model's kernels one by one and was not
+  affected.
 - **Files with 16-bit weights load faster and with less RAM** (reported by manoreken2, #131). The engine turns such
   matrices into 8 bits while loading, and the output head was first written out whole as floats: 2.65 GB for
   DeepSeek-V4.1's. It now goes 1,024 rows at a time, and every such matrix is written straight where it stays. On an
