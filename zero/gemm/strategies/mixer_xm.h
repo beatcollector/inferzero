@@ -37,6 +37,10 @@
     const int n = hx1_qend(T);
     return n ? " -DHX_QEND=" + std::to_string(n) : "";
   }
+  // (hx_down with the block before's output still to add)
+  std::string hx_pend_defs() const {
+    return "-DHX_DOWN -DHX_PEND -DHX_YB=" + std::to_string(hp.n_embd * 4 - 1);
+  }
   bool hx_on(int T) const { return hx_turned_ && T > 8; }
   // hc_gate_'s parts: down's sums [T][4][272] halves, the up projection's input [T][256] halves, the streams' weights
   // [T][4] floats (the last block's and the next one's), the block's input [T][E] halves
@@ -71,8 +75,8 @@
     size_t gws[2] = {64, tiles}, lws[2] = {16, 1};
     run("hc_conv", k, 2, gws, lws);
   }
-  // the streams += their weights times the block's output (hco_, floats)
-  void hx_add(int T) { hx_due_ = true, hx_flush(T); }
+  // the streams += their weights times the block's output (hco_, floats): by the next mixer of these rows where it
+  // follows at once (hx_down -DHX_PEND; the same bits), else here (hx_flush)
   void hx_flush(int T) {
     if (!hx_due_) return;
     cl_kernel k = hx_kernel("hx_add", "-DHX_ADD");
@@ -98,13 +102,15 @@
     }
     int tiles = (T + 63) / 64, MM = Mp;
     {
-      cl_kernel k = hx_kernel("hx_down", "-DHX_DOWN");
+      cl_kernel k = hx_kernel("hx_down", hx_due_ ? hx_pend_defs() : "-DHX_DOWN");
       float eps = hp.eps;
       set_args(k, 0, x_, hx_w_[b][0], hx_p(), hco_, hx_g(hx_gi_), hx_rinv(), eps);
       size_t ld = hp.hc_lr / 4, gd = (size_t)tiles * hp.hc_n * ld;  // (LR / 64 threads a group)
-      launch_bytes((uint64_t)T * hp.hce() * 2 + (uint64_t)hx_n() * hp.hce() * 2, 2ull * T * hx_n() * hp.hce(), false);
+      launch_bytes((uint64_t)T * (hp.hce() * 2 + (hx_due_ ? hp.hce() * 2 + hp.hce() * 4 : 0)) +
+                       (uint64_t)hx_n() * hp.hce() * 2,
+                   2ull * T * hx_n() * hp.hce(), false);
       run("hc_down", k, 1, &gd, &ld);
-      hx_gi_ ^= 1;
+      hx_due_ = false, hx_gi_ ^= 1;
     }
     {
       cl_kernel k = hx_kernel("hx_lo", "-DHX_LO");
@@ -187,16 +193,17 @@
   void hx_layer(Layer& L, int T, int Mp) {
     hc_pend_ld_ = -1;
     if (T <= 8) return hx1_layer(L, T, Mp);
-    if (&L == &layers_.front()) hx_live_.erase(x_);
+    if (&L == &layers_.front()) hx_live_.erase(x_), hx_due_ = false;  // (a cancelled pass may have left its marks)
     if (L.il == hp.ple_layer) hx_leave(T), ple_block(L, T, Mp);
     if (!hx_live_.count(x_)) hx_enter(T);
     hx_mix(L, 0, T, Mp);
     if (hp.recurrent(L.il)) layer_gdn(L, T, Mp);
     else layer_attn(L, T, Mp);
-    hx_add(T);
+    hx_due_ = true;
     hx_mix(L, 1, T, Mp);
     layer_moe(L, T, Mp);
-    hx_add(T);
+    hx_due_ = true;
+    if (!hc_lfuse_seq_) hx_flush(T);  // (another chunk's layer runs next, in the same output and weight rows)
     if (&L == &layers_.back()) hx_leave(T);
   }
 
@@ -257,7 +264,8 @@
         if (kernel_spill(hx_kernel(name, defs, big))) throw std::runtime_error(std::string(name) + " spills");
       };
       for (const char* k : {"hx_in", "hx_out"}) need(k, "-DHX_CONV");
-      need("hx_add", "-DHX_ADD"), need("hx_down", "-DHX_DOWN"), need("hx_lo", "-DHX_LO"), need("hx_up", "-DHX_UP");
+      need("hx_add", "-DHX_ADD"), need("hx_down", "-DHX_DOWN"), need("hx_down", hx_pend_defs());
+      need("hx_lo", "-DHX_LO"), need("hx_up", "-DHX_UP");
       need("hx_quant", "-DHX_QUANT", false);
       for (const char* k : {"hx_stage_down", "hx_stage_up"}) need(k, "-DHX_STAGET");
       for (int T = 1; T <= 8; ++T)

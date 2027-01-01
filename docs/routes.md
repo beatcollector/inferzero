@@ -66,8 +66,8 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `hc_xm.cl` | `hx1_down` | item 7 | Mixer strategy, the down projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_quant` | item 7 | Mixer strategy, the block input of 5-8 rows (up to 4: inside `hx1_up`) | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx1_up` | item 7 | Mixer strategy, the up projection of 1-8 rows | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_add` | item 7 | Mixer strategy, a block's output into a chunk's streams | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_down` | item 7 | Mixer strategy, a chunk's down projection and the streams' rms | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_add` | item 7 | Mixer strategy, a block's output into a chunk's streams where no mixer follows at once | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_down` | item 7 | Mixer strategy, a chunk's down projection and the streams' rms, the block before's output added first | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_in` | item 7 | Mixer strategy, a chunk's streams into tiles of 16-bit floats | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_lo` | item 7 | Mixer strategy, its low-rank rows and the streams' weights | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_out` | item 7 | Mixer strategy, and back to floats | KL against f32, the B580 | opt-in (`ARC_HC_XM`) |

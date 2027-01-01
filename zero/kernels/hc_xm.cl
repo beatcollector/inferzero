@@ -58,19 +58,12 @@ __kernel void hx_out(__global float* x, __global const ushort* xh, int r0, int T
 #endif
 
 #ifdef HX_ADD
-// x += g [token][stream] out [token][E]: where no mixer follows, or out is floats (else hx_down does it).
+// x += g [token][stream] out [token][E] floats: where no mixer follows at once (else hx_down does it, -DHX_PEND).
 // grid (16 * HC, T / 16), local (16, 1)
-#if defined(HX_OUTT)  // (halves in tiles of 16 tokens by 128 values, [t / 16][E / 128][16][128])
-#define HX_OT ushort
-#define HX_OR(t, i, q) convert_float8(as_half8(intel_sub_group_block_read_us8(out + ((size_t)(t) * (E / 128) \
-    + (q) / 8) * 2048 + (i) * 128)))
-#else
-#define HX_OT float
 #define HX_OR(t, i, q) as_float8(intel_sub_group_block_read8((__global const uint*)out + (size_t)((t) * 16 + (i)) * E \
     + (q) * 16))
-#endif
 __attribute__((intel_reqd_sub_group_size(16)))
-__kernel void hx_add(__global ushort* xh, __global const HX_OT* out, __global const float* g) {
+__kernel void hx_add(__global ushort* xh, __global const float* out, __global const float* g) {
   const int c = get_group_id(0), t = get_group_id(1), lane = get_sub_group_local_id();
   const float gl = g[(size_t)(t * 16 + lane) * HC + c];
   __attribute__((opencl_unroll_hint(1))) for (int q = 0; q < E / 16; q += 8) {
@@ -106,26 +99,29 @@ __kernel void hx_add(__global ushort* xh, __global const HX_OT* out, __global co
           "dpas.hf.hf.8.8 (M1_NM, 16) CH.0 CH.0 WU.0 AH(0,0)\n}\n" :: "rw"(c), "rw"(a), "rw"(w));
 
 #ifdef HX_DOWN
-// 16 tokens' 16 values, x of them in: a tile's rows are 128 values, 256 bytes
-#define HX_LDY1(v, p, \
-    x) __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d16.16x16nn flat[%1,0xFF,0xF,0xFF,%2,0x0]\n" : "=rw"(v) \
-    : "rw"((ulong)(p)), "rw"(x));
-#define HX_LDY(v, p, \
-    x) __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d16.16x16nn flat[%1,0xFF,0xF,0xFF,%2,0x0]\n" :: "rw"(v), \
-    "rw"((ulong)(p)), "rw"(x));
-#define HX_MR(r, a, \
-    n) "mad (M1_NM, 16) DV(" #r "," #a ")<1> YV(" #r "," #a ")<1;1,0> GV(0," #n ")<0;1,0> XV(" #r "," #a ")<1;1,0>\n"
-#define HX_MADS HX_MR(0, 0, 0) HX_MR(0, 16, 1) HX_MR(1, 0, 2) HX_MR(1, 16, 3) HX_MR(2, 0, 4) HX_MR(2, 16, 5) HX_MR(3, \
-    0, 6) HX_MR(3, 16, 7) \
-  HX_MR(4, 0, 8) HX_MR(4, 16, 9) HX_MR(5, 0, 10) HX_MR(5, 16, 11) HX_MR(6, 0, 12) HX_MR(6, 16, 13) HX_MR(7, 0, \
-      14) HX_MR(7, 16, 15)
+// 16 tokens' 16 floats, x of them in: rows of E floats
+#define HX_STR1(x) #x
+#define HX_STR(x) HX_STR1(x)
+#define HX_YW HX_STR(HX_YB) ",0xF," HX_STR(HX_YB)
+#define HX_PFY(p, x) __asm__ volatile("lsc_load_block2d.ugm.ca.ca (M1_NM, 1) %%null:d32.16x16nn flat[%0," HX_YW \
+    ",%1,0x0]\n" :: "rw"((ulong)(p)), "rw"(x));
+#define HX_LDY(v, p, x) __asm__ volatile("lsc_load_block2d.ugm (M1_NM, 1) %0:d32.16x16nn flat[%1," HX_YW ",%2,0x0]\n" \
+    : "=rw"(v) : "rw"((ulong)(p)), "rw"(x));
+// (token n's 16 values, four registers of sums in turn: computed in floats and rounded once, as hx_add does)
+#define HX_MR(r, a, n, v) \
+  "mov (M1_NM, 16) TV(" #v ",0)<1> XV(" #r "," #a ")<1;1,0>\n" \
+  "mad (M1_NM, 16) TV(" #v ",0)<1> YV(" #n ",0)<1;1,0> GV(0," #n ")<0;1,0> TV(" #v ",0)<1;1,0>\n" \
+  "mov (M1_NM, 16) DV(" #r "," #a ")<1> TV(" #v ",0)<1;1,0>\n"
+#define HX_MADS HX_MR(0, 0, 0, 0) HX_MR(0, 16, 1, 1) HX_MR(1, 0, 2, 2) HX_MR(1, 16, 3, 3) HX_MR(2, 0, 4, 0) \
+  HX_MR(2, 16, 5, 1) HX_MR(3, 0, 6, 2) HX_MR(3, 16, 7, 3) HX_MR(4, 0, 8, 0) HX_MR(4, 16, 9, 1) HX_MR(5, 0, 10, 2) \
+  HX_MR(5, 16, 11, 3) HX_MR(6, 0, 12, 0) HX_MR(6, 16, 13, 1) HX_MR(7, 0, 14, 2) HX_MR(7, 16, 15, 3)
 #define HX_YD(d, \
     x) "{\n.decl DV v_type=G type=hf num_elts=256 alias=<" d ",0>\n.decl XV v_type=G type=hf num_elts=256 alias=<" x \
     ",0>\n"
-// d = x + g y. g: a half a lane, the lane's token's
-#define HX_PLUS1(d, x, y, g) __asm__ volatile(HX_YD("%0", \
-    "%1") ".decl YV v_type=G type=hf num_elts=256 alias=<%2,0>\n.decl GV v_type=G type=hf num_elts=16 alias=<%3,0>\n" \
-    HX_MADS "}\n" : "=rw"(d) : "rw"(x), "rw"(y), "rw"(g));
+// d = x + g y, x and d halves. g: a float a lane, the lane's token's
+#define HX_PLUS1(d, x, y, g) __asm__ volatile(HX_YD("%0", "%1") \
+    ".decl YV v_type=G type=f num_elts=256 alias=<%2,0>\n.decl GV v_type=G type=f num_elts=16 alias=<%3,0>\n" \
+    ".decl TV v_type=G type=f num_elts=64 align=GRF\n" HX_MADS "}\n" : "=rw"(d) : "rw"(x), "rw"(y), "rw"(g));
 // s [token][16] += x^2 in floats
 #define HX_SR(r, a, \
     n) "mad (M1_NM, 16) SV(" #n ",0)<1> XV(" #r "," #a ")<1;1,0> XV(" #r "," #a ")<1;1,0> SV(" #n ",0)<1;1,0>\n"
@@ -154,13 +150,14 @@ __kernel void hx_add(__global ushort* xh, __global const HX_OT* out, __global co
 // p [t / 16][stream][16 outputs' group][16 tokens][16 outputs] halves: the down projection's sums over each stream
 // alone (x, whose 1 / rms comes after). w: the staged rows, [output group of 16][stream][k / 16][8][16] pairs of
 // halves, the norm's weights in them. rinv [token][stream]: 1 / rms of the streams.
-// -DHX_PEND: hx_add's work first, the output of the block before (halves in tiles, HX_OUTT's) added to the streams,
-// which are written back. A work-group of LR / 64 threads (4, 5) takes 64 tokens of a stream. The first four read 16 of
-// them each, add, write them back in their place and leave them in local memory (their own 16 times the inject outputs
-// besides); then each multiplies all 64 by its 64 outputs: a piece of the streams is read from memory once, and a piece
-// of the rows serves 64 tokens. One thread for 16 tokens and all outputs took 2.27 ms instead of 1.69: four times the
-// rows' bytes from the L2 cache; two launches, hx_add and the product, 1.56 + 1.05. grid (tiles of 64 tokens * HC * LR
-// / 4), local LR / 4
+// -DHX_PEND: hx_add's work first, bit for bit: the output of the block before, floats [token][E] (out, its weights g),
+// added to the streams, which are written back. HX_YB: out's row in bytes less 1.
+// A work-group of LR / 64 threads (4, 5) takes 64 tokens of a stream. The first four read 16 of them each, add, write
+// them back in their place and leave them in local memory (their own 16 times the inject outputs besides); then each
+// multiplies all 64 by its 64 outputs: a piece of the streams is read from memory once, and a piece of the rows
+// serves 64 tokens. One thread for 16 tokens and all outputs took 2.27 ms instead of 1.69: four times the rows' bytes
+// from the L2 cache; two launches, hx_add and the product, 1.56 + 1.05. grid (tiles of 64 tokens * HC * LR / 4),
+// local LR / 4
 #define HX_ZERO(g) HX_DEF4(c##g##0) HX_DEF4(c##g##1) HX_DEF4(c##g##2) HX_DEF4(c##g##3)
 #define HX_CA(g) ushort16 c##g##0, c##g##1, c##g##2, c##g##3; HX_ZERO(g)
 #define HX_WL1(s, g) HX_LD1(w##s, wp + (size_t)(g) * WG, "0x0")
@@ -175,7 +172,7 @@ __kernel void hx_add(__global ushort* xh, __global const HX_OT* out, __global co
 #define HX_R4(g) HX_MUL(c##g##0, b0, w##g) HX_MUL(c##g##1, b1, w##g) HX_MUL(c##g##2, b2, w##g) HX_MUL(c##g##3, b3, w##g)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_down(__global ushort* xh, __global const ushort* w, __global ushort* p,
-                      __global const ushort* out, __global const float* g, __global float* rinv, float eps) {
+                      __global const float* out, __global const float* g, __global float* rinv, float eps) {
   __local ushort sl[2 * 4 * 256] __attribute__((aligned(64)));
   const int th = get_sub_group_id(), me = min(th, 3), lane = get_sub_group_local_id(), c = get_group_id(0) % HC, g0 = th
       * 4;
@@ -183,14 +180,14 @@ __kernel void hx_down(__global ushort* xh, __global const ushort* w, __global us
   const int t = get_group_id(0) / HC * 4;
   const size_t WG = (size_t)HC * (E / 16) * 256;
   __global ushort *x0 = xh + HX_AT(t + me, c, 0), *pp = p + (size_t)(t * HC + c) * NGR * 256;
-  __global const ushort *wp = w + (size_t)g0 * WG + (size_t)c * (E / 16) * 256, *yt = out + (size_t)(t + me) * (E / 128)
-      * 2048;
+  __global const ushort* wp = w + (size_t)g0 * WG + (size_t)c * (E / 16) * 256;
+  __global const float* yt = out + (size_t)(t + me) * 16 * E;
   ushort16 xn, w0, w1, w2, w3, w4;
   HX_LD1(xn, x0, "0x0")
 #ifdef HX_PEND
-  const half gl = convert_half(g[(size_t)((t + me) * 16 + lane) * HC + c]);
-  ushort16 yn;
-  HX_LDY1(yn, yt, 0)
+  const float gl = g[(size_t)((t + me) * 16 + lane) * HC + c];
+  const int y0 = 0;
+  HX_PFY(yt, y0)
 #endif
   HX_WL1(0, 0) HX_WL1(1, 1) HX_WL1(2, 2) HX_WL1(3, 3) HX_WL1(4, NGR - 1 - g0)
   HX_CA(0) HX_CA(1) HX_CA(2) HX_CA(3)
@@ -203,10 +200,13 @@ __kernel void hx_down(__global ushort* xh, __global const ushort* w, __global us
     if (rd) {
       half16 a;
 #ifdef HX_PEND
-      HX_PLUS1(a, xn, yn, gl)
+      // (out's piece, 16 registers: no room for them beside b0 .. b3, so the piece after it is asked into the L1 cache)
+      const int yx = k * 16, yp = min(yx + 16, E - 16);
+      float16 y;
+      HX_LDY(y, yt, yx)
+      HX_PFY(yt, yp)
+      HX_PLUS1(a, xn, y, gl)
       wr16(x0, as_ushort16(a));
-      const int ya = (k + 1) / 8 * 2048, yx = (k + 1) % 8 * 16;
-      HX_LDY(yn, yt + ya, yx)
 #else
       HX_SAME(a, xn)
 #endif
