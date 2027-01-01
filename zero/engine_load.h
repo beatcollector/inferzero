@@ -1410,6 +1410,13 @@
     const GgufTensor& lt = hp.n_embd_file ? lt_pad : tp_head(lt_full);
     lm_head_.N = (int)lt.dims[1];
     lm_head_.K = (int)lt.dims[0];
+    // (a requantized head, 1,024 rows at a time: the whole head as floats first was 2.65 GB of RAM for 129,280 x
+    //  5,120, reported by manoreken2, 2027-01-01; the same bytes, tests/test_quant_rows.cpp)
+    auto head_as = [&](uint32_t to) {
+      return host_rows(matrix_bytes(to, lm_head_.N, lm_head_.K), [&] {
+        return requant_rows(to, lt.type, lt.data, matrix_bytes(lt.type, 1, lm_head_.K), lm_head_.N, lm_head_.K);
+      });
+    };
     // (ARC_HEAD_Q=q4_0 / q5_0, 2026-11-24, Inkling 2's I2 step 5, opt-in with its own KL run: the head requantized
     //  to 4.5 / 5.5 bits from any type it has, 0.49 -> 0.26 / 0.32 GB on Inkling 2 Mini, read once a token;
     //  ARC_HEAD_Q4 = q4_0, float heads only as before)
@@ -1417,12 +1424,7 @@
     const uint32_t want = hq == "q4_0" ? GGML_Q4_0 : hq == "q5_0" ? GGML_Q5_0 : 0;
     if (!hq.empty() && !want) throw std::runtime_error("ARC_HEAD_Q: q4_0 or q5_0");
     if (want && lt.type != want && lm_head_.K % 32 == 0) {
-      const HostRows qh = host_rows(matrix_bytes(want, lm_head_.N, lm_head_.K), [&] {
-        std::vector<float> v((size_t)lm_head_.N * lm_head_.K);
-        dequant_row(lt.type, lt.data, (int)v.size(), v.data());
-        return want == GGML_Q4_0 ? quantize_rows_q4_0(v.data(), lm_head_.N, lm_head_.K)
-                                 : quantize_rows_q5_0(v.data(), lm_head_.N, lm_head_.K);
-      });
+      const HostRows qh = head_as(want);
       lm_head_.type = want;
       lm_head_.raw = upload_padded(want, qh.data(), qh.size());
       lm_head_.host = up_host_;  // (before load_draft_head's own upload)
@@ -1432,12 +1434,7 @@
     } else if (lt.type == GGML_F32 || lt.type == GGML_F16 || lt.type == GGML_BF16) {
       const bool q4 = getenv("ARC_HEAD_Q4") != nullptr;
       lm_head_.type = q4 ? GGML_Q4_0 : GGML_Q8_0;
-      const HostRows q8 = host_rows(matrix_bytes(lm_head_.type, lm_head_.N, lm_head_.K), [&] {
-        std::vector<float> v((size_t)lm_head_.N * lm_head_.K);
-        dequant_row(lt.type, lt.data, (int)v.size(), v.data());
-        return q4 ? quantize_rows_q4_0(v.data(), lm_head_.N, lm_head_.K)
-                  : quantize_rows_q8_0(v.data(), lm_head_.N, lm_head_.K);
-      });
+      const HostRows q8 = head_as(lm_head_.type);
       lm_head_.raw = upload_padded(lm_head_.type, q8.data(), q8.size());
       lm_head_.host = up_host_;  // (before load_draft_head's own upload)
       load_draft_head(lm_head_.type, q8.data(), q8.size());  // (ARC_MTP_VOCAB: engine_drafters.h)
