@@ -664,7 +664,8 @@ __kernel void gx_norm_rot(__global const ushort* o, __global const float* z, __g
   __local float red[4 * (NV / 8)];
   const int m = get_group_id(1) * 4, bk = get_sub_group_id(), lane = get_sub_group_local_id();
   const float8 wv = as_float8(intel_sub_group_block_read8((__global const uint*)w));
-  ushort8 a[16];  // (two tokens a read: head i / 2, its values 64 (i % 2) + 16 c + lane of the read's token u: component 4 u + c)
+  // (two tokens a read: head i / 2, its values 64 (i % 2) + 16 c + lane of the read's token u: component 4 u + c)
+  ushort8 a[16];
   _Pragma("unroll") for (int t = 0; t < 4; ++t) {
     if (t % 2 == 0 && m + t < T) {
       _Pragma("unroll") for (int i = 0; i < 16; ++i) {
