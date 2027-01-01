@@ -83,8 +83,8 @@ That property is what every speed change is held to:
 - **2027-01-01, Qwen4's mixers in 16-bit floats, fast mode, the default on the B-series, Lunar and Panther Lake**
   (`zero/kernels/hc_xm.cl`, `zero/gemm/strategies/mixer_xm.h`; `ARC_HC_XM`, `GpuDefaults::hc_xm`). From
   MarkusSecundus's fork for the Arc 140V (NOTICE), changed: a prompt's streams stay halves in tiles between the mixers,
-  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's input
-  inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
+  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's
+  input inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
   - Prompts, tok/s, two turns each:
 
     | Part of the model | 4,096 tokens | 1,024 tokens |
@@ -101,9 +101,10 @@ That property is what every speed change is held to:
     0.01849, code 0.02245 -> 0.02219; the same top token 1,908 -> 1,908 and 1,918 -> 1,912.
   - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
   - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
-  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at once. The Arc 140V /
-    130V and the B390 by architecture, not timed: Panther Lake reports 10 threads an engine, but its builds of these
-    kernels with 128 registers run 8 and those with 256 run 4, the B580's group sizes, and none of them spills.
+  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at
+    once. The Arc 140V / 130V and the B390 by architecture, not timed: Panther Lake reports 10 threads an engine, but
+    its builds of these kernels with 128 registers run 8 and those with 256 run 4, the B580's group sizes, and none of
+    them spills.
 
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one
