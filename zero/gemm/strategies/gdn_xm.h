@@ -10,6 +10,9 @@
 // a chunk is it held in halves. So saved chats, checkpoints, slots and a draft's replay read what they always read, and
 // one token's gdn_recur goes on from it.
 //
+// ARC_GDN_XM_ST=1, with either: the state's decay kept apart from its halves, in one 32-bit float a head (-DGX_ST), so
+// that a block's decay rounds nothing.
+//
 // conv_out_ holds (1) the conv's rows as halves in its first half and the blocks' decays and gates after them, o_ the
 // outputs as halves; then, where ssm_out runs in H8 in one pass, conv_out_ the rows of its input as floats, which the
 // rotation reads (H8Src). Otherwise (two passes, Balanced and Precise; a weight or a chunk H8 does not take) the norm
@@ -21,9 +24,13 @@
     return e && *e ? atoi(e) : gdn_kl_checked() && !gdn_chunk_on() ? gemm_defaults().gdn_xm : 0;
   }
   std::string gx_nv() const { return " -DNV=" + std::to_string(hp.ssm_nv); }
+  static bool gx_st() {
+    const char* e = getenv("ARC_GDN_XM_ST");  // (read at each layer, as gx_mode)
+    return e && atoi(e) != 0;
+  }
   cl_kernel gx_recur_kernel(bool fused) {
     const std::string big = "-cl-intel-256-GRF-per-thread ";
-    return kernel("gdnxm", big + (fused ? "-DGX_FUSE" : "-DGX_RECUR") + gx_nv(),
+    return kernel("gdnxm", big + (fused ? "-DGX_FUSE" : "-DGX_RECUR") + gx_nv() + (gx_st() ? " -DGX_ST" : ""),
                   fused ? "gx_fuse" : "gx_recur");
   }
   // rows: the norm's int8 rows, for a product that does not read the floats
@@ -36,7 +43,7 @@
   // takes. Else today's kernels run. Asked once a form
   std::map<std::string, bool> gx_ok_;
   bool gx_built(bool fused, bool rows) {
-    const std::string norm = gx_norm_defs(rows), key = (fused ? "2 " : "1 ") + norm;
+    const std::string norm = gx_norm_defs(rows), key = (fused ? "2 " : "1 ") + std::string(gx_st() ? "s " : "") + norm;
     if (const auto it = gx_ok_.find(key); it != gx_ok_.end()) return it->second;
     std::string why;
     try {
@@ -50,8 +57,8 @@
       why = e.what();
     }
     if (why.empty())
-      zlog::eprintf("inferzero: ARC_GDN_XM: prompt chunks' DeltaNet in blocks of 16 tokens%s%s\n",
-                    fused ? ", its convolution in the same launch" : "",
+      zlog::eprintf("inferzero: ARC_GDN_XM: prompt chunks' DeltaNet in blocks of 16 tokens%s%s%s\n",
+                    fused ? ", its convolution in the same launch" : "", gx_st() ? ", the state's decay apart" : "",
                     !rows ? "" : q2mm_ ? ", int8 rows of two passes" : ", int8 rows");
     else zlog::eprintf("inferzero: ARC_GDN_XM: today's DeltaNet kept: %s\n", why.c_str());
     return gx_ok_[key] = why.empty();

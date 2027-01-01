@@ -136,6 +136,29 @@ inline ushort16 gx_cp(ushort16 v) {
           "mul (M1_NM, 32) SV(5,0)<1> SV(5,0)<1;1,0> %1(0,0)<0;1,0>\n" \
           "mul (M1_NM, 32) SV(6,0)<1> SV(6,0)<1;1,0> %1(0,0)<0;1,0>\n" \
           "mul (M1_NM, 32) SV(7,0)<1> SV(7,0)<1;1,0> %1(0,0)<0;1,0>\n}\n" :: "rw"(s), "rw"(f));
+#ifdef GX_ST
+// -DGX_ST (ARC_GDN_XM_ST=1): the state is s 2^ex, ex one float a head in (-1, 0], so that a block only ever halves s,
+// which is exact (but for values under 6.1e-5, by 3e-8 at most). Without it s is multiplied by the block's decay as a
+// half and rounded: a decay near 1 became 1 or the next half below it, and the error grew with the prompt. The true
+// state's largest values are at most doubled in s.
+// gx_step: after a block whose decays sum to Ll (a power of 2; -100 at least: a decay of 0 is -inf), ex is the new one,
+// up what a value added to the state is multiplied by to be added to s; returns what s is multiplied by
+inline half gx_step(float Ll, float* ex, float* up) {
+  const float e = fmax(*ex + Ll, -100.0f), w = floor(-e);
+  *ex = e + w, *up = native_exp2(-*ex);
+  return convert_half(native_exp2(-w));
+}
+#define GX_ST0 float ex = 0.0f;
+#define GX_DECAY(L) native_exp2((L) + ex)
+#define GX_NEXT float up; const half cl = gx_step(Ll, &ex, &up); \
+    const ushort16 D2 = as_ushort16(D * convert_half(rl * up));
+#define GX_OUT(x) (convert_float(x) * native_exp2(ex))
+#else
+#define GX_ST0
+#define GX_DECAY(L) native_exp2(L)
+#define GX_NEXT const ushort16 D2 = as_ushort16(D * convert_half(rl)); const half cl = convert_half(native_exp2(Ll));
+#define GX_OUT(x) convert_float(x)
+#endif
 // 16 of a tile's 128 channels from channel 16 i, a tile [16 tokens][128] halves: as rows of tokens (R), as 8 pairs of
 // channels by 16 tokens (T: a transposed read of double words), as 8 pairs of tokens by 16 channels (V)
 #define GX_LDR(v, p, i) { const int x_ = 16 * (i); \
@@ -177,6 +200,7 @@ __kernel void gx_recur(__global const ushort* y, __global const float* g, __glob
       + (size_t)(2 * NK + h) * tiles * TB;
   __global const uint* gp = (__global const uint*)g + (size_t)h * tiles * 32;
   __global ushort* op = o + (size_t)h * tiles * TB + sl * 256;
+  GX_ST0
   __attribute__((opencl_unroll_hint(1))) for (int b = 0; b < tiles; ++b, qp += TB, kp += TB, vp += TB, gp += 32, op +=
       TB) {
     if (b + PF < tiles) {  // (an eighth of the k and q rows each, and the item's own share of v)
@@ -196,7 +220,7 @@ __kernel void gx_recur(__global const ushort* y, __global const float* g, __glob
         GX_M(6) GX_M(7)
     const half16 P = as_half16(gx_cp(p)), U = as_half16(gx_cp(u)), G = as_half16(gx_cp(gg)), H = as_half16(gx_cp(hh));
     // the block's 16 x 16 system
-    const float L = lb.x, be = lb.y, c = native_exp2(L), Ll = sub_group_broadcast(L, 15), rl = native_exp2(Ll - L);
+    const float L = lb.x, be = lb.y, c = GX_DECAY(L), Ll = sub_group_broadcast(L, 15), rl = native_exp2(Ll - L);
     float n[16];
     uint8 mv, hv;
     {
@@ -236,8 +260,7 @@ __kernel void gx_recur(__global const ushort* y, __global const float* g, __glob
     _Pragma("unroll") for (int j = 0; j < 8; ++j) ((uint*)&ow)[j] = as_uint((half2)(((const half*)&O)[2 * j],
         ((const half*)&O)[2 * j + 1]));
     intel_sub_group_block_write8((__global uint*)op, ow);
-    const ushort16 D2 = as_ushort16(D * convert_half(rl));
-    const half cl = convert_half(native_exp2(Ll));
+    GX_NEXT
 #define GX_U(i) GX_SCL(s##i, cl) GX_MUL(s##i, D2, kv##i)
     GX_8(GX_U)
   }
@@ -247,7 +270,7 @@ __kernel void gx_recur(__global const ushort* y, __global const float* g, __glob
     __global float* so = Sout + ((size_t)h * 128 + sl * 16) * 128;
     _Pragma("unroll") for (int j = 0; j < 16; ++j) {
       float8 r;
-#define GX_OT(i) r.s##i = convert_float(((const half*)&e##i)[j]);
+#define GX_OT(i) r.s##i = GX_OUT(((const half*)&e##i)[j]);
       GX_8(GX_OT)
       intel_sub_group_block_write8((__global uint*)so + j * 128, as_uint8(r));
     }
@@ -390,6 +413,7 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
   }
   __global const uint* gp = (__global const uint*)g + (size_t)h * tiles * 32;
   __global ushort* op = o + (size_t)h * tiles * TB + sl * 256;
+  GX_ST0
   __attribute__((opencl_unroll_hint(1))) for (int b = -1; b < tiles; ++b) {
     if (b + 1 < tiles) {  // block b + 1 convolved, into local memory; its rows' squares, this slice's part
       const uint to = sb + ((b + 1) & 1) * FS_B;
@@ -451,7 +475,7 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
     const half16 P = as_half16(gx_cp(p)), U = as_half16(gx_cp(u)), G = as_half16(gx_cp(gg)), H = as_half16(gx_cp(hh));
     // the block's 16 x 16 system
     // (nk: k's rows at unit length, in the factors that multiply them)
-    const float L = lb.x, be = lb.y, c = native_exp2(L), Ll = sub_group_broadcast(L, 15), rl = native_exp2(Ll - L) * nk,
+    const float L = lb.x, be = lb.y, c = GX_DECAY(L), Ll = sub_group_broadcast(L, 15), rl = native_exp2(Ll - L) * nk,
         bk = be * nk, Lk = L - log2(nk);
     float n[16];
     uint8 mv, hv;
@@ -493,8 +517,7 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
         ((const half*)&O)[2 * j + 1]));
     intel_sub_group_block_write8((__global uint*)op, ow);
     gp += 32, op += TB;
-    const ushort16 D2 = as_ushort16(D * convert_half(rl));
-    const half cl = convert_half(native_exp2(Ll));
+    GX_NEXT
 #define GX_U(i) GX_SCL(s##i, cl) GX_MUL(s##i, D2, kv##i)
     GX_8(GX_U)
     }
@@ -506,7 +529,7 @@ __kernel void gx_fuse(__global const float* qkv, __global const float* cstate, _
     __global float* so = Sout + ((size_t)h * 128 + sl * 16) * 128;
     _Pragma("unroll") for (int j = 0; j < 16; ++j) {
       float8 r;
-#define GX_OT(i) r.s##i = convert_float(((const half*)&e##i)[j]);
+#define GX_OT(i) r.s##i = GX_OUT(((const half*)&e##i)[j]);
       GX_8(GX_OT)
       intel_sub_group_block_write8((__global uint*)so + j * 128, as_uint8(r));
     }
