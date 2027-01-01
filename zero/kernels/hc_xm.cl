@@ -475,8 +475,11 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
       const uint8 rr = b & 1 ? r1 : r0;
       if (b & 1) {
         const int n = b + 1;
-        if (n < SL / 32) { const int at = (n / 8 * 68 + 4 + n % 8 * 8) * 16; r0 = intel_sub_group_block_read8(wp + at), r1 =
-            intel_sub_group_block_read8(wp + at + 128); if (n == 8) sc = intel_sub_group_block_read4(wp + 68 * 16); }
+        if (n < SL / 32) {
+          const int at = (n / 8 * 68 + 4 + n % 8 * 8) * 16;
+          r0 = intel_sub_group_block_read8(wp + at), r1 = intel_sub_group_block_read8(wp + at + 128);
+          if (n == 8) sc = intel_sub_group_block_read4(wp + 68 * 16);
+        }
       }
       _Pragma("unroll") for (int h = 0; h < 2; ++h) {
         uint8 pw;
