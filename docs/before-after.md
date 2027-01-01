@@ -113,6 +113,10 @@ That property is what every speed change is held to:
     fill and were back within 12 s. What sets that off is open. All seven stood above `pages_limit`, so that is only the
     size from which more stays free. MemFree was as low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file
     cache filled first, and Shmem stayed at 0.1 GB.
+  - Giving room back keeps the logits: with `ARC_XTIER_GIVE=2` (a GiB at every look), 5,000 tokens and 192 more, without
+    the CPU's experts, two runs gave 16 times, from 32.6 and 32.8 down to 17.0 GiB, with the 193 rows of a run that gave
+    nothing back, bit for bit (`tg4.1`). With the CPU's experts a third run gave as often and ended cleanly; its logits
+    were not compared, as the CPU rounds differently. A real shortage has made the tier give back once, in g0.
   - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
