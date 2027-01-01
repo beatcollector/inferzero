@@ -108,9 +108,9 @@ That property is what every speed change is held to:
     | ca, 8 tokens, the file cache filled first | 32.8 GiB | 54 s | 0 | 2.1 GB | 0.1 GB |
     | g0, 96 tokens | 32.7 GiB, 3 given back | 75 s | 2.4 GB | 0.6 GB | 13.1 GB |
   - The prompt ran at 67.0 / 68.1 / 67.8 tok/s in a1 / a2 / ca.
-  - All four stood above `pages_limit`, so that is only the size from which more stays free, not the cause. In g0 the
-    free pages had run out at the end of the fill, with 9.9 GB available. It seems the driver moves its buffers out
-    under memory pressure where the file cache could have gone; that is a reading, not proven.
+  - In g0, 13.1 GB went to shared memory at the end of the tier's fill and were back within 12 s. What sets that off is
+    open. All four runs stood above `pages_limit`, so that is only the size from which more stays free. MemFree was as
+    low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file cache filled first, and Shmem stayed at 0.1 GB.
   - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
 
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,

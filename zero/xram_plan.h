@@ -81,11 +81,9 @@ inline uint64_t pack_room(uint64_t comp) { return std::max<uint64_t>(kGiB / 2, c
 // host_limit: what Linux' GPU drivers keep in place of host memory (plat::gpu_host_limit, half the RAM): the size from
 // which the tier leaves 6 GiB more free than `floor`. Flash Next UD-IQ4_XS, 62.1 GiB of experts, on a B580 with 45 GB
 // of RAM and a limit of 22.6 GiB (2027-01-01): grown to 38.6 GiB, 4.2 GB left, 62 GB swapped in and not done after
-// 482 s; at 32.7, 10 GiB left, three runs without swap in 54 to 64 s and one that swapped 2.4 GB in once. Being above
-// the limit is not the cause by itself. In that run the free pages had run out at the end of the fill (0.6 GB, 9.9
-// available with the file cache) and 13 GB of the driver's buffers went to shared memory and back within 12 s: it
-// seems to move them out under memory pressure where the file cache could have gone (a reading, not proven). More room
-// would not rule that out; give_back is for it
+// 482 s; at 32.7, 10 GiB left, three runs without swap in 54 to 64 s and one that swapped 2.4 GB in once: 13 GB of the
+// driver's buffers went to shared memory at the end of the fill and were back within 12 s. What sets that off is open:
+// all four stood above the limit, two runs with as few free pages (0.3 and 0.4 GB) had none of it. give_back is for it
 inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room,
                      uint64_t host_limit = UINT64_MAX) {
   const auto left = [&](uint64_t f) { return avail > f ? avail - f : 0; };
