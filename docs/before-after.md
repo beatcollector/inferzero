@@ -81,8 +81,8 @@ That property is what every speed change is held to:
 ## Changes, newest first
 
 - **2027-01-02, the block DeltaNet keeps the state's decay apart from its 16-bit floats, and is the default**
-  (`ARC_GDN_XM`; the dense Qwen3.5 / 3.6 / 3.8 and Qwen4, Fast and Balanced, on the B-series and, by architecture, the
-  Arc 140V / 130V and B390; Precise, the Qwen3.6 35B and Flash Next keep the earlier kernels). A block multiplied the
+  (`ARC_GDN_XM`; the dense Qwen3.5 / 3.6 / 3.8 in Fast and Balanced, Qwen4 in Balanced, on the B-series and, by
+  architecture, the Arc 140V / 130V and B390; the rest keeps the earlier kernels). A block multiplied the
   state by its decay as a 16-bit float and rounded the product, an error that grew with the prompt. Now a 32-bit float
   a head takes the decay, and a block only halves the state, which is exact. A B580, `gst0.0`, Qwen4 UD-IQ4_XS:
 
@@ -101,6 +101,14 @@ That property is what every speed change is held to:
     there. Changes that leave the DeltaNet alone move that position as far (`od2`): the experts with one scale 5.73,
     and with two passes of the dense products on top 8.18. `ARC_GDN_XM=1` still runs the blocks on it. Tool choice:
     240 -> 239 of 240 in Fast and in Balanced.
+  - Speed, the earlier kernels -> the default, `gdm0.0`, 4,096 tokens, whole Qwen4, warm: Balanced 3,108.6 / 3,111.3 ->
+    3,314.0 / 3,315.2 tok/s (+6.6 %); Fast, where it is not the default, 4,394.1 / 4,393.0 -> 4,441.2 / 4,447.9 (+1.2 %).
+    Launches of a 512-token chunk: Qwen4 2,081 -> 2,021, the 27B 1,478 -> 1,382, the 9B 676 -> 628, the 4B 490 -> 442.
+  - Not Qwen4 in Fast: `tests/test_tool_choice.sh`, right answers of 240, `gdm0.0` and again `tqa0.0`: the earlier
+    kernels 214, the blocks 198 (22 lost, 6 gained), the earlier kernels' sums in another order
+    (`ARC_GDN_AHEAD=0`) 206 (15 lost, 7 gained). So about half of the loss is what any reordering does, but one question
+    is not: f32 starts its answer with a tool call at p 0.9999, the three forms at 0.92, 0.016 and 0.99, and the
+    blocks lost all six answers to it. Balanced 205 -> 209; the 27B loses none in either mode.
   - Speed, the blocks of 2027-01-01 -> the decay apart: Qwen4's first 16 layers 8,170.9 / 8,166.6 -> 8,171.1 / 8,164.9
     tok/s in Balanced, 11,197.6 / 11,221.2 -> 11,162.3 / 11,164.8 in Fast (-0.4 %); the whole model, its warm third runs,
     3,286.4 / 3,287.2 -> 3,288.7 / 3,288.5; the 9B, 300 tokens, 3,175.6 / 3,170.2 -> 3,173.4 / 3,171.5.

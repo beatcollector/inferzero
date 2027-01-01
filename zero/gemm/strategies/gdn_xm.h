@@ -19,9 +19,9 @@
     const char* e = getenv("ARC_GDN_XM");  // (read at each layer: runz --batch-cases compares its settings)
     if (e && *e) return atoi(e) != 0;
     // (the models whose KL holds; not where Precise is asked for: Qwen4's prose 0.0078 -> 0.0090 there. Not the 35B,
-    //  qwen35moe: 0.0111 -> 0.0157 on a code text, over 0.015)
-    return (hp.arch == "qwen35" || hp.qwen4) && mode_asked() != 1 && !gdn_chunk_on() &&
-           gemm_defaults().gdn_xm;
+    //  qwen35moe: 0.0111 -> 0.0157 on a code text, over 0.015. Nor Qwen4 in Fast: tool calls 214 -> 198 of 240)
+    const int m = mode_asked();
+    return (hp.arch == "qwen35" || (hp.qwen4 && m != 0)) && m != 1 && !gdn_chunk_on() && gemm_defaults().gdn_xm;
   }
   std::string gx_nv() const { return " -DNV=" + std::to_string(hp.ssm_nv); }
   cl_kernel gx_fuse_kernel() {
