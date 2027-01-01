@@ -998,9 +998,12 @@
       for (int r0 = 0; r0 < nh; r0 += one ? 16 : 8) {
         const int n = std::min(one ? 16 : 8, nh - r0);
         cur_T_ = n;
-        dfl_norm(dfl_x_, dfl_row0_ + r0, dfl_norm_, n, conf ? from(dfl_h_, r0 * E4) : nullptr);
+        const bool can_hq = !split && n <= 8 && hq_can_run(dh ? hq_draft_ : hq_main_, hw, n, nl);
+        const cl_mem fx = conf ? from(dfl_h_, r0 * E4) : big_;
+        dfl_norm(dfl_x_, dfl_row0_ + r0, dfl_norm_, n, (conf || can_hq) ? fx : nullptr);
         const cl_mem lg = r0 ? from(logits_, (size_t)r0 * nl * 4) : logits_;
-        linear("dfl_head", hw, 16, lg, nl, 0, 0, true);
+        if (!can_hq || !hq_head("dfl_head", dh ? hq_draft_ : hq_main_, hw, fx, n, nl, nl, 0.0f, lg))
+          linear("dfl_head", hw, 16, lg, nl, 0, 0, true);
         if (sel)
           linear("dfl", dfl_hproj_, 16, r0 ? from(dfl_hp_, (size_t)r0 * dfl_rank_ * 4) : dfl_hp_, dfl_rank_, 0, 0, true);
       }
@@ -1290,8 +1293,13 @@
     if (logits) {
       cur_T_ = 1;
       hc_mix(mtp_hc_norm_, mtp_hc_down_, mtp_hc_up_, 1, 16, 1, n - 1);
-      if (use_draft_head()) linear("lm_head_draft", draft_head_, 16, logits_, draft_head_.N, 0, 0, true);
-      else linear("lm_head", lm_head_, 16, logits_, n_logits(), 0, 0, true);
+      if (use_draft_head()) {
+        if (!hq_head("lm_head_draft", hq_draft_, draft_head_, hco_, 1, draft_head_.N, draft_head_.N, 0.0f, nullptr,
+                     true))
+          linear("lm_head_draft", draft_head_, 16, logits_, draft_head_.N, 0, 0, true);
+      } else if (!hq_head("lm_head", hq_main_, lm_head_, hco_, 1, n_logits(), n_logits(), hp.softcap)) {
+        linear("lm_head", lm_head_, 16, logits_, n_logits(), 0, 0, true);
+      }
     }
     x_ = saved_x;
     pos = saved_pos;
@@ -1451,6 +1459,7 @@
     draft_head_.type = type;
     draft_head_.raw = head;
     draft_head_.host = up_host_;
+    hq_build(hq_draft_, type, sub.data(), sub.size(), N, draft_head_.K, draft_head_.host, hq_one() ? 1 : 2);
     draft_ids_ = ids;
     if (const int raw = mtp_vocab_tier_env(); raw > 0 && !opt.dry) {
       int n_trig = 0;
@@ -1587,13 +1596,25 @@
     const bool dh = use_draft_head();
     mtp_rows(toks.data(), hfin_, np + 1, pos - np, true, max_drafts > 1 ? mtp_h_ : nullptr);
     // (ARC_MTP_VOCAB: the reduced head's N logits, row i the token draft_ids_[i])
-    const size_t nl = dh ? (size_t)draft_head_.N : (size_t)hp.n_vocab;
+    const size_t nl_all = dh ? (size_t)draft_head_.N : (size_t)hp.n_vocab;
     for (int k = 0;; ++k) {
-      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, nl * 4, mtp_logits_host_.data(), 0, nullptr, nullptr));
+      const bool list = hq_list_n_ > 0 && dh;
+      size_t nl = nl_all;
+      int rows[4096];
+      if (list) {
+        nl = (size_t)hq_list_read(mtp_logits_host_.data(), rows);
+        for (size_t i = 0; i < nl; ++i) rows[i] = draft_ids_[rows[i]];
+      } else {
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, nl * 4, mtp_logits_host_.data(), 0, nullptr,
+                                     nullptr));
+      }
       // (the first of equal values is the lowest id: draft_ids_ is ascending too)
-      const size_t at = logit_scan::first_max(mtp_logits_host_.data(), nl);
+      size_t at = logit_scan::first_max(mtp_logits_host_.data(), nl);
       const float mx = mtp_logits_host_[at];
-      const int local_id = dh ? draft_ids_[at] : (int)at;
+      if (list)
+        for (size_t i = at + 1; i < nl; ++i)
+          if (mtp_logits_host_[i] == mx && rows[i] < rows[at]) at = i;
+      const int local_id = list ? rows[at] : dh ? draft_ids_[at] : (int)at;
       const int d = tp_on() ? mtp_global_argmax(mx, local_id, dh) : local_id;
       drafts.push_back(d);
       if ((int)drafts.size() >= max_drafts) break;

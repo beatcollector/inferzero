@@ -1427,6 +1427,7 @@
       lm_head_.raw = upload_padded(want, qh.data(), qh.size());
       lm_head_.host = up_host_;  // (before load_draft_head's own upload)
       load_draft_head(want, qh.data(), qh.size());
+      hq_build(hq_main_, want, qh.data(), qh.size(), lm_head_.N, lm_head_.K, lm_head_.host);
       LOG_INF("output head: %s requantized to %s (ARC_HEAD_Q), %.2f GB\n", ggml_type_name(lt.type), ggml_type_name(want),
               qh.size() / 1e9);
     } else if (lt.type == GGML_F32 || lt.type == GGML_F16 || lt.type == GGML_BF16) {
@@ -1441,11 +1442,13 @@
       lm_head_.raw = upload_padded(lm_head_.type, q8.data(), q8.size());
       lm_head_.host = up_host_;  // (before load_draft_head's own upload)
       load_draft_head(lm_head_.type, q8.data(), q8.size());  // (ARC_MTP_VOCAB: engine_drafters.h)
+      hq_build(hq_main_, lm_head_.type, q8.data(), q8.size(), lm_head_.N, lm_head_.K, lm_head_.host);
     } else {
       lm_head_.type = lt.type;
       lm_head_.raw = upload_padded(lt.type, lt.data, lt.nbytes);
       lm_head_.host = up_host_;  // (before load_draft_head's own upload)
       load_draft_head(lt.type, lt.data, lt.nbytes);
+      hq_build(hq_main_, lt.type, lt.data, lt.nbytes, lm_head_.N, lm_head_.K, lm_head_.host);
     }
     host_cpu_head_off();  // (a head with a logit softcap: on the GPU, zero/cpu/engine_hostcpu.h)
   }

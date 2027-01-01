@@ -856,6 +856,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     xh_host_ = nullptr, xh_tiles_ = nullptr, xh_il_.clear();  // (ARC_XHOST's lists, engine_stream.h)
     xcpu_in_ = nullptr;
     xcpu_y_ = nullptr;
+    hq_list_ = nullptr, hq_list_n_ = 0, hq_list_cap_ = 0;
     for (NwStage* s : {&nw_x_, &nw_ple_tok_, &nw_ple_emb_, &nw_ple_st_}) *s = NwStage{};  // (their staging: host_ptrs_)
     k_zfill_ = k_wcopy_ = nullptr;  // (released with kcache_ above)
     if (mtp_xbuf_) {  // (the MTP head's pinned experts; the expert cache's table row went with xc_ or goes after)
@@ -3007,19 +3008,24 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
 #include "engine_moe_seg.h"  // (ARC_MOE_SEG: the experts' gate / up decoded once per layer-major segment)
+#include "engine_headq.h"  // (opt-in two-step RaBitQ output head, ARC_HEAD2=1)
 
   // Final norm of rows [r0, r0 + n) of x_ (per-32 layout, as the GEMVs expect; the f32 rows are also written to
   // `hout` when given), then the lm_head: logits_ row i belongs to x_ row r0 + i.
   // (hw: another head than lm_head_, the drafts' reduced one (ARC_MTP_VOCAB, engine_drafters.h); its N logits a row)
   void head_rows(int r0, int n, cl_mem normw, cl_mem hout, const GpuWeight* hw = nullptr) {
     const GpuWeight& H = hw ? *hw : lm_head_;
+    const HeadQ& hq = hw ? hq_draft_ : hq_main_;
     const int nl = hw ? hw->N : n_logits();
+    const int vv = hp.inkling && !hw ? ink_vocab() : nl;
+    const float sc = !hw && &H == &lm_head_ ? hp.softcap : 0.0f;
     // (a logit softcap is the head GEMVs' epilogue, head_defs, at most 8 rows: more would take a GEMM route without it.
     //  So more rows go in passes of 8, each into its own logits rows (and hout rows): the same GEMV a row as one pass,
     //  bit for bit. Muse Glimmer's slots verifying drafts together reach 4 x 8 rows; they threw here until 2026-12-21,
     //  runz --bench-batch --dflash)
     const bool two = head2_ && !hw;  // (its rows fit 16, and the GEMVs run both passes: 8 at a time too)
-    if ((hp.softcap > 0.0f || two) && n > 8) {
+    const bool can_hq = hq_can_run(hq, H, 1, nl);
+    if ((hp.softcap > 0.0f || two || can_hq) && n > 8) {
       const cl_mem lg0 = logits_;
       const size_t hrow = (size_t)(hp.streams() ? hp.hce() : hp.n_embd) * 4;
       for (int c = 0; c < n; c += 8) {
@@ -3033,7 +3039,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     cur_T_ = n;
     if (hp.ds41) {  // DeepSeek-V4.1: the streams collapsed with the last FFN site's pre, then the output norm
       ds_collapse(ds_mixF_, 0, normw, r0, n, 16);
-      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      if (!hq_head(hw ? "lm_head_draft" : "lm_head", hq, H, hco_, n, nl, vv, sc))
+        linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
@@ -3047,22 +3054,27 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       else  // (after the last FFN combine)
         hc_mix(out_hc_norm_, out_hc_down_, out_hc_up_, n, 16, 1, r0, 2 * hp.n_layer - 1);
       if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
-      else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+      else if (!hq_head(hw ? "lm_head_draft" : "lm_head", hq, H, hco_, n, nl, vv, sc))
+        linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
       cur_T_ = saved;
       return;
     }
-    const HeadTwoPass both(*this, two);
-    const cl_kernel kn = two ? k_rmsnorm_head_ : k_rmsnorm_;
+    const bool use_hq = hq_can_run(hq, H, n, nl);
+    const HeadTwoPass both(*this, two && !use_hq);
+    const cl_kernel kn = two && !use_hq ? k_rmsnorm_head_ : k_rmsnorm_;
     float eps = hp.eps;
-    int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = 1;
-    set_args(kn, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
+    const cl_mem fx = hout ? hout : big_;
+    int E = hp.n_embd, M = 16, nn = n, wh = (hout || use_hq) ? 1 : 0, a32 = 1;
+    set_args(kn, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, fx, wh, a32);
     size_t gws[2] = {256, (size_t)n}, lws[2] = {256, 1};
     // (--prof's bytes, as rmsnorm_quant's: the rows and the norm weight read, the int8 rows, per-32 scales and per-16
     //  sums written, and the f32 rows to hout when asked)
-    launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
+    launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 +
+                 (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (wh ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", kn, 2, gws, lws);
     if (lend_takes(H, n, 16)) lend_run(H, n, logits_);
-    else linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    else if (!hq_head(hw ? "lm_head_draft" : "lm_head", hq, H, fx, n, nl, vv, sc))
+      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }

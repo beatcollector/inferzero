@@ -669,6 +669,17 @@
       f32x_src_ = read_file(opt.kernel_dir + "/f32_x.cl");
       if (f32x_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/f32_x.cl");
     }
+    if ((which == "headq" || which == "headqe") && headq_src_.empty()) {
+      headq_src_ = read_file(opt.kernel_dir + "/head_q.cl");
+      if (headq_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/head_q.cl");
+    }
+    if (which == "headqe" && dec32_src_.empty()) {
+      const std::string& d = dec_.for_kernel("decode_w8_sb");
+      const size_t cut = d.find("// raw GGUF rows -> W8 GEMM layout");
+      if (cut == std::string::npos)
+        throw std::runtime_error("decode.cl: decode32 preamble end marker not found");
+      dec32_src_ = d.substr(0, cut);
+    }
     if (which == "vitx" && vitx_src_.empty()) {  // (the encoders' f16 product on XMX, gemm/strategies/f16.h)
       vitx_src_ = read_file(opt.kernel_dir + "/vit_x.cl");
       if (vitx_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/vit_x.cl");
@@ -718,10 +729,12 @@
                              : which == "mxw8" ? mxw8_src_ : which == "w8x" ? w8x_src_ : which == "one" ? one_src_
                              : which == "gdna" ? gdna_src_ : which == "hcx" ? hcx_src_
                              : which == "f32x" ? f32x_src_
+                             : (which == "headq" || which == "headqe") ? headq_src_
                              : ops_.for_kernel(name);
-    // (the H8 rotation, kernels/rot.cl, in front of the kernels that use it: h8.cl's, decode.cl's h8r_decode and
-    //  ops.cl's rmsnorm_h8r)
-    const bool rot = which == "h8" || defs.find("-DH8RDEC") != std::string::npos || defs.find("-DH8NORM") != std::string::npos;
+    // (the H8 rotation, kernels/rot.cl, in front of the kernels that use it: h8.cl's, decode.cl's h8r_decode,
+    //  ops.cl's rmsnorm_h8r, and head_q.cl's coarse RaBitQ pass)
+    const bool rot = which == "h8" || which == "headq" ||
+                     defs.find("-DH8RDEC") != std::string::npos || defs.find("-DH8NORM") != std::string::npos;
     if (rot && rot_src_.empty()) {
       rot_src_ = read_file(opt.kernel_dir + "/rot.cl");
       if (rot_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/rot.cl");
@@ -739,6 +752,7 @@
     const bool temu = (which == "gemm" || which == "gemmw8i") && defs.find("-DTILE_EMU") != std::string::npos;
     opts = "-cl-std=CL3.0 -cl-mad-enable " + defs + q2d + (cl_.sg8 ? "" : " -DNO_SG8");
     const std::string whole = rot     ? rot_src_ + "\n" + src
+                              : which == "headqe" ? dec32_src_ + "\n" + src
                               : gconv ? gdn_conv_src() + "\n" + src
                               : gswq  ? swq_src() + "\n" + src
                               : mrt   ? mroute_src() + "\n" + src

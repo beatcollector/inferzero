@@ -93,7 +93,7 @@ $rules = @(
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
   @('^W8_ROWS$', 'the prompt GEMMs', 'yes'),
   @('^(TIGHT_SMALL|DENSE_FOLD|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
-  @('^(GEMV|GV|HEAD_Q|MT_STACK|NORM_ONE)', 'the generation GEMVs and the head', 'yes'),
+  @('^(GEMV|GV|HEAD_Q|HEAD[12]|MT_STACK|NORM_ONE)', 'the generation GEMVs and the head', 'yes'),
   @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|KV_BLK|ROPE_TAB)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|NVFP4_FOLD)', 'the experts', 'yes'),
@@ -103,7 +103,7 @@ $rules = @(
   @('^XFENCE', 'the expert cache and its file', 'no'),
   @('^(TP_|PP_|GPU_ORDER|HYBRID)', 'multi-GPU', 'no'),
   @('^(DIST_KEEP)', 'packaging and setup', 'no'),
-  @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT)', 'drafting', 'no'),
+  @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT|DRAFT_LIST)', 'drafting', 'no'),
   @('^(NPU)', 'the NPU', 'yes'),
   @('^(HOST_CPU|HOST_GEMV)', 'the host CPU', 'yes'),
   @('^(WH_Q2|WH_RB)', 'the encoders (vision, audio, speech)', 'yes'),
@@ -461,6 +461,14 @@ $overrides["H8_PARTS"] = "the matrices H8 runs on: 0 all, 1 not the FFN's down, 
   "unset, the model's mode (zero/gemm/modes.h)"
 $overrides["HEAD_Q2"] = "1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's " +
   "mode (zero/gemm/modes.h)"
+$overrides["HEAD1"] = "opt-in (with ARC_HEAD2=1): 1 uses 1-bit signs on the reduced draft head (default), " +
+  "0 uses 2 bits"
+$overrides["HEAD2"] = "opt-in (0/unset off): two-step 2-bit/1-bit Walsh-Hadamard RaBitQ output head " +
+  "with exact decode32 rescore"
+$overrides["HEAD2_TOP"] = "opt-in (with ARC_HEAD2=1): candidate count re-scored exactly on the main head " +
+  "(default 512, 16..4096)"
+$overrides["DRAFT_LIST"] = "opt-in (with ARC_HEAD2=1): 1 returns draft head top candidates as a host list " +
+  "(default), 0 reads logits_"
 $overrides["DENSE_FOLD"] = "fewer launches a layer, bit for bit (Nanbeige4.3: q / k / v and gate / up stacked, with " +
   "H8 up to 8 rows only; the attention's merge quantizes; Spark-X2.6: the same, its gates with q / k / v): on; =0 off"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)

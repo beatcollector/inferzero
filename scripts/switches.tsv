@@ -50,6 +50,7 @@ ARC_DFL_P	drafting	no	kind	registry row
 ARC_DFL_Q4	drafting	no	kind	a GGUF drafter's float matrices as Q4_0, not Q8_0 (the drafts only, the answers unchanged): on for Spark-X's DSpark file; =1 / =0 for any drafter
 ARC_DFL_TOPK	drafting	no	kind	registry row
 ARC_DIST_KEEP	packaging and setup	no	docs	stays hidden: packaging
+ARC_DRAFT_LIST	drafting	no	none	opt-in (with ARC_HEAD2=1): 1 returns draft head top candidates as a host list (default), 0 reads logits_
 ARC_DRIVER_RESERVE_GB	memory and the memory plan	no	kind,userdoc	stays: a user option
 ARC_DS_ATTN_HPW	a model's own path: DeepSeek-V4.1	yes	docs	catalog + tuner
 ARC_DS_ATTN1	a model's own path: DeepSeek-V4.1	yes	docs	retire
@@ -245,6 +246,9 @@ ARC_HCF_ROWS	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HEAD_Q	the generation GEMVs and the head	yes	docs	registry row
 ARC_HEAD_Q2	the generation GEMVs and the head	yes	kind	1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's mode (zero/gemm/modes.h)
 ARC_HEAD_Q4	the generation GEMVs and the head	yes	docs	registry row
+ARC_HEAD1	the generation GEMVs and the head	yes	none	opt-in (with ARC_HEAD2=1): 1 uses 1-bit signs on the reduced draft head (default), 0 uses 2 bits
+ARC_HEAD2	the generation GEMVs and the head	yes	none	opt-in (0/unset off): two-step 2-bit/1-bit Walsh-Hadamard RaBitQ output head with exact decode32 rescore
+ARC_HEAD2_TOP	the generation GEMVs and the head	yes	none	opt-in (with ARC_HEAD2=1): candidate count re-scored exactly on the main head (default 512, 16..4096)
 ARC_HF_RATE	the server and its files	no	userdoc	stays: a user option
 ARC_HOST_CPU	the host CPU	yes	kind	catalog + tuner
 ARC_HOST_CPU_NATIVE	the host CPU	yes	kind	registry row
