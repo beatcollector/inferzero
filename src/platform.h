@@ -874,6 +874,38 @@ inline MemInfo read_meminfo() {
   return parse_meminfo(text);
 }
 #endif
+// Bytes the system has swapped in and out since its start, from a /proc/vmstat text (pages of 4 KB); ok: both found
+struct SwapCount {
+  uint64_t in = 0, out = 0;
+  bool ok = false;
+};
+inline SwapCount parse_vmstat(const char* text) {
+  SwapCount c;
+  int found = 0;
+  for (const char* p = text; p && *p;) {
+    unsigned long long n = 0;
+    if (sscanf(p, "pswpin %llu", &n) == 1) c.in = (uint64_t)n * 4096, ++found;
+    else if (sscanf(p, "pswpout %llu", &n) == 1) c.out = (uint64_t)n * 4096, ++found;
+    p = strchr(p, '\n');
+    if (p) ++p;
+  }
+  c.ok = found == 2;
+  return c;
+}
+// (not ok on Windows)
+inline SwapCount swap_count() {
+#ifdef _WIN32
+  return {};
+#else
+  FILE* f = fopen("/proc/vmstat", "r");
+  if (!f) return {};
+  static thread_local char text[32768];
+  const size_t n = fread(text, 1, sizeof text - 1, f);
+  fclose(f);
+  text[n] = 0;
+  return parse_vmstat(text);
+#endif
+}
 // The physical memory free now, in bytes (GlobalMemoryStatusEx's ullAvailPhys; Linux: read_meminfo). 0 when unknown.
 inline uint64_t ram_available() {
   if (ram_planned().total) return ram_planned().avail;

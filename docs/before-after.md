@@ -80,6 +80,16 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-01, the RAM tier no longer grows until the system swaps** (`xram::grow`, `short_floor`, `give_back`,
+  `zero/xram_plan.h`; `tier_give_back`, `zero/engine_stream.h`; `ARC_XTIER_GIVE=0` turns the giving back off). Before, an
+  automatic tier short of the experts the GPU's cache does not hold grew until 4 GiB of RAM were free.
+  - Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM, Fast, 1,024 tokens: the old automatic
+    size, 38.6 GiB, ended at a limit of 482 s with 62 GB swapped in and 65 out; 24 GiB set by hand: 16.6 and 18.2 s, no
+    swap, at least 17.9 GB of RAM available.
+  - Now: such a tier leaves a quarter of the free RAM, and up to 8 GiB more for an n-gram table read from the file: it
+    stays at the 27.0 GiB it starts from there. Not timed yet.
+  - The same as before: a tier that can hold all of them (#133), sizes set by hand, splits, integrated GPUs, Windows.
+
 - **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
   `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,
   a float output head, or one that `ARC_HEAD_Q` requantizes, was decoded whole to f32 first, and each requantized piece

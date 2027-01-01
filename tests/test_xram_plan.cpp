@@ -164,6 +164,23 @@ int main() {
     CHECK(grow(gib(6.1), need, gib(1), gib(4), 0) == gib(6.1));             // (RAM taken since: never smaller)
     CHECK(pack_room(gib(1)) == gib(0.5) && pack_room(gib(64)) == gib(4));
   }
+  // a B580 with 45 GB of RAM, Flash Next UD-IQ4_XS (2027-01-01): 62.1 GiB of experts, 58.1 of them outside the cache's
+  // 1,603 slots, an n-gram table of 26.8 GiB; 42.6 GiB free, 27.0 taken at first. 38.6 swapped 62 GB, 24 none
+  {
+    const uint64_t comp = gib(58.1), need = comp + pack_room(comp), avail = gib(42.6), table = gib(26.8);
+    CHECK(grow(gib(27), need, avail, gib(4), 0, table) == gib(27));          // (stays where it began)
+    CHECK(avail - grow(gib(20), need, avail, gib(4), 0, table) >= gib(18));  // (a smaller start: 18 GiB left)
+    const uint64_t no_table = grow(gib(27), need, avail, gib(4), 0);
+    CHECK(no_table > gib(31) && no_table < gib(32.5));                       // (a quarter of the free RAM left)
+    CHECK(grow(gib(27), need, avail, gib(4), gib(36), table) == gib(36));    // (Windows' room caps it: as before)
+    CHECK(grow(gib(40), need, gib(70), gib(4), 0, table) == need);           // (it holds them all: as before)
+  }
+  // giving room back: nothing for a quiet system, one way only, or a slow trickle; whole GiB, at most 4 for swapping
+  CHECK(give_back(0, 0, 1, gib(8), gib(4)) == 0 && give_back(gib(3), 0, 5, gib(8), gib(4)) == 0);
+  CHECK(give_back(gib(1), gib(1), 3600, gib(8), gib(4)) == 0 && give_back(gib(0.1), gib(0.1), 1, gib(8), gib(4)) == 0);
+  CHECK(give_back(gib(1.2), gib(3), 8, gib(8), gib(4)) == 2 && give_back(gib(58), gib(60), 480, gib(8), gib(4)) == 4);
+  CHECK(give_back(0, 0, 1, gib(3.5), gib(4)) == 0 && give_back(0, 0, 1, gib(1.5), gib(4)) == 3);
+  CHECK(give_back(0, 0, 1, 0, gib(4)) == 0);  // (the free RAM not known)
   // a layer split's automatic RAM tier by stage (#219): the offer from the budget still free, weighted by this
   // stage's layers over the layers left, and what a stage that kept less than its offer leaves for the stages
   // after it (zero/xram_plan.h pp_stage_offer / pp_stage_remaining, engine_pp.h's loop)

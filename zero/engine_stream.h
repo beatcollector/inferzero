@@ -401,6 +401,35 @@
                     "it left to the system\n", was / 1073741824.0, now / 1073741824.0, tp_on() ? " a GPU" : "",
                     avail / 1073741824.0, floor / 1073741824.0);
   }
+  // The tier smaller when the system runs out of RAM after the load (2027-01-01): looked at before each pass, at most
+  // once a second (xram::give_back). Another program may take RAM at any time, and Linux moves the tier's own pages to
+  // the swap file when it does: every expert then comes through the swap file, slower than from the SSD. Only the
+  // engine's own size in complement mode, on one GPU under Linux: a split's sizes come from its plan, and Windows
+  // gives no such counts. ARC_XTIER_GIVE=0: off
+  void tier_give_back() {
+    static const bool on = !getenv("ARC_XTIER_GIVE") || atoi(getenv("ARC_XTIER_GIVE")) != 0;
+    if (!on || !xc_ || !tier_auto_ || tp_on() || opt.pp_size > 1 || !xc_->comp()) return;
+    const auto now = std::chrono::steady_clock::now();
+    const double sec = std::chrono::duration<double>(now - swap_at_).count();
+    if (swap_was_.ok && sec < 1.0) return;
+    const plat::SwapCount c = plat::swap_count();
+    const plat::SwapCount was = std::exchange(swap_was_, c);
+    swap_at_ = now;
+    if (!c.ok || !was.ok) return;
+    const uint64_t in = c.in - std::min(was.in, c.in), out = c.out - std::min(was.out, c.out);
+    const uint64_t avail = plat::ram_available_gpu();
+    const uint64_t floor = xram::floor_left(tier_grow_floor(), ckpt_reserve(), ckpt_ram_->load(), 1);
+    const uint64_t n = xram::give_back(in, out, sec, avail, floor);
+    if (!n) return;
+    const uint64_t size = xc_->st.ram_capacity();
+    const int k = xc_->tier_give((int)std::min<uint64_t>(n, 1024));
+    if (k > 0)
+      LOG_WRN("inferzero: the RAM tier gave %d GiB back (%.1f -> %.1f GiB): the system swapped %.1f GB in and %.1f GB "
+              "out in %.0f s, %.1f GiB of RAM free; those experts are read from the SSD\n", k, size / 1073741824.0,
+              xc_->st.ram_capacity() / 1073741824.0, in / 1e9, out / 1e9, sec, avail / 1073741824.0);
+  }
+  plat::SwapCount swap_was_;
+  std::chrono::steady_clock::time_point swap_at_{};
   bool tier_auto_ = false;  // (the tier's size is the engine's own, not --expert-ram-gb / ARC_XRAM_GB)
  public:
   // (a layer split's stage loop, zero/mgpu/engine_pp.h: whether this engine streams experts, and the RAM tier it kept)
@@ -449,11 +478,14 @@
           win ? std::max<uint64_t>(1, xram::room(nb, nu, xram_known_mapped(&x), 1, false).per_gpu) : 0;
       const uint64_t was = st.ram_cap();
       // (4 GiB left free, as the other automatic sizes: the server keeps a prompt in RAM only above 2 GiB free)
-      const uint64_t to = xram::grow(was, need, plat::ram_available_gpu(), (4ull << 30) + ckpt_reserve(), room);
+      // (more where the tier stays short of them all, xram::short_floor: the n-gram table's rows come from the file)
+      const uint64_t avail = plat::ram_available_gpu(), table = ple_table_ ? ple_table_->nbytes : 0;
+      const uint64_t to = xram::grow(was, need, avail, (4ull << 30) + ckpt_reserve(), room, table);
       if (to > was) {
         st.set_ram(to);
         zlog::eprintf("inferzero: the RAM tier raised from %.1f to %.1f GiB, towards the experts the GPU's cache does "
-                      "not hold (%.1f GiB), leaving the system at least 4 GiB\n", was / GiB, to / GiB, comp / GiB);
+                      "not hold (%.1f GiB), leaving the system at least %.1f GiB\n", was / GiB, to / GiB, comp / GiB,
+                      (avail > to ? avail - to : 0) / GiB);
       }
     }
     if (tier_auto_ && st.ram_cap() > need) {

@@ -916,6 +916,45 @@ struct XCache {
     if (n) forget();
     return n;
   }
+  // Complement mode: up to n pieces (1 GiB each) of the tier given back to the system, the emptiest first, the last one
+  // kept; the experts in them are read from the SSD again. Only between passes. Returns the pieces freed
+  bool late_write_ = false;  // (a prefetch failed: a copy of it may still write a record, settle_pf)
+  int tier_give(int n) {
+    if (!comp() || n <= 0) return 0;
+    auto pcs = st.comp_pieces();
+    if (pcs.size() < 2) return 0;
+    settle_all();
+    if (late_write_ || oom_said_) return 0;  // (so after a copy out of memory, demote: no piece is freed any more)
+    xh_release();
+    // (what is staged may point at a record: read again)
+    for (int h = 0; h < 2; ++h) stage_e[h].clear(), stage_src[h].clear(), stage_layer[h] = -1, stage_ra[h] = false;
+    std::sort(pcs.begin(), pcs.end());
+    std::vector<std::vector<std::pair<int, int>>> in(pcs.size());
+    std::vector<uint64_t> held(pcs.size(), 0);
+    for (int l = 0; l < NL; ++l)
+      for (int e = 0; e < NE; ++e)
+        if (const char* r = (const char*)st.ram_src(l, e)) {
+          const auto it = std::upper_bound(pcs.begin(), pcs.end(), r,
+                                           [](const char* a, const auto& b) { return a < b.first; });
+          if (it == pcs.begin()) continue;
+          const size_t i = (size_t)(it - pcs.begin()) - 1;
+          in[i].push_back({l, e}), held[i] += st.layers[l].rec;
+        }
+    std::vector<size_t> ord(pcs.size());
+    for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return held[a] < held[b]; });
+    const int k = std::min(n, (int)pcs.size() - 1);
+    for (int j = 0; j < k; ++j) {
+      for (const auto& [l, e] : in[ord[j]]) st.unhook(l, e);
+      st.comp_drop_piece(pcs[ord[j]].first);
+    }
+    // (their entries in the lists go now: an address may come again)
+    for (auto it = tq_.begin(); it != tq_.end();)
+      it = st.ram_src(it->first / NE, it->first % NE) == it->second ? std::next(it) : tq_.erase(it);
+    for (auto it = kept_.begin(); it != kept_.end();)
+      it = st.ram_src(*it / NE, *it % NE) ? std::next(it) : kept_.erase(it);
+    return k;
+  }
   // every slot empty and nothing staged; in complement mode the tier empty too, its records free (they are copies of
   // slots). Nothing may run on this GPU meanwhile
   void forget() {
@@ -1512,6 +1551,7 @@ struct XCache {
       }
     }
     // (a failed prefetch: its copies may not have run; the records are left unused rather than risk a late write)
+    if (!ok && !pf_dem_.empty()) late_write_ = true;
     pf_dem_.clear(), pf_hits_.clear();
   }
   // (complement mode: the tier full, a demotion takes the record of the expert demoted longest ago: an exclusive

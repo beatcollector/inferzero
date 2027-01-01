@@ -75,13 +75,35 @@ inline uint64_t ram_growth(uint64_t avail, uint64_t floor, int n_gpus) {
 // The room to pack the experts the cache does not hold: gaps between records of several sizes, and records on their way
 // in or out. 0.39 GB was used on a 6.85 GiB complement (#133), so a sixteenth, at least half a GiB.
 inline uint64_t pack_room(uint64_t comp) { return std::max<uint64_t>(kGiB / 2, comp / 16); }
+// What a tier that stays short of its experts leaves free, where no budget of Windows' caps it. It reads the SSD either
+// way, so the last GiBs save few reads, but they cost the file cache and, on Linux, the tier itself: the kernel moves
+// the driver's host memory to the swap file when the file cache wants room. Flash Next UD-IQ4_XS (62.1 GiB of experts)
+// on a B580 with 45 GB of RAM, 1,024 tokens: 24 GiB 17 s and no swap; grown to 38.6, 4 GiB left, not done after 482 s
+// and 62 GB swapped in (2027-01-01). So a quarter of the RAM free, at least `floor`, and up to 8 GiB for the rows of
+// an n-gram table read from the file (`table`: its bytes, 0 without one)
+inline uint64_t short_floor(uint64_t floor, uint64_t avail, uint64_t table) {
+  return std::max(floor, avail / 4) + std::min(table, 8 * kGiB);
+}
 // An automatic size below what it is for (need) grows to it: up to the RAM free now less `floor` (the 4 GiB every
 // automatic size leaves free, and the prompt checkpoints' RAM) and to Windows' room (0: not known). Nothing of the tier
-// is pinned yet. Never below the size it had.
-inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room) {
-  uint64_t top = std::min(need, avail > floor ? avail - floor : 0);
+// is pinned yet. Never below the size it had. One that would still be short of need leaves short_floor.
+inline uint64_t grow(uint64_t size, uint64_t need, uint64_t avail, uint64_t floor, uint64_t win_room,
+                     uint64_t table = 0) {
+  const auto above = [&](uint64_t f) { return std::min(need, avail > f ? avail - f : 0); };
+  uint64_t top = above(floor);
   if (win_room) top = std::min(top, win_room);
+  else if (top < need) top = above(short_floor(floor, avail, table));
   return std::max(size, top);
+}
+// What the tier gives back between two passes, in whole GiB (its pieces), from the bytes the system swapped in and out
+// over the last `sec` seconds and the RAM free now. Both ways at once, 256 MiB and 32 MiB/s at least: RAM goes round
+// in circles; one way alone is a program put aside or come back. Free RAM a GiB under the floor: what is missing
+inline uint64_t give_back(uint64_t in, uint64_t out, double sec, uint64_t avail, uint64_t floor) {
+  const uint64_t both = std::min(in, out);
+  uint64_t g = 0;
+  if (both >= kGiB / 4 && (double)both >= 32.0 * 1048576.0 * sec) g = std::min(both, 4 * kGiB);
+  if (avail && avail + kGiB < floor) g = std::max(g, floor - avail);
+  return (g + kGiB - 1) / kGiB;
 }
 
 // The guard's check and the allocation as one step for the whole process: a split's GPUs fill their tiers on threads
